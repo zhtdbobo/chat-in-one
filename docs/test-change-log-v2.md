@@ -359,3 +359,90 @@ setup 变更：VM 加载真实 `agent.js`；chat 带 `workspaceId:'ws-test'`；�
 | 删除并登记条目 | — | **22** | Jest 11 + renderer-smoke 10 + long-text-stress 1 |
 
 > 口径：发布时 `AGENTS.md` / `README.md` 中的测试数字必须与本表一致（B5 待更新）；任何减少均能由 §3 逐条解释。
+
+---
+
+## 9. v2.1 工作区化侧边栏 测试变更（2026-12-16）
+
+基线：v2.0 结项 26 套件 / 305 项、test:electron 60、test:agent main 48+3、test:stress 7+1、agent-only 15。
+v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3、test:stress 7+1、agent-only 15。
+
+| 文件:用例 | 原断言 | 处置 | 替代 / 原因 |
+|---|---|---|---|
+| test/unit/stream.test.js: `handleDirectAnswerRequest` 2 项 | 直答单轮/无 tools | 删除 | v2.1 直答退场，stream.js 只留 buildModelRequestConfig/stopStream；新增 stop IDs 用例；文件 10→9 |
+| test/unit/stream-regressions.test.js: 直答入口 14 项 | 经 handleDirectAnswerRequest 测 consumeResponse | 重写为 modelTransport 直测 10 项 | 直答退场；consumeResponse/fetchRoundWithFallback 的 SSE/JSON/DONE/超时/错误覆盖保留（10 项） |
+| test/unit/agent-v2-acceptance.test.js: A1 直答 2 项 | direct:true 单轮无 tools、无 run 文件、无 agent 事件 | 改写为「直答退场」2 项：direct:true 被忽略仍走 Agent（带 tools/agent 事件/run 文件），无 direct 身份 | v2.1 决策 1；主进程不再分流 direct:true |
+| test/unit/agent-v2-phase-b-acceptance.test.js: 静态门禁 | ipc.js 含 direct===true/handleDirectAnswerRequest；index.html 保留 send-options | 改为 v2.1：无 direct 路由、无 send-options、无 new-chat-btn/firstrun；含 workspace-chat-list/add-workspace-btn | v2.1 直答/第一屏/全局新对话退场 |
+| test/unit/renderer-regressions.test.js: `sendMessage builds a single Agent request shape` 的直答段 | sendMessage({direct:true}) 带 direct:true 无 Agent 字段 | 改为 v2.1：direct 选项被忽略，仍是 Agent shape（workspaceId/permissionMode/agentRunRefs，无 direct/mode/noTools） | v2.1 决策 1 |
+| test/unit/ipc.test.js: `send-message-stream defaults...` | direct:true→handleDirectAnswerRequest | 改为 direct:true 也走 handleAgentRequest（2 次调用） | v2.1 直答退场 |
+| test/electron/agent-loop.cjs: `a1:direct-ui-entry-and-badge` | 发送下拉直答入口/徽标 | 重写为 `a1:direct-entry-removed`：DOM 无 send-options/send-option-direct/firstrun/new-chat-btn，普通发送为 Agent 请求 | 直答退场（决策 1） |
+| test/electron/agent-loop.cjs: `a3:workspace-firstrun-ui` | 新对话第一屏/skip 入口 | 重写：新对话 workspaceId=ws-default、无 firstrun、默认组存在；旧未选择工作区提示条/使用默认工作区绑定；旧 workspaceSkipped 提示条+noTools | 决策 2/3 |
+| test/electron/agent-loop.cjs: `a1:direct-ignores-mcp-and-endpoint` | 直答白名单 | 重写为 `a1:direct-flag-ignored`：direct:true 按 Agent 执行（tools/agent 事件/run 文件，伪造 tools 忽略） | 直答退场 |
+| test/electron/agent-loop.cjs: `a2:permission-mode-ui` 无 workspace 段 | 新对话默认无 workspace，full-auto 禁用 | 该段显式 delete chat.workspaceId（新对话默认绑定 ws-default，无法再构造无 workspace 新对话） | 决策 2：新对话一律绑定工作区 |
+| test/electron/agent-loop.cjs: 全部 Electron 测试入口 | 无默认目录隔离 | 加 `CHAT_IN_ONE_DEFAULT_WORKSPACE_DIR` 临时目录 env（renderer-smoke/long-text-stress/agent-stress/agent-only 同） | §5.3 防止写用户文档目录 |
+| test/electron/agent-only.cjs: `ui:no-mode-switch...`/`direct:ui-entry-and-badge`/`workspace:first-screen-and-no-tools`/legacy 续聊 2 项 | v2.0 直答/第一屏/未选工作区假设 | 更新：无直答入口→`direct:entry-removed`；新对话默认组/旧提示→`workspace:default-workspace-and-legacy-hints`；旧对话续聊先点「使用默认工作区」 | 决策 1/2 |
+| 新增 test/unit/agent-workspaces.test.js（5 项） | — | 新增：ensureDefaultWorkspace 路径/幂等、userData 回退、打包忽略 env、rename 校验、remove 迁移（清 workspaceId 不删磁盘） | v2.1 主进程工作区管理 |
+| 新增 test/unit/renderer-regressions.test.js（+2 项） | — | 新增：getSidebarWorkspaces 排序/sidebarGroupOf；createNewChat 工作区绑定+空白对话复用 | v2.1 侧边栏算法 |
+| 新增 test/unit/agent-phase-b-security.test.js（+1 项） | — | 新增：旧 chat 无 workspaceId 仅可为 ws-default 授权 | v2.1 旧对话权限兜底 |
+
+未改：`test/electron/renderer-smoke.cjs` 既有 60 项保持（mocked list-agent-workspaces 返回 [] 时 getSidebarWorkspaces 合成默认组兜底）；`test/electron/long-text-stress.cjs` 7 项、agent-stress 1 项保持（只加默认目录 env）；`test/electron/agent-loop.cjs` 其余 main 48 项名称保持为 v2.1 语义占位（a3/a1 名称沿用但断言已改）。
+
+### 9.1 B4 独立验收补充与最终定稿（测试工程师 · 2026-12-16 02:12）
+
+> §9 上表为客户端开发 1:50 初稿（27 套件 / 308 项）。02:00–02:08 客户端开发又按 `docs/reviews/security-review-v2.1.md` 修了 V21-A1/A2/A3/S2/S3 并同步测试，随后测试工程师补独立验收；**最终数字以本节为准**。
+
+**最终结项数字**：`npm test` **28 套件 / 319 项**；`test:electron` **60**；`test:agent` main **48** + crash 1 + verify 3；`test:stress` **7 + 1**；`test:agent-only` **24 checks**（原 15 + B4 新增 9）。
+- 客户端开发部分 v2.0 305 → 313（+8）：+ 新文件 agent-workspaces 5、agent-phase-b-security 8→10（V21-A1 1 条换 2 条 +1）、agent-loop.test 35→37（V21-A2 +2）、agent-workspaces 5→6（V21-A3 +1）、renderer-regressions 27→28（V21-S3 +1）等（另含初稿的 27 套件/308 项）；− stream 12→11、stream-regressions 14→10、renderer-regressions +2 等初稿项。
+- B4 独立验收新增：`test/unit/agent-v2.1-acceptance.test.js` 6 项（新文件）+ `test/electron/agent-only.cjs` 15→24 checks（+9：v21:* 前缀）。
+
+**B4 对 §9 初稿的核对与更正（均已写入上表/见验收报告 §4）**：
+1. `stream.test.js` 初稿写「文件 10→9」有误：v2.0 12 → v2.1 11（删 2 条 `handleDirectAnswerRequest` 用例 + 从 stream-regressions 迁入 `stop only aborts…` 1 条）。`stream-regressions.test.js` 14→10 正确（10 条直答入口改写为 modelTransport 直测 10 条；`stop only aborts…` 迁至 stream.test.js）。其余说明「直答入口 14 项」应为 14→10 后净减 4。
+2. `renderer-regressions.test.js` 初稿未提 `sendMessage builds a single Agent request shape` 的直答段已改（direct 选项被忽略、仍 Agent shape），表中已补，文件名 +2 的新增也核对为 getSidebarWorkspaces/createNewChat 两项。
+3. `agent-loop.cjs` 初稿说「其余 main 48 项名称保持」：实际 48 项中 3 项断言改写（a1:direct-entry-removed、a1:direct-flag-ignored、a3:workspace-firstrun-ui），45 项未改；另有 `a2:permission-mode-ui` 的「无 workspace 段显式 delete chat.workspaceId」为段内微调。补充 `a2:permission-mode-ui` 无 workspace 段处理。
+4. 初稿未提 `agent-stress.cjs`：未改（只加默认目录 env）；已核对。
+5. `agent-v2-acceptance.test.js` 的 A2 `grantFullAuto` 辅助在 V21-A1 后补「先把 chat 放进 store（id+workspaceId）」；`full-auto 无授权`/`取消确认` 断言随 V21-A1 更严格（无 chat → chat_not_found）。§9 原表未写，已补记。
+6. V21-A1 严格化后的新验收：无 workspaceId 的旧对话不可凭 ws-default 兜底拿 full-auto（改 `workspace_mismatch`）；chats 为空 → `chat_not_found`；已在客户端 agent-phase-b-security.test.js 10 项（见 §10）与 B4 独立验收覆盖。
+7. 安全评审 V21-A3「remove 应迁默认工作区」与已拍板「移除工作区清 workspaceId」冲突：按已拍板行为「清 workspaceId 归未选择工作区」为准（`agent-v2.1-notes.md` 同结论）；报告已记为「与评审建议的差异（已按拍板）」。
+
+**B4 独立验收新增明细（`test/unit/agent-v2.1-acceptance.test.js` 6 项）**：
+- 静态门禁（v2.1）：src js/html 无 `direct:true`/`direct === true`/`handleDirectAnswerRequest`/`send-option-direct`/`agent-direct-badge|startDirectSend`；index 无 send-options/send-option-direct/new-chat-btn/agent-workspace-firstrun；有 add-workspace-btn/agent-input-use-default-btn/agent-input-skip-btn/workspace-chat-list；stream.js 无 handleDirectAnswerRequest。
+- getSidebarWorkspaces（默认第一/活动排序/addedAt 降序）；sidebarGroupOf 四类；createNewChat 绑定/同组空白复用/未知回退默认；折叠 localStorage（读写/坏 JSON 容错/展开助手）；ensureDefaultWorkspace（documents 路径/幂等/置顶/不可移除）；rename 校验 + remove 清 workspaceId/workspaceSkipped/permissionMode/不删磁盘/in_use。
+- 并注明：`agent.css` 残留已删元素死样式（.agent-workspace-firstrun*/.send-options-*/.agent-direct-badge 共 12 行）— 无 DOM/功能，列低优先清理。
+
+**B4 独立验收新增明细（`test/electron/agent-only.cjs` +9 checks）**：`v21:default-workspace-bootstrap`、`v21:sidebar-grouping-and-order`、`v21:sidebar-collapse-persist`、`v21:group-new-chat-and-reuse`、`v21:add-workspace-creates-chat`、`v21:rename-and-remove-workspace`、`v21:ctrl-n`、`v21:direct-flag-ignored`、`v21:continuation-workspace-changed`。
+
+**最终状态：定稿。** 五条命令全绿（结果见 `docs/agent-v2.1-acceptance-report.md`）；v2.1 测试资产 = Jest 319 + smoke 60 + agent 48+3 + stress 7+1 + agent-only 24。
+
+---
+
+## 10. v2.1 安全评审应修项（V21-A1/A2/A3）测试变更（2026-12-16）
+
+| 文件:用例 | 原断言 | 处置 | 替代 / 原因 |
+|---|---|---|---|
+| test/unit/agent-phase-b-security.test.js: `PB-B1 v2.1: a legacy chat without workspaceId may only be granted for ws-default` | 无 workspaceId 旧对话可授 ws-default full-auto | 改写为 V21-A1：无 workspaceId 旧对话 → workspace_mismatch，无 token/无弹窗 | 安全评审 V21-A1：取消 ws-default 兜底 |
+| 新增 test/unit/agent-phase-b-security.test.js: `V21-A1: an empty chats store cannot bypass the chat/workspace check` | — | 新增：chats=[] 时 request-agent-permission-mode → chat_not_found，无 token/无弹窗 | V21-A1（原 `chats.length>0` 早退绕过） |
+| 新增 test/unit/agent-loop.test.js: `V21-A2: an old run without a workspace snapshot...` / `...same workspace id with a different path...`（2 项） | — | 新增：旧 run 无 workspace 快照、同 id 换 path 均判 changed → 不重跑 read_file + continuation_workspace_changed notice | V21-A2 |
+| test/unit/agent-workspaces.test.js: removeWorkspace 原用例补 grant 断言 + 新增 `V21-A3: removeWorkspace clears permission first and restores both store keys when the second write throws`（+1 项） | — | 新增：先清 grant；第二次 store.set 抛错 → 两个 key 回滚、permission 已清；重试成功 | V21-A3 |
+| test/unit/agent-workspaces.test.js: renameWorkspace 用例加 Unicode 双向控制字符断言 | — | 新增：U+202E 名称 → invalid_name | 建议 V21-S2 |
+| 新增 test/unit/renderer-regressions.test.js: `V21-S3: collapsed workspace localStorage parsing is bounded`（+1 项） | — | 新增：数组 >200 截断、原串 >4KB 忽略、id >200 忽略 | 建议 V21-S3 |
+| test/unit/agent-v2-acceptance.test.js: grantFullAuto helper / 取消确认用例 | 未给 store 建 chat 记录 | 补 chat 记录（chatId+workspaceId）；取消用例补 chats 并 finally 清理 | V21-A1 之后 request-agent-permission-mode 要求聊天存在 |
+
+本轮后（含测试工程师 v2.1 独立验收，`agent-v2.1-acceptance.test.js` 6 项）：**28 套件 / 319 项**（W45 时 27/308 → W46 后 28/314 → 本轮 +5 → 319）；test:electron 60；test:agent main 48+3；test:stress 7+1；test:agent-only 24。
+
+---
+
+## 11. v2.1 UI 走查遗留项（U-04 ~ U-09）修复测试（2026-12-16）
+
+新增 `test/unit/ui-v2.1-review-fixes.test.js`（6 项）：
+
+| 文件:用例 | 断言 |
+|---|---|
+| U-04 组头标题行折叠 | events.js 有 `.workspace-group-header` 标题行点击 → 同一 `.workspace-group-toggle` 分支（排除 button/input/actions） |
+| U-05 组菜单键盘导航 | 存在 ArrowDown/ArrowUp/Home/End → `button[role="menuitem"]:not([disabled])` 焦点移动 |
+| U-06 synthetic 默认组警告 | `unavailable = workspace.unavailable === true || workspace.available === false`（去掉 `!workspace.synthetic`） |
+| U-07 repair 弹窗路径 | `#agent-workspace-repair-path` 填 `workspace.path`（不再清空） |
+| U-08 确认弹窗 Esc/焦点循环 | `.agent-confirm-overlay:not([hidden])` Esc → 对应 cancel；Tab 在弹窗内循环 |
+| U-09 add-workspace-btn 语义 | `Agent.addWorkspace()` 添加并切换当前对话，不新建对话（chats 长度不变、workspaceId 变新） |
+
+本轮后：**29 套件 / 325 项**（+1 套件 6 项）；test:electron 60；test:agent main 48+3；test:stress 7+1；test:agent-only 24。
+
