@@ -124,6 +124,19 @@
                             <option value="full-auto">全自动</option>
                         </select>
                     </label>
+                    <div class="agent-mcp-control" id="agent-mcp-control" hidden>
+                        <button type="button" class="agent-mcp-btn" id="agent-mcp-btn" aria-haspopup="menu" aria-expanded="false"
+                                title="选择本对话可用的 MCP 服务器">
+                            <i class="ph ph-plugs" aria-hidden="true"></i>
+                            <span>MCP</span>
+                            <span class="agent-mcp-count" id="agent-mcp-count" hidden>0</span>
+                        </button>
+                        <div class="agent-mcp-menu" id="agent-mcp-menu" role="menu" aria-label="按对话 MCP 服务器" hidden>
+                            <div class="agent-mcp-menu-head">本对话 MCP 服务器</div>
+                            <div class="agent-mcp-list" id="agent-mcp-list"></div>
+                            <div class="agent-mcp-empty" id="agent-mcp-empty" hidden>暂无可用 MCP 服务器，去设置添加</div>
+                        </div>
+                    </div>
                 </div>
             </header>
 
@@ -541,9 +554,27 @@
                         <!-- MCP Tab -->
                         <div id="tab-mcp" class="tab-pane">
                             <div class="settings-section-title">MCP (Model Context Protocol) 配置</div>
-                            <p style="color: var(--text-muted); font-size: 12px; margin-bottom: 16px;">
-                                MCP 服务器由主进程统一管理，此处仅展示当前已配置的服务器；修改配置不会在此页面生效，也不会改变主进程中的服务器列表。
-                            </p>
+                            <p class="mcp-settings-note">MCP 服务器由主进程统一管理。本地命令将以你的用户权限运行，不经沙箱，保存/启用前需用户确认。</p>
+                            <div class="mcp-toolbar">
+                                <button type="button" id="mcp-add-server-btn" class="btn btn-primary btn-sm">
+                                    <i class="ph ph-plus"></i> 添加 MCP 服务器
+                                </button>
+                            </div>
+                            <div id="mcp-server-form" class="mcp-server-form" hidden>
+                                <h4 id="mcp-server-form-title">添加 MCP 服务器</h4>
+                                <div class="form-group"><label for="mcp-server-form-name">名称</label><input type="text" id="mcp-server-form-name" maxlength="80" placeholder="例如：GitHub"></div>
+                                <div class="form-group"><label for="mcp-server-form-serverName">serverName（工具命名空间，1–32 位字母数字_-，留空自动生成）</label><input type="text" id="mcp-server-form-serverName" maxlength="32" placeholder="github"></div>
+                                <div class="form-group"><label for="mcp-server-form-command">命令</label><input type="text" id="mcp-server-form-command" placeholder="例如：node"></div>
+                                <div class="form-group"><label for="mcp-server-form-args">参数（每行一个）</label><textarea id="mcp-server-form-args" rows="4" placeholder="server.js"></textarea></div>
+                                <div class="form-group"><label for="mcp-server-form-cwd">工作目录（可选）</label><input type="text" id="mcp-server-form-cwd"></div>
+                                <label class="mcp-server-form-enabled"><input type="checkbox" id="mcp-server-form-enabled" checked> 启用（保存后如启用会再次确认）</label>
+                                <div class="mcp-server-form-actions">
+                                    <button type="button" id="mcp-server-form-save" class="btn btn-primary btn-sm">保存</button>
+                                    <button type="button" id="mcp-server-form-test" class="btn btn-ghost btn-sm">测试连接</button>
+                                    <button type="button" id="mcp-server-form-cancel" class="btn btn-ghost btn-sm">取消</button>
+                                </div>
+                                <div id="mcp-server-form-result" class="mcp-server-result" role="status" aria-live="polite"></div>
+                            </div>
                             <div id="mcp-servers-container">
                                 <!-- MCP servers will be listed here -->
                             </div>

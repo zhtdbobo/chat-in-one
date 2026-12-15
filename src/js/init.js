@@ -100,6 +100,9 @@ async function initApp() {
     if (typeof Agent !== 'undefined' && typeof Agent.initWorkspaces === 'function') {
         try { await Agent.initWorkspaces(); } catch (error) { console.error('Agent.initWorkspaces failed:', error); }
     }
+    if (typeof initMcpSelector === 'function') {
+        try { await initMcpSelector(); } catch (error) { console.error('initMcpSelector failed:', error); }
+    }
 
     // Render loaded data
     updateBadge();

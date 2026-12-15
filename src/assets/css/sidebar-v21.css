@@ -428,3 +428,45 @@
 }
 .agent-input-hint .agent-input-hint-primary:hover { background: var(--bg-primary-hover); }
 .agent-input-hint .agent-input-hint-primary:focus-visible { outline: none; box-shadow: var(--agent-focus-ring); }
+
+/* v2.1.1: per-chat MCP selector (chat header) */
+.agent-mcp-control { position: relative; display: inline-flex; align-items: center; }
+.agent-mcp-btn {
+    display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px;
+    border: 1px solid var(--border-subtle); border-radius: 999px;
+    background: transparent; color: var(--text-secondary); font-size: 12px; cursor: pointer;
+}
+.agent-mcp-btn:hover, .agent-mcp-btn[aria-expanded="true"] { background: var(--bg-surface-elevated); color: var(--text-primary); }
+.agent-mcp-btn:focus-visible { outline: none; box-shadow: var(--agent-focus-ring); }
+/* v2.1.1 UI review: --brand-color is undefined in the app stylesheet, so the
+   count pill had no background and white text (invisible in light theme). */
+.agent-mcp-count { min-width: 16px; padding: 0 4px; border-radius: 999px; background: var(--bg-primary); color: #fff; font-size: 10.5px; text-align: center; }
+.agent-mcp-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 1200; min-width: 220px; max-height: 280px; overflow: auto;
+    padding: 6px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-surface); box-shadow: 0 8px 24px rgba(0,0,0,.24); }
+.agent-mcp-menu-head { padding: 2px 4px 6px; font-size: 11.5px; color: var(--text-muted); }
+.agent-mcp-option { display: flex; align-items: center; gap: 6px; padding: 4px; border-radius: 4px; font-size: 12px; cursor: pointer; }
+.agent-mcp-option:hover { background: var(--bg-surface-elevated); }
+.agent-mcp-empty { padding: 6px 4px; font-size: 12px; color: var(--text-muted); }
+
+/* v2.1.1: MCP settings management */
+.mcp-settings-note { color: var(--text-muted); font-size: 12px; margin-bottom: 12px; }
+.mcp-toolbar { margin-bottom: 10px; }
+.mcp-server-form { margin: 0 0 12px; padding: 10px; border: 1px solid var(--border-subtle); border-radius: 8px; }
+.mcp-server-form h4 { margin: 0 0 8px; }
+.mcp-server-form-actions { display: flex; gap: 6px; margin-top: 8px; }
+.mcp-server-item { padding: 10px; margin-bottom: 8px; border: 1px solid var(--border-subtle); border-radius: 8px; }
+.mcp-server-item.disabled { opacity: .65; }
+.mcp-server-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mcp-server-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mcp-server-serverName, .mcp-server-type, .mcp-server-status { color: var(--text-muted); font-size: 11px; }
+.mcp-server-command { margin-top: 5px; font-family: monospace; font-size: 12px; word-break: break-all; }
+.mcp-server-cwd, .mcp-server-error, .mcp-server-result { margin-top: 4px; font-size: 11.5px; color: var(--text-muted); }
+.mcp-server-result.ok { color: var(--agent-ok); }
+.mcp-server-result.fail { color: var(--agent-error); }
+.mcp-server-actions { display: flex; gap: 6px; margin-top: 6px; }
+.mcp-server-empty { color: var(--text-muted); font-size: 12px; padding: 10px 0; }
+
+/* v2.1.1 UI review: long confirm messages (e.g. MCP delete) were clipped by
+   nowrap + 450px max-width; let them wrap instead of hiding the consequence. */
+.simple-confirm-dialog { max-width: min(560px, calc(100vw - 48px)); }
+.simple-confirm-dialog .confirm-dialog-message { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.5; }

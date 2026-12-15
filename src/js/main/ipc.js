@@ -210,11 +210,28 @@ function setupIpcHandlers() {
     handleTrusted('get-settings', () => {
         const store = getStore();
         const settings = JSON.parse(JSON.stringify(store.get('settings')));
-        // Mask API keys so they never reach the renderer memory
-        if (settings && settings.providers) {
-            for (const p of settings.providers) {
-                if (p.apiKey) p.apiKey = '__MASKED__';
-            }
+        // Mask API keys so they never reach the renderer memory. v2.1.1:
+        // provider fields are filtered through the same whitelist (no env
+        // references or unknown/history fields leak to the renderer).
+        if (settings && Array.isArray(settings.providers)) {
+            const providerSchema = require('./llm/providerSchema');
+            const allowed = new Set(providerSchema.PROVIDER_FIELDS);
+            settings.providers = settings.providers.map(p => {
+                if (!p || typeof p !== 'object') return p;
+                const safe = {};
+                for (const key of allowed) {
+                    if (Object.prototype.hasOwnProperty.call(p, key)) safe[key] = p[key];
+                }
+                safe.hasKey = Boolean(p.apiKey);
+                if (safe.apiKey) safe.apiKey = '__MASKED__';
+                return safe;
+            });
+        }
+        // v2.1.1: MCP server list is returned through the field whitelist only
+        // (future env/headers/credential fields must never reach the renderer).
+        if (settings && Array.isArray(settings.mcpServers)) {
+            try { settings.mcpServers = require('./mcp/schema').publicMcpServerList(settings.mcpServers); }
+            catch (_) { settings.mcpServers = []; }
         }
         // Only maxSteps is renderer-editable; security/limit settings stay in main.
         if (settings && settings.agent && typeof settings.agent === 'object') {
@@ -230,20 +247,66 @@ function setupIpcHandlers() {
             return { ok: false, error: 'Invalid settings payload' };
         }
 
+        // v2.1.1 S1: provider profile field whitelist + normalisation. Unknown
+        // renderer fields are dropped, protocol is whitelisted, id stays the
+        // routing key and name length/control characters are validated.
+        const providerSchema = require('./llm/providerSchema');
+        const checkedProviders = providerSchema.sanitizeProviders(newSettings.providers);
+        if (!checkedProviders.ok) {
+            return { ok: false, code: checkedProviders.code, error: checkedProviders.error };
+        }
+        newSettings.providers = checkedProviders.providers;
+
+        // V211-A3 / R2: existing provider ids are immutable. Only a real rename
+        // (an added id that carries the same name/endpoint as a removed id) is
+        // rejected; deleting one provider and adding an unrelated one in the
+        // same save is allowed.
+        const oldProviders = Array.isArray(oldSettings?.providers) ? oldSettings.providers : [];
+        const oldProviderIds = new Set(oldProviders.filter(p => p && typeof p.id === 'string').map(p => p.id));
+        const newProviderIds = new Set(newSettings.providers.map(p => p.id));
+        const removedProviders = oldProviders.filter(p => p && typeof p.id === 'string' && !newProviderIds.has(p.id));
+        const addedProviders = newSettings.providers.filter(p => !oldProviderIds.has(p.id));
+        const looksLikeRename = removedProviders.length && addedProviders.length && removedProviders.some(oldP => {
+            const oldName = typeof oldP.name === 'string' ? oldP.name.trim().toLowerCase() : '';
+            if (!oldName) return false;
+            return addedProviders.some(newP => {
+                const newName = typeof newP.name === 'string' ? newP.name.trim().toLowerCase() : '';
+                if (!newName || newName !== oldName) return false;
+                const oldEndpoint = normalizeHttpEndpoint(oldP.endpoint || '');
+                const newEndpoint = normalizeHttpEndpoint(newP.endpoint || '');
+                return !oldEndpoint || !newEndpoint || oldEndpoint === newEndpoint;
+            });
+        });
+        if (looksLikeRename) {
+            return {
+                ok: false, code: 'provider_id_immutable',
+                error: '已存在的服务商 id 不可修改（改 id 视为新建）；请先删除旧服务商再新增'
+            };
+        }
+
         // Restore masked API keys from stored settings
         for (const p of newSettings.providers) {
-            const oldP = oldSettings?.providers?.find(op => op.id === p.id);
+            const oldP = oldProviders.find(op => op && op.id === p.id);
             const newEndpoint = normalizeHttpEndpoint(p.endpoint);
             if (p.endpoint && !newEndpoint) {
                 return { ok: false, error: `Invalid API endpoint for provider ${p.name || p.id || ''}` };
             }
+            if (newEndpoint) p.endpoint = newEndpoint;
 
-            if (p.apiKey === '__MASKED__') {
-                const oldOrigin = getEndpointOrigin(oldP?.endpoint);
+            const suppliedNewKey = typeof p.apiKey === 'string' && p.apiKey && p.apiKey !== '__MASKED__';
+            // V211-B2: changing the endpoint host of an existing provider with a
+            // stored key always requires re-entering the key (never only in the
+            // __MASKED__ branch; clearing/omitting apiKey must not bypass it).
+            if (oldP && p.endpoint && oldP.apiKey) {
+                const oldOrigin = getEndpointOrigin(oldP.endpoint);
                 const newOrigin = getEndpointOrigin(p.endpoint);
-                if (oldP?.apiKey && oldOrigin && newOrigin && oldOrigin !== newOrigin) {
+                const hostChanged = !oldOrigin || !newOrigin || oldOrigin !== newOrigin;
+                if (hostChanged && !suppliedNewKey) {
                     return { ok: false, error: 'Changing a provider host requires re-entering its API key' };
                 }
+            }
+
+            if (p.apiKey === '__MASKED__') {
                 p.apiKey = oldP?.apiKey || '';
             } else if (p.apiKey) {
                 p.apiKey = protectApiKey(p.apiKey);
@@ -414,6 +477,152 @@ function setupIpcHandlers() {
             return { ok: false, code: 'error', error: error?.message || '打开文件夹失败' };
         }
     });
+
+    // ------------------------------------------------------------------
+    // v2.1.1: main-process MCP server management (all handleTrusted).
+    // The renderer can never silently add/enable a local command: saving or
+    // enabling a stdio server always requires a native confirmation dialog
+    // showing the full command + args + cwd (default focus = cancel).
+    // ------------------------------------------------------------------
+    const confirmMcpLocalCommand = async (event, server, action) => {
+        if (!dialog || typeof dialog.showMessageBox !== 'function') return false;
+        const win = event?.sender?.getOwnerBrowserWindow?.() || null;
+        const argsText = Array.isArray(server.args) && server.args.length
+            ? server.args.map(arg => JSON.stringify(String(arg))).join(' ') : '（无参数）';
+        const detail = [
+            '服务器：' + String(server.name || server.serverName || server.id || '').replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, ' '),
+            'serverName：' + String(server.serverName || ''),
+            '命令：' + JSON.stringify(String(server.command || '')),
+            '参数：' + argsText,
+            '工作目录：' + (server.cwd ? String(server.cwd).replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, ' ') : '（默认）'),
+            '',
+            '本地命令将以你的用户权限运行，不经沙箱。',
+            '确认后才会' + (action || '保存') + '该 MCP 服务器。'
+        ].join('\n');
+        const answer = await dialog.showMessageBox(win, {
+            type: 'warning',
+            title: '确认 MCP 本地命令',
+            message: '确认' + (action || '保存') + ' MCP 服务器「' + (server.name || server.serverName || '') + '」？',
+            detail,
+            buttons: ['确认', '取消'],
+            defaultId: 1,
+            cancelId: 1,
+            noLink: true
+        });
+        return !!(answer && answer.response === 0);
+    };
+
+    handleTrusted('list-mcp-servers', () => {
+        try { return require('./mcp/manager').listMcpServers(); }
+        catch (error) { return { ok: false, code: 'error', error: error?.message || '读取 MCP 服务器失败', servers: [] }; }
+    });
+
+    handleTrusted('save-mcp-server', async (event, payload = {}) => {
+        try {
+            const schema = require('./mcp/schema');
+            const manager = require('./mcp/manager');
+            const store = getStore();
+            const current = schema.normalizeMcpServers(store?.get('settings')?.mcpServers || []);
+            const isEdit = typeof payload?.id === 'string' && payload.id.trim() !== '';
+            const existing = isEdit ? current.find(server => server.id === payload.id) : null;
+            if (isEdit && !existing) return { ok: false, code: 'not_found', error: 'MCP 服务器不存在' };
+            const validated = schema.validateMcpServerInput(payload, existing, current);
+            if (!validated.ok) return validated;
+            const confirmed = await confirmMcpLocalCommand(event, validated.server, isEdit ? '保存修改' : '保存');
+            if (!confirmed) return { ok: false, code: 'confirm_cancelled', error: '已取消保存 MCP 服务器' };
+            const saved = manager.saveMcpServer(payload);
+            if (saved.ok) manager.setMcpServerStatus(saved.server.id, { status: 'unverified' });
+            return saved;
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '保存 MCP 服务器失败' };
+        }
+    });
+
+    handleTrusted('delete-mcp-server', (event, payload = {}) => {
+        try {
+            const id = typeof payload?.id === 'string' ? payload.id : '';
+            const result = require('./mcp/manager').deleteMcpServer(id);
+            if (!result.ok) return result;
+            return { ok: true, servers: result.servers };
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '删除 MCP 服务器失败' };
+        }
+    });
+
+    handleTrusted('set-mcp-server-enabled', async (event, payload = {}) => {
+        try {
+            const manager = require('./mcp/manager');
+            const id = typeof payload?.id === 'string' ? payload.id : '';
+            const enabled = payload?.enabled === true;
+            const current = manager.getServerRecord(id);
+            if (!current) return { ok: false, code: 'not_found', error: 'MCP 服务器不存在' };
+            let result = manager.setMcpServerEnabled(id, enabled);
+            if (result && result.requiresConfirm) {
+                const confirmed = await confirmMcpLocalCommand(event, result.server, '启用');
+                if (!confirmed) return { ok: false, code: 'confirm_cancelled', error: '已取消启用 MCP 服务器' };
+                result = manager.setMcpServerEnabled(id, enabled, { confirmed: true });
+            }
+            return result;
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '切换 MCP 服务器状态失败' };
+        }
+    });
+
+    const probeMcpServerHandler = async (event, payload = {}) => {
+        try {
+            const schema = require('./mcp/schema');
+            const manager = require('./mcp/manager');
+            const DRAFT_FIELDS = ['name', 'serverName', 'transport', 'command', 'args', 'cwd', 'enabled'];
+            const hasDraftFields = !!payload && typeof payload === 'object'
+                && DRAFT_FIELDS.some(key => Object.prototype.hasOwnProperty.call(payload, key));
+            const hasId = typeof payload?.id === 'string' && payload.id.trim() !== '';
+            let server = null;
+            let savedRecordProbe = false;
+            if (hasId && !hasDraftFields) {
+                server = manager.getServerRecord(payload.id);
+                if (!server) return { ok: false, code: 'not_found', error: 'MCP 服务器不存在' };
+                savedRecordProbe = true;
+            } else if (hasId && hasDraftFields) {
+                // Editing form "test connection" may send the saved id plus
+                // unsaved draft fields: probe the draft (memory-only), using the
+                // saved record only as defaults for omitted fields.
+                const existing = manager.getServerRecord(payload.id);
+                if (!existing) return { ok: false, code: 'not_found', error: 'MCP 服务器不存在' };
+                const draft = { ...payload };
+                draft.id = existing.id;
+                const validated = schema.validateMcpServerInput(draft, existing, [], { allowDuplicateName: true });
+                if (!validated.ok) return validated;
+                server = validated.server;
+            } else {
+                const rawDraft = payload && typeof payload === 'object' ? payload : {};
+                const draft = { ...rawDraft };
+                if (typeof draft.name !== 'string' || !draft.name.trim()) draft.name = draft.serverName || 'draft';
+                const validated = schema.validateMcpServerInput(draft, null, [], { allowDuplicateName: true });
+                if (!validated.ok) return validated;
+                server = validated.server; // draft stays memory-only, never stored
+            }
+            // V211-B1: any probe that will spawn a local command (draft or
+            // saved/disabled) requires the same non-skippable native
+            // confirmation. We always confirm for every probe (simplest and
+            // safest); cancelled probes never call probeMcpServer/spawn.
+            const confirmed = await confirmMcpLocalCommand(event, server, '测试连接');
+            if (!confirmed) return { ok: false, code: 'confirm_cancelled', error: '已取消测试 MCP 服务器' };
+            const result = await require('./mcpClient').probeMcpServer(server, { timeoutMs: 12000, closeTimeoutMs: 5000 });
+            if (server.id && savedRecordProbe) {
+                manager.setMcpServerStatus(server.id, {
+                    status: result.ok ? 'available' : 'unavailable',
+                    lastError: result.ok ? '' : (result.error || ''),
+                    toolCount: result.toolCount,
+                    latencyMs: result.latencyMs
+                });
+            }
+            return result;
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || 'MCP 服务器测试失败' };
+        }
+    };
+    handleTrusted('probe-mcp-server', probeMcpServerHandler);
+    handleTrusted('test-mcp-server', probeMcpServerHandler);
 
     handleTrusted('get-agent-run', (event, payload = {}) => {
         try {
@@ -686,7 +895,7 @@ function setupIpcHandlers() {
                     ok: false,
                     status: resp.status,
                     latencyMs,
-                    error: text ? text.slice(0, 500) : `HTTP ${resp.status}`,
+                    error: require('./llm/providerSchema').redactSecrets(text || `HTTP ${resp.status}`, [resolvedKey, apiKey]).slice(0, 500),
                     url: usedUrl
                 };
             }
@@ -712,7 +921,7 @@ function setupIpcHandlers() {
             return {
                 ok: false,
                 latencyMs,
-                error: aborted ? `Timeout after ${timeoutMs}ms` : (err?.message || String(err))
+                error: aborted ? `Timeout after ${timeoutMs}ms` : require('./llm/providerSchema').redactSecrets(err?.message || String(err), [resolvedKey, apiKey])
             };
         } finally {
             clearTimeout(t);
@@ -767,7 +976,7 @@ function setupIpcHandlers() {
                     ok: false,
                     status: resp.status,
                     latencyMs,
-                    error: text ? text.slice(0, 800) : `HTTP ${resp.status}`,
+                    error: require('./llm/providerSchema').redactSecrets(text || `HTTP ${resp.status}`, [resolvedKey, apiKey]).slice(0, 800),
                     url: usedUrl
                 };
             }
@@ -792,7 +1001,7 @@ function setupIpcHandlers() {
             return {
                 ok: false,
                 latencyMs,
-                error: aborted ? `Timeout after ${timeoutMs}ms` : (err?.message || String(err))
+                error: aborted ? `Timeout after ${timeoutMs}ms` : require('./llm/providerSchema').redactSecrets(err?.message || String(err), [resolvedKey, apiKey])
             };
         } finally {
             clearTimeout(t);
@@ -849,7 +1058,7 @@ function setupIpcHandlers() {
             }
 
             if (!data || lastError) {
-                return { ok: false, error: lastError ? lastError.message : 'Failed to fetch models' };
+                return { ok: false, error: lastError ? require('./llm/providerSchema').redactSecrets(lastError.message, [resolvedKey, apiKey]).slice(0, 500) : 'Failed to fetch models' };
             }
 
             // Support multiple response formats
@@ -870,7 +1079,7 @@ function setupIpcHandlers() {
             if (Object.keys(common).length) models = models.map(model => model && typeof model === 'object' ? { ...common, ...model } : model);
             return { ok: true, models };
         } catch (err) {
-            const error = err?.name === 'AbortError' ? 'Timeout after 12000ms' : (err.message || String(err));
+            const error = err?.name === 'AbortError' ? 'Timeout after 12000ms' : require('./llm/providerSchema').redactSecrets(err.message || String(err), [resolvedKey, apiKey]);
             return { ok: false, error };
         } finally {
             clearTimeout(timeoutId);
@@ -898,23 +1107,26 @@ function setupIpcHandlers() {
         }
     });
 
-    // Save resolved providers to a file via native save dialog
+    // Save provider profiles to a file via native save dialog.
+    // v2.1.1 S1: the default export never contains API keys — the apiKey
+    // field is omitted entirely and masked values are never resolved here.
     handleTrusted('export-providers-to-file', async (event, providers) => {
         if (!Array.isArray(providers) || providers.length === 0) {
             return { ok: false, error: 'No providers to export' };
         }
 
-        // Resolve masked keys
+        const providerSchema = require('./llm/providerSchema');
         const resolved = providers.map(p => {
-            if (!p) return p;
-            const r = { ...p };
-            if (r.apiKey === '__MASKED__') {
-                r.apiKey = resolveApiKey(p.id);
+            if (!p || typeof p !== 'object') return null;
+            const r = {};
+            for (const key of providerSchema.PROVIDER_FIELDS) {
+                if (Object.prototype.hasOwnProperty.call(p, key)) r[key] = p[key];
             }
+            delete r.apiKey;
             return r;
-        });
+        }).filter(Boolean);
 
-        const win = event.sender.getOwnerBrowserWindow?.() || null;
+        const win = event.sender?.getOwnerBrowserWindow?.() || null;
         const result = await dialog.showSaveDialog(win, {
             title: '导出服务商配置',
             defaultPath: `providers_export_${new Date().toISOString().slice(0, 10)}.json`,
@@ -929,7 +1141,7 @@ function setupIpcHandlers() {
             fs.writeFileSync(result.filePath, JSON.stringify(resolved, null, 2), 'utf-8');
             return { ok: true, filePath: result.filePath };
         } catch (err) {
-            return { ok: false, error: err.message };
+            return { ok: false, error: providerSchema.redactSecrets(err?.message || String(err), providers.map(p => p && p.apiKey)) };
         }
     });
 }

@@ -348,6 +348,16 @@ function setupEvents() {
                 if (more && typeof more.focus === 'function') more.focus();
                 return;
             }
+            // v2.1.1 UI review: Esc closes the per-chat MCP selector menu.
+            const mcpMenu = document.getElementById('agent-mcp-menu');
+            if (mcpMenu && !mcpMenu.hidden) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (typeof closeMcpSelectorMenu === 'function') closeMcpSelectorMenu();
+                const mcpBtn = document.getElementById('agent-mcp-btn');
+                if (mcpBtn && typeof mcpBtn.focus === 'function') mcpBtn.focus();
+                return;
+            }
             // U-08: Esc closes the three workspace confirmation overlays.
             const confirmOverlay = document.querySelector('.agent-confirm-overlay:not([hidden])');
             if (confirmOverlay) {

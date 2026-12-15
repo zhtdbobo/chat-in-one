@@ -17,6 +17,8 @@ const { getDefaultRunStore } = require('./session');
 const { createToolRegistry, parseToolArgs } = require('./tools/registry');
 const textBudget = require('../../textBudget');
 const permissionState = require('./permissionState');
+const mcpSchema = require('../mcp/schema');
+const providerSchema = require('../llm/providerSchema');
 
 const MAX_TOOL_CALLS_PER_RUN = 200;
 const MAX_STEPS_LIMIT = 50;
@@ -86,8 +88,12 @@ function summarizeArgs(args) {
 
 // Bounded args for events/cards/approvals; large file content is replaced by
 // preview + length + hash (full content stays in the run log and tool args).
-function displayArgsFor(toolName, args) {
+function displayArgsFor(toolName, args, source = '') {
     if (!args || typeof args !== 'object') return null;
+    if (source === 'mcp' || String(toolName || '').startsWith('mcp__')) {
+        try { return require('./tools/mcpBridge').boundMcpDisplayArgs(args); }
+        catch (_) { return args; }
+    }
     if (toolName === 'write_file') {
         const content = typeof args.content === 'string' ? args.content : '';
         return {
@@ -302,6 +308,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
     let mcpBridgeDefinitions = [];
     let terminalStatus = null;
     let terminalError = null;
+    let resolvedApiKeyForRedaction = '';
     let runFinished = false;
     let endEmitted = false;
     let lastUsage = null;
@@ -349,6 +356,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         const credentials = resolveStoredProvider(providerId);
         if (credentials.error) throw new Error(credentials.error);
         const { endpoint, apiKey: resolvedApiKey } = credentials;
+        resolvedApiKeyForRedaction = resolvedApiKey;
 
         if (typeof chatId === 'string' && chatId && activeChatControllers.has(chatId)) {
             throw new Error('同一对话已有运行中的 Agent 任务，请等待其结束或停止后再试。');
@@ -507,10 +515,9 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         const requestedMcpIds = noTools ? [] : Array.from(new Set((Array.isArray(mcpServerIds) ? mcpServerIds : []).map(String).filter(Boolean))).slice(0, 32);
         if (requestedMcpIds.length) {
             try {
-                const allConfiguredServers = (getStore()?.get('settings')?.mcpServers || [])
-                    .filter(server => server);
+                const allConfiguredServers = mcpSchema.normalizeMcpServers(getStore()?.get('settings')?.mcpServers || []);
                 const configuredServers = allConfiguredServers
-                    .filter(server => requestedMcpIds.includes(String(server.id)));
+                    .filter(server => server.enabled !== false && requestedMcpIds.includes(String(server.id)));
                 // PA-B5: mcpServerIds must be a subset of the configured servers;
                 // unknown ids are ignored and reported, never silently dropped.
                 const knownMcpIds = new Set(allConfiguredServers.map(server => String(server.id)));
@@ -527,6 +534,26 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                     const bridge = await require('./tools/mcpBridge').createMcpBridge(configuredServers, { signal: controller.signal });
                     mcpBridgeSession = bridge || null;
                     mcpBridgeDefinitions = Array.isArray(bridge.definitions) ? bridge.definitions : [];
+                    // v2.1.1: single-server connection failure is isolated and
+                    // reported per server; the other servers stay usable.
+                    for (const failure of (bridge.errors || [])) {
+                        const failureNotice = {
+                            level: 'warn', code: 'mcp_server_unavailable',
+                            serverName: failure.serverName || failure.serverId || '',
+                            message: 'MCP 服务器「' + (failure.serverName || failure.serverId || '未知') + '」连接失败，已跳过该服务器：' + (failure.error || '')
+                        };
+                        emitter.emit('agent-notice', failureNotice);
+                        runStore.appendRecord(run.runId, { type: 'notice', ...failureNotice });
+                    }
+                    for (const warning of (bridge.warnings || [])) {
+                        const warningNotice = {
+                            level: 'warn', code: 'mcp_duplicate_tool_name',
+                            serverName: warning.serverName || warning.serverId || '',
+                            message: 'MCP 服务器「' + (warning.serverName || warning.serverId || '未知') + '」存在重复工具名，已保留首个：' + (warning.tool || '')
+                        };
+                        emitter.emit('agent-notice', warningNotice);
+                        runStore.appendRecord(run.runId, { type: 'notice', ...warningNotice });
+                    }
                 }
             } catch (error) {
                 if (error?.name === 'AbortError' || controller.signal.aborted) throw error;
@@ -770,7 +797,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                             providersCompat.recordModelToolsUnsupported(modelSupportStore, {
                                 providerId, modelName, endpoint,
                                 reason: classified.kind || 'tools-unsupported',
-                                message: previewText(String(error?.message || ''), 300)
+                                message: previewText(providerSchema.redactSecrets(String(error?.message || ''), [resolvedApiKeyForRedaction]), 300)
                             });
                         } catch (_) { /* memory write is best-effort */ }
                     }
@@ -856,7 +883,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                     const definition = registry.lookup(call.name);
                     const title = definition?.title || call.name;
                     const args = parsed.ok ? parsed.args : null;
-                    const displayArgs = displayArgsFor(call.name, args);
+                    const displayArgs = displayArgsFor(call.name, args, definition?.source);
                     const error = { code: 'skipped_max_steps', message: '已达到最大步数，未执行该工具调用' };
                     const purpose = purposeFor(definition, null, parsed);
                     const toolCallEvent = {
@@ -873,7 +900,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                     });
                     runStore.appendRecord(run.runId, {
                         type: 'tool-call', step, callId: call.id, tool: call.name,
-                        source: toolCallEvent.source, title, purpose, args, argsPreview: toolCallEvent.argsPreview,
+                        source: toolCallEvent.source, title, purpose, args: definition?.source === 'mcp' ? displayArgs : args, argsPreview: toolCallEvent.argsPreview,
                         permission: toolCallEvent.permission, permissionMode, target: toolCallEvent.target, status: 'skipped'
                     });
                     runStore.appendRecord(run.runId, {
@@ -953,7 +980,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                 entry.target = deriveTarget(definition, entry.parsed, null);
                 entry.purpose = purposeFor(definition, null, entry.parsed);
                 const argsObject = entry.parsed.ok ? entry.parsed.args : null;
-                const displayArgs = displayArgsFor(call.name, argsObject);
+                const displayArgs = displayArgsFor(call.name, argsObject, definition?.source);
                 const callEvent = {
                     runId: run.runId, step, callId: call.id, tool: call.name,
                     source: definition?.source || 'builtin',
@@ -970,7 +997,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                 runStore.appendRecord(run.runId, {
                     type: 'tool-call', step, callId: call.id, tool: call.name,
                     source: callEvent.source, title: callEvent.title, purpose: entry.purpose,
-                    args: argsObject, argsPreview: callEvent.argsPreview,
+                    args: definition?.source === 'mcp' ? displayArgs : argsObject, argsPreview: callEvent.argsPreview,
                     permission: entry.permission, permissionMode, target: entry.target,
                     status: callEvent.status
                 });
@@ -1244,7 +1271,10 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             emitStreamEnd({ cancelled: true });
         } else {
             terminalStatus = 'error';
-            terminalError = timedOut ? (controller.signal.reason?.message || '请求超时') : (error?.message || String(error));
+            const rawError = timedOut ? (controller.signal.reason?.message || '请求超时') : (error?.message || String(error));
+            // V211-A4: redact the resolved provider key before the error is
+            // emitted via stream-error or written to the run JSONL.
+            terminalError = providerSchema.redactSecrets(rawError, [resolvedApiKeyForRedaction]);
             endEmitted = true;
             emitter.emit('stream-error', {
                 error: terminalError, totalDurationMs: Date.now() - startedAt,

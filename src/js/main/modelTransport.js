@@ -2,6 +2,7 @@
 // changing the streaming behaviour used by normal chat and comparison mode.
 const { fetchChatCompletionWithFallback } = require('./network');
 const { MessageTextBuffer } = require('../longText');
+const { redactSecrets } = require('./llm/providerSchema');
 
 const configuredTimeout = Number(process.env.CHAT_IN_ONE_STREAM_IDLE_TIMEOUT_MS);
 const STREAM_IDLE_TIMEOUT_MS = configuredTimeout > 0 && Number.isFinite(configuredTimeout) ? configuredTimeout : 180000;
@@ -217,10 +218,14 @@ async function fetchRoundWithFallback(endpoint, apiKey, body, controller) {
     throwIfAborted(controller.signal);
     if (!response.ok) {
         const errorBody = await withReadTimeout(() => response.text(), controller);
-        const error = new Error('API Error: ' + response.status + ' - ' + errorBody + ' (' + url + ')');
+        // V211-A4: provider error bodies may echo request headers/secrets.
+        // Redact the full text before any truncation/storage/event emission.
+        const safeErrorBody = redactSecrets(errorBody, [apiKey]);
+        const safeUrl = redactSecrets(url, [apiKey]);
+        const error = new Error('API Error: ' + response.status + ' - ' + safeErrorBody + ' (' + safeUrl + ')');
         error.status = response.status;
-        error.body = errorBody;
-        error.url = url;
+        error.body = safeErrorBody;
+        error.url = safeUrl;
         throw error;
     }
     return response;

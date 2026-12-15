@@ -15,8 +15,7 @@ const DEFAULT_AGENT_SETTINGS = Object.freeze({
     fetchTimeoutMs: 20000,
     toolResultMaxChars: 24000,
     toolOutputPreviewChars: 4000,
-    allowPrivateNetworkFetch: false,
-    mcpToolPolicy: 'ask'
+    allowPrivateNetworkFetch: false
 });
 
 function clampNumber(value, min, max, fallback) {
@@ -36,7 +35,8 @@ function normalizeAgentSettings(raw) {
     merged.toolResultMaxChars = clampNumber(merged.toolResultMaxChars, 1000, 200000, DEFAULT_AGENT_SETTINGS.toolResultMaxChars);
     merged.toolOutputPreviewChars = clampNumber(merged.toolOutputPreviewChars, 200, 20000, DEFAULT_AGENT_SETTINGS.toolOutputPreviewChars);
     merged.allowPrivateNetworkFetch = merged.allowPrivateNetworkFetch === true;
-    merged.mcpToolPolicy = merged.mcpToolPolicy === 'auto-in-chat' ? 'auto-in-chat' : 'ask';
+    // v2.1.1: mcpToolPolicy dead field cleanup (never read; removed from the schema).
+    delete merged.mcpToolPolicy;
     return merged;
 }
 
@@ -254,6 +254,10 @@ async function initStore() {
                 currentSettings.agent[key] = value;
                 settingsChanged = true;
             }
+        }
+        if (Object.prototype.hasOwnProperty.call(currentSettings.agent, 'mcpToolPolicy')) {
+            delete currentSettings.agent.mcpToolPolicy;
+            settingsChanged = true;
         }
     }
 

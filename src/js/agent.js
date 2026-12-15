@@ -4,7 +4,7 @@
 const AGENT_DEFAULT_MAX_STEPS = 20;
 const AGENT_DEFAULT_SETTINGS = {
     maxSteps: 20, maxToolCallsPerStep: 16, commandTimeoutMs: 60000, fetchTimeoutMs: 20000,
-    toolResultMaxChars: 24000, toolOutputPreviewChars: 4000, allowPrivateNetworkFetch: false, mcpToolPolicy: 'ask'
+    toolResultMaxChars: 24000, toolOutputPreviewChars: 4000, allowPrivateNetworkFetch: false
 };
 const AGENT_TOOL_NAMES = {
     list_dir: '列出目录', read_file: '读取文件', write_file: '写入文件', edit_file: '编辑文件',

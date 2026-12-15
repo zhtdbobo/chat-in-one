@@ -12,6 +12,114 @@ const MAX_MCP_TOOL_TIMEOUT_MS = 300 * 1000;
 // bounds the serialized tool result, but a hostile server must not force an
 // unbounded allocation first.
 const MAX_MCP_RESULT_TEXT_CHARS = 2 * 1024 * 1024;
+const MAX_MCP_DISPLAY_ARGS_CHARS = 4000;
+
+function boundMcpDisplayArgs(args) {
+    const value = args && typeof args === 'object' ? args : {};
+    try {
+        const serialized = JSON.stringify(value);
+        if (serialized.length <= MAX_MCP_DISPLAY_ARGS_CHARS) return value;
+        return { _truncated: true, preview: serialized.slice(0, MAX_MCP_DISPLAY_ARGS_CHARS) + '…', chars: serialized.length };
+    } catch (_) {
+        return { _truncated: true, preview: String(value).slice(0, MAX_MCP_DISPLAY_ARGS_CHARS) };
+    }
+}
+
+// V211-R3: bounded JSON serializer — never builds the full JSON string of a
+// huge structuredContent before truncation. It emits at most maxChars of JSON
+// text while still counting the exact serialized length (chars).
+function jsonStringLength(str) {
+    let len = 2;
+    for (let i = 0; i < str.length; i++) {
+        const code = str.charCodeAt(i);
+        if (code === 0x22 || code === 0x5c || code === 0x08 || code === 0x0c || code === 0x0a || code === 0x0d || code === 0x09) len += 2;
+        else if (code < 0x20) len += 6;
+        else if (code >= 0xD800 && code <= 0xDBFF) {
+            const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+            if (next >= 0xDC00 && next <= 0xDFFF) { len += 2; i++; } else len += 6;
+        } else if (code >= 0xDC00 && code <= 0xDFFF) len += 6;
+        else len += 1;
+    }
+    return len;
+}
+
+function boundedJsonStringify(value, maxChars) {
+    const parts = [];
+    let outLen = 0;
+    let totalLen = 0;
+    let truncated = false;
+    const stack = new Set();
+    const emitRaw = str => {
+        totalLen += str.length;
+        if (truncated) return;
+        const remaining = maxChars - outLen;
+        if (str.length <= remaining) { parts.push(str); outLen += str.length; return; }
+        if (remaining > 0) { parts.push(str.slice(0, remaining)); outLen += remaining; }
+        truncated = true;
+    };
+    const emitString = str => {
+        const text = String(str);
+        totalLen += jsonStringLength(text);
+        if (truncated) return;
+        const remaining = maxChars - outLen;
+        if (remaining <= 0) { truncated = true; return; }
+        const slice = text.length > remaining ? text.slice(0, remaining) : text;
+        const encoded = JSON.stringify(slice);
+        if (encoded.length <= remaining && slice.length === text.length) {
+            parts.push(encoded); outLen += encoded.length;
+        } else {
+            const piece = encoded.slice(0, remaining);
+            parts.push(piece); outLen += piece.length;
+            truncated = true;
+        }
+    };
+    const walk = (item, depth) => {
+        if (item === null) { emitRaw('null'); return; }
+        const type = typeof item;
+        if (type === 'string') { emitString(item); return; }
+        if (type === 'number' || type === 'boolean') { emitRaw(String(item)); return; }
+        if (type === 'bigint') throw new TypeError('BigInt is not JSON serializable');
+        if (type === 'undefined' || type === 'function' || type === 'symbol') { emitRaw('null'); return; }
+        if (type !== 'object') { emitRaw('null'); return; }
+        if (depth > 64 || stack.has(item)) { emitRaw('null'); return; }
+        stack.add(item);
+        if (Array.isArray(item)) {
+            emitRaw('[');
+            for (let i = 0; i < item.length; i++) {
+                if (i) emitRaw(',');
+                walk(item[i], depth + 1);
+            }
+            emitRaw(']');
+        } else {
+            emitRaw('{');
+            let first = true;
+            for (const key of Object.keys(item)) {
+                if (!first) emitRaw(',');
+                first = false;
+                emitString(key);
+                emitRaw(':');
+                walk(item[key], depth + 1);
+            }
+            emitRaw('}');
+        }
+        stack.delete(item);
+    };
+    walk(value, 0);
+    return { text: parts.join(''), truncated, chars: totalLen };
+}
+
+// V211-S2/R3: structuredContent must obey the same 2MB budget as text content,
+// without a full unbounded JSON.stringify allocation first.
+function boundMcpStructuredContent(value) {
+    if (!value || typeof value !== 'object') return null;
+    try {
+        const bounded = boundedJsonStringify(value, MAX_MCP_RESULT_TEXT_CHARS);
+        if (!bounded.truncated) return value;
+        return { _truncated: true, chars: bounded.chars, preview: bounded.text + '…' };
+    } catch (_) {
+        return null;
+    }
+}
 
 function timeoutFrom(options = {}) {
     const env = Number(process.env.CHAT_IN_ONE_MCP_TOOL_TIMEOUT_MS);
@@ -67,7 +175,13 @@ function mcpToolResultToText(result) {
     }
     let text;
     if (!parts.length && typeof result.structuredContent === 'object' && result.structuredContent !== null) {
-        try { text = JSON.stringify(result.structuredContent); } catch (_) { text = ''; }
+        try {
+            const bounded = boundedJsonStringify(result.structuredContent, MAX_MCP_RESULT_TEXT_CHARS);
+            if (bounded.truncated) return bounded.text + '\n…[MCP 结果超过 2MB，已截断]';
+            text = bounded.text;
+        } catch (_) {
+            text = '';
+        }
     } else {
         text = parts.join('\n');
     }
@@ -154,7 +268,7 @@ function buildMcpToolDefinitions(tools, options = {}) {
         if (!tool || typeof tool.name !== 'string' || !tool.name) continue;
         const serverId = String(tool.serverId || '');
         const server = serverById.get(serverId) || {};
-        const serverName = String(server.name || serverId || 'mcp');
+        const serverName = String(server.serverName || server.name || serverId || 'mcp');
         const originalName = tool.name;
         const name = uniqueMcpToolName(makeMcpToolName(serverName, originalName), serverId, originalName, takenNames);
         takenNames.add(name);
@@ -177,7 +291,7 @@ function buildMcpToolDefinitions(tools, options = {}) {
                 operation: 'mcp',
                 impact: '调用 MCP 服务器「' + serverName + '」的工具「' + originalName + '」',
                 target: { serverId, serverName, server: serverName, tool: originalName },
-                displayArgs: args || {}
+                displayArgs: boundMcpDisplayArgs(args || {})
             }),
             execute: async (args, ctx = {}) => {
                 const entry = session && Array.isArray(session.clients)
@@ -192,7 +306,8 @@ function buildMcpToolDefinitions(tools, options = {}) {
                     if (result && result.isError) {
                         return { ok: false, error: { code: 'mcp_tool_error', message: text || 'MCP 工具返回错误' }, text };
                     }
-                    return { ok: true, text, content: text, ...(result && result.structuredContent ? { structuredContent: result.structuredContent } : {}) };
+                    const structured = result ? boundMcpStructuredContent(result.structuredContent) : null;
+                    return { ok: true, text, content: text, ...(structured ? { structuredContent: structured } : {}) };
                 } catch (error) {
                     if (error && error.name === 'AbortError') throw error;
                     if (error && (error.name === 'McpTimeoutError' || error.code === 'timeout')) {
@@ -219,6 +334,8 @@ async function createMcpBridge(servers, options = {}) {
         session: result.session,
         tools: result.tools,
         definitions,
+        errors: Array.isArray(result.errors) ? result.errors : [],
+        warnings: Array.isArray(result.warnings) ? result.warnings : [],
         close: () => closeMcpSession(result.session)
     };
 }
@@ -228,6 +345,8 @@ module.exports = {
     DEFAULT_MCP_TOOL_TIMEOUT_MS,
     MAX_MCP_TOOL_TIMEOUT_MS,
     MAX_MCP_RESULT_TEXT_CHARS,
+    MAX_MCP_DISPLAY_ARGS_CHARS,
+    boundMcpDisplayArgs,
     sanitizeNamePart,
     makeMcpToolName,
     namespaceToolName: makeMcpToolName,

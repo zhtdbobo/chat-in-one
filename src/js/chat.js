@@ -217,6 +217,7 @@ function switchChat(chatId) {
         // Sync the layout first, then replace history before a send can append a live reply.
         renderMessages(chat.messages);
         if (typeof Agent !== 'undefined' && typeof Agent.syncHeader === 'function') Agent.syncHeader();
+        if (typeof syncMcpSelector === 'function') { try { syncMcpSelector(); } catch (_) {} }
         if (typeof AgentUi !== 'undefined' && typeof AgentUi.syncRecoveryBanner === 'function') {
             try { AgentUi.syncRecoveryBanner(); } catch (error) { console.error('AgentUi.syncRecoveryBanner failed:', error); }
         }

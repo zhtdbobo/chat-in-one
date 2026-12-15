@@ -1004,6 +1004,10 @@ function importProviders(e) {
             const existingIds = new Set(tempProviders.map(p => p.id));
             imported.forEach(p => {
                 if (!p.name) return;
+                // v2.1.1 S1: import never accepts a key or env credential
+                // reference from the file; a saved key is only entered here.
+                delete p.apiKey;
+                delete p.apiKeyEnv;
                 // Basic validation and ID regeneration if needed
                 if (existingIds.has(p.id) || !p.id) {
                     p.id = generateId();

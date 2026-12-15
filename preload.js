@@ -19,6 +19,14 @@ contextBridge.exposeInMainWorld('api', {
     fetchProviderModels: (payload) => ipcRenderer.invoke('fetch-provider-models', payload),
     exportProvidersToFile: (providers) => ipcRenderer.invoke('export-providers-to-file', providers),
 
+    // v2.1.1 MCP server management API
+    listMcpServers: () => ipcRenderer.invoke('list-mcp-servers'),
+    saveMcpServer: (payload) => ipcRenderer.invoke('save-mcp-server', payload || {}),
+    deleteMcpServer: (payload) => ipcRenderer.invoke('delete-mcp-server', payload || {}),
+    setMcpServerEnabled: (payload) => ipcRenderer.invoke('set-mcp-server-enabled', payload || {}),
+    probeMcpServer: (payload) => ipcRenderer.invoke('probe-mcp-server', payload || {}),
+    testMcpServer: (payload) => ipcRenderer.invoke('probe-mcp-server', payload || {}),
+
     // Generic file save
     saveJsonFile: (payload) => ipcRenderer.invoke('save-json-file', payload),
 
