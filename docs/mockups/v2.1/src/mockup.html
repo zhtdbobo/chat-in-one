@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <title>chat-in-one · v2.1 工作区化侧边栏 界面样图</title>
+    <!-- Same assets as index.html, copied verbatim into this mockup folder. -->
+    <link rel="stylesheet" href="vendor/phosphor/regular/style.css">
+    <link rel="stylesheet" href="vendor/phosphor/fill/style.css">
+    <link rel="stylesheet" href="fonts/inter.css">
+    <link rel="stylesheet" href="css/index.css">
+    <!-- New v2.1 sidebar rules (docs/ui-v2.1-workspace-sidebar-spec.md §6) -->
+    <link rel="stylesheet" href="sidebar-v21.css">
+    <link rel="stylesheet" href="mockup.css">
+</head>
+
+<body class="dark-theme">
+    <div class="titlebar-drag-region">
+        <span class="app-title">chat-in-one</span>
+    </div>
+    <div id="stage"></div>
+
+    <script>
+    (function () {
+        'use strict';
+
+        /* ------------------------------------------------------------ data */
+        var WS = {
+            default: {
+                id: 'ws-default', name: '默认工作区', badge: '默认',
+                path: 'C:\\Users\\Lenovo\\Documents\\chat-in-one\\workspace',
+                badgeTitle: '主进程自动创建的默认工作区'
+            },
+            chatInOne: { id: 'ws-chat-in-one', name: 'chat-in-one', path: 'D:\\Program\\Compiler\\GitFile\\chat-in-one' },
+            docs: { id: 'ws-docs', name: 'docs', path: 'D:\\work\\docs' },
+            alpha: { id: 'ws-project-alpha', name: 'project-alpha', path: 'D:\\work\\project-alpha' },
+            notes: { id: 'ws-notes', name: 'notes', path: 'D:\\work\\notes' }
+        };
+        var UNASSIGNED = {
+            id: 'unassigned', name: '未选择工作区', kind: 'unassigned', icon: 'ph-folder-dashed',
+            note: '没有绑定工作区的旧对话（含旧「仅对话」与失效工作区）'
+        };
+        var LEGACY = {
+            id: 'legacy', name: '旧对比记录', kind: 'legacy-comparison', icon: 'ph-columns',
+            badge: '只读', badgeKind: 'readonly', note: '旧版多模型对比记录（只读）'
+        };
+        var WS_BY_ID = {
+            'ws-default': WS.default,
+            'ws-chat-in-one': WS.chatInOne,
+            'ws-docs': WS.docs,
+            'ws-project-alpha': WS.alpha,
+            'ws-notes': WS.notes
+        };
+
+        var CHAT_SIDEBAR = {
+            userText: '帮我梳理一下侧边栏按工作区分组后的信息结构，先别改代码。',
+            userMeta: '24 words · 10:42',
+            answerHtml: '<p>按工作区分组后的侧边栏结构：默认工作区置顶并带「默认」徽标，其余工作区按最近活动排序；每组标题行有「+ 新建对话」和「⋯」菜单，组内对话沿用现有样式。旧对话与旧对比记录分别归入底部的「未选择工作区」和「旧对比记录（只读）」两个特殊分组。</p>',
+            meta: 'DeepSeek-V3.2 · 2,341 tokens · 68 words · 首个回复片段 0.8s · 总耗时 3.2s · 10:42'
+        };
+        var CHAT_NOTES = {
+            userText: '帮我把这章的要点整理成三条笔记。',
+            userMeta: '18 words · 11:05',
+            answerHtml: '<ul><li>工作区是 Agent 的边界：所有文件与命令操作都限定在所选目录内。</li>' +
+                '<li>权限档决定确认频率：只读 / 标准 / 全自动，全自动仅本会话有效。</li>' +
+                '<li>运行记录保留完整步骤与工具结果，可随时回看。</li></ul>',
+            meta: 'DeepSeek-V3.2 · 1,204 tokens · 52 words · 首个回复片段 0.6s · 总耗时 1.9s · 11:05'
+        };
+
+        var CHATS = {
+            newChat: { id: 'c-new', title: '新对话' },
+            login: { id: 'c-login', title: '修复登录 404 跳转' },
+            sidebar: { id: 'c-sidebar', title: '重构侧边栏' },
+            sidebar2: { id: 'c-sidebar2', title: '侧边栏分组交互' },
+            docs: { id: 'c-docs', title: '整理发布说明' },
+            sql: { id: 'c-sql', title: '解释这段 SQL' },
+            meeting: { id: 'c-meeting', title: '整理会议纪要' },
+            legacy: { id: 'c-legacy', title: '四模型对比：登录接口设计' },
+            alphaNew: { id: 'c-alpha-new', title: '新对话' },
+            notes: { id: 'c-notes', title: '读书笔记' }
+        };
+
+        function c(base, extra) { return Object.assign({}, base, extra || {}); }
+
+        /* ------------------------------------------------------- templates */
+        function esc(value) {
+            return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+            });
+        }
+
+        function chatItem(chat) {
+            var cls = 'chat-item' + (chat.active ? ' active' : '') + (chat.readonly ? ' legacy-readonly' : '');
+            var html = '<div class="' + cls + '" data-chat-id="' + esc(chat.id) + '" data-workspace-id="' + esc(chat.wsId || '') + '">';
+            html += '<input type="checkbox" class="chat-item-checkbox" data-id="' + esc(chat.id) + '"' + (chat.checked ? ' checked' : '') + '>';
+            html += '<i class="ph ph-chat-circle"></i>';
+            html += '<span class="chat-item-title">' + esc(chat.title) + '</span>';
+            if (chat.badge) html += '<span class="chat-item-badge" title="' + esc(chat.badgeTitle || chat.badge) + '">' + esc(chat.badge) + '</span>';
+            if (chat.warn) html += '<span class="chat-item-warn" title="' + esc(chat.warn) + '"><i class="ph ph-warning"></i></span>';
+            html += '<div class="chat-actions"><button class="more-btn" title="更多操作"><i class="ph ph-dots-three-outline"></i></button>' +
+                '<div class="chat-actions-menu"><button class="del-btn" title="删除"><i class="ph ph-trash"></i></button></div></div>';
+            html += '</div>';
+            return html;
+        }
+
+        function groupMarkup(g) {
+            var ws = g.ws;
+            var kind = ws.kind || 'workspace';
+            var isSpecial = kind !== 'workspace';
+            var isDefault = ws.id === 'ws-default';
+            var chats = g.chats || [];
+            var expanded = g.expanded !== false;
+            var bodyId = 'ws-chats-' + ws.id;
+            var html = '<section class="workspace-group' + (g.warning ? ' warning' : '') + '" data-workspace-id="' + (isSpecial ? '' : esc(ws.id)) + '" data-kind="' + kind + '"' + (isDefault ? ' data-default="true"' : '') + '>';
+            html += '<header class="workspace-group-header' + (g.menuOpen ? ' menu-open' : '') + '">';
+            html += '<button type="button" class="workspace-group-toggle" aria-expanded="' + (expanded ? 'true' : 'false') + '" aria-controls="' + bodyId + '" aria-label="折叠/展开 ' + esc(ws.name) + '" title="折叠/展开"><i class="ph ph-caret-right"></i></button>';
+            html += '<span class="workspace-group-icon" aria-hidden="true"><i class="ph ' + (ws.icon || 'ph-folder') + '"></i></span>';
+            if (g.renaming) {
+                html += '<input type="text" class="workspace-group-rename-input" value="' + esc(ws.name) + '" maxlength="40" aria-label="工作区名称">';
+            } else {
+                html += '<span class="workspace-group-name" title="' + esc(ws.path || ws.note || ws.name) + '">' + esc(ws.name) + '</span>';
+            }
+            if (ws.badge) {
+                html += '<span class="workspace-group-badge"' + (ws.badgeKind ? ' data-kind="' + ws.badgeKind + '"' : '') + ' title="' + esc(ws.badgeTitle || ws.note || '') + '">' + esc(ws.badge) + '</span>';
+            }
+            if (!g.renaming) html += '<span class="workspace-group-count" aria-label="' + chats.length + ' 个对话">' + chats.length + '</span>';
+            if (!isSpecial && !g.renaming) {
+                var newTitle = isDefault ? '在此工作区新建对话 (Ctrl+N)' : '在此工作区新建对话';
+                html += '<button type="button" class="workspace-group-new" data-action="new-chat" title="' + newTitle + '" aria-label="在' + esc(ws.name) + '新建对话"><i class="ph ph-plus"></i></button>';
+                html += '<div class="workspace-group-actions">';
+                html += '<button type="button" class="workspace-group-more" data-action="workspace-menu" title="工作区操作" aria-haspopup="menu" aria-expanded="' + (g.menuOpen ? 'true' : 'false') + '" aria-label="' + esc(ws.name) + ' 工作区操作"><i class="ph ph-dots-three-outline"></i></button>';
+                html += '<div class="workspace-group-menu" role="menu" aria-label="' + esc(ws.name) + ' 工作区操作"' + (g.menuOpen ? '' : ' hidden') + '>';
+                html += '<button type="button" role="menuitem" data-action="rename-workspace"><i class="ph ph-pencil-simple"></i>重命名</button>';
+                html += '<button type="button" role="menuitem" data-action="open-workspace"><i class="ph ph-folder-open"></i>打开文件夹</button>';
+                if (isDefault) {
+                    html += '<p class="workspace-group-menu-note" role="presentation">默认工作区不可移除</p>';
+                } else {
+                    html += '<button type="button" role="menuitem" class="danger" data-action="remove-workspace"><i class="ph ph-trash"></i>移除工作区</button>';
+                }
+                html += '</div></div>';
+            }
+            html += '</header>';
+            html += '<div class="workspace-group-chats" id="' + bodyId + '"' + (expanded ? '' : ' hidden') + '>';
+            if (g.warning) {
+                html += '<div class="workspace-group-warning"><i class="ph ph-warning"></i><span>' + esc(g.warning) +
+                    ' <button type="button" class="agent-link-btn" data-action="repair-workspace">重新创建文件夹</button></span></div>';
+            }
+            if (chats.length) {
+                chats.forEach(function (chat) { html += chatItem(chat); });
+            } else if (!g.warning) {
+                html += '<div class="workspace-group-empty"><span>暂无对话</span>' +
+                    '<button type="button" class="workspace-group-empty-new" data-action="new-chat"><i class="ph ph-plus"></i>新对话</button></div>';
+            }
+            html += '</div></section>';
+            return html;
+        }
+
+        function exportImportButtons() {
+            return '<button id="export-chats-btn" class="btn btn-ghost" style="flex: 1; font-size: 13px; padding: 8px 6px;" title="导出对话记录">' +
+                '<i class="ph ph-file-arrow-up" style="color: #10b981; font-size: 16px;"></i> 导出</button>' +
+                '<button id="import-chats-btn" class="btn btn-ghost" style="flex: 1; font-size: 13px; padding: 8px 6px;" title="导入对话记录">' +
+                '<i class="ph ph-file-arrow-down" style="color: #3b82f6; font-size: 16px;"></i> 导入</button>' +
+                '<input type="file" id="import-file-input" accept=".json" style="display: none;">';
+        }
+
+        function exportButtons(data) {
+            var selected = data.exportSelected != null ? data.exportSelected : 0;
+            return '<div style="display: flex; align-items: center; gap: 8px; padding: 0 4px;">' +
+                '<input type="checkbox" id="select-all-chats" style="width: 14px; height: 14px;">' +
+                '<label for="select-all-chats" style="font-size: 12px; color: var(--text-secondary); cursor: pointer;">全选</label>' +
+                '<span id="selected-count" style="margin-left: auto; font-size: 11px; color: var(--text-muted);">' + selected + ' 已选</span>' +
+                '</div>' +
+                '<div style="display: flex; gap: 8px;">' +
+                '<button id="confirm-export-btn" class="btn btn-primary" style="flex: 1; font-size: 12px; padding: 6px;">确定导出</button>' +
+                '<button id="cancel-export-btn" class="btn btn-ghost" style="flex: 1; font-size: 12px; padding: 6px;">取消</button>' +
+                '</div>';
+        }
+
+        function sidebarMarkup(data) {
+            var s = data.sidebar || {};
+            var exportMode = !!data.exportMode;
+            var html = '<aside class="sidebar' + (exportMode ? ' export-mode' : '') + '" id="sidebar" style="width: 220px; min-width: 220px;">';
+            html += '<div class="sidebar-header">';
+            html += '<div class="sidebar-toolbar"><span class="sidebar-section-title">工作区</span>' +
+                '<button id="add-workspace-btn" class="btn btn-ghost sidebar-tool-btn" title="添加工作区文件夹（选择文件夹后在该工作区新建对话）">' +
+                '<i class="ph ph-folder-plus"></i><span>添加工作区</span></button></div>';
+            html += '<div id="sidebar-actions-default" style="display: ' + (exportMode ? 'none' : 'flex') + '; gap: 8px;">' + exportImportButtons() + '</div>';
+            html += '<div id="sidebar-actions-export" style="display: ' + (exportMode ? 'flex' : 'none') + '; flex-direction: column; gap: 8px;">' + exportButtons(data) + '</div>';
+            html += '</div>';
+            html += '<div class="chat-list workspace-chat-list' + (exportMode ? ' export-mode' : '') + '" id="chat-list">';
+            (s.groups || []).forEach(function (g) { html += groupMarkup(g); });
+            html += '<button type="button" id="add-workspace-row" class="workspace-add-row"><i class="ph ph-folder-plus"></i> 添加工作区…</button>';
+            html += '</div>';
+            html += '<div class="sidebar-footer">' +
+                '<button id="companions-btn" class="btn btn-ghost btn-block"><i class="ph ph-users"></i> 我的搭档</button>' +
+                '<button id="settings-btn" class="btn btn-ghost btn-block"><i class="ph ph-gear"></i> 设置</button>' +
+                '<button id="about-btn" class="btn btn-ghost btn-block"><i class="ph ph-info"></i> 关于</button>' +
+                '</div>';
+            html += '</aside>';
+            return html;
+        }
+
+        function userMessage(text, meta) {
+            return '<div class="message user"><div class="avatar"><i class="ph ph-user"></i></div><div class="message-content">' +
+                '<div class="message-scroll"><div class="markdown-body"><p>' + esc(text) + '</p></div></div>' +
+                (meta ? '<div class="message-meta" style="text-align: right;">' + esc(meta) + '</div>' : '') +
+                '</div></div>';
+        }
+
+        function agentMessage(chat) {
+            return '<div class="message assistant agent-message" data-run-status="completed" data-run-id="run-8f3a1c2e">' +
+                '<div class="avatar"><i class="ph ph-robot"></i></div>' +
+                '<div class="message-content"><div class="message-scroll">' +
+                '<div class="agent-answer markdown-body">' + chat.answerHtml + '</div>' +
+                '<details class="agent-process agent-steps-block" data-state="completed">' +
+                '<summary class="agent-process-head agent-steps-summary">' +
+                '<i class="ph ph-caret-right agent-process-caret"></i>' +
+                '<span class="agent-process-title">执行过程</span>' +
+                '<span class="agent-process-stats">2 步 · 2 次工具调用</span>' +
+                '<span class="agent-process-permission" hidden></span>' +
+                '<span class="agent-process-state" data-state="completed"><i class="ph ph-check-circle agent-process-state-icon"></i><span class="agent-process-state-text">已完成</span></span>' +
+                '<button type="button" class="agent-link-btn agent-process-collapse-all" title="收起本消息内的全部步骤和工具卡片">收起全部</button>' +
+                '</summary><div class="agent-process-body agent-steps-history"></div></details>' +
+                '<details class="agent-run-record" data-run-id="run-8f3a1c2e" data-status="completed">' +
+                '<summary class="agent-run-record-head"><i class="ph ph-caret-right agent-process-caret agent-run-record-caret"></i>' +
+                '<span class="agent-run-record-title">运行记录</span><span class="agent-run-record-meta">已完成 · 2 步 · 2 次工具调用</span></summary>' +
+                '<div class="agent-run-record-body"></div></details>' +
+                '</div>' +
+                '<div class="message-meta">' + esc(chat.meta) + '</div>' +
+                '</div></div>';
+        }
+
+        function plainAssistantMessage(chat) {
+            return '<div class="message assistant"><div class="avatar"><i class="ph ph-robot"></i></div><div class="message-content">' +
+                '<div class="message-scroll"><div class="markdown-body">' + chat.answerHtml + '</div></div>' +
+                '<div class="message-meta">' + esc(chat.assistantMeta) + '</div>' +
+                '</div></div>';
+        }
+
+        function toolsRow() {
+            return '<div class="input-row-tools"><div class="tools-left">' +
+                '<button id="add-btn" class="tool-btn" title="添加内容"><i class="ph ph-plus"></i></button>' +
+                '<button id="context-compress-btn" class="tool-btn" title="上下文压缩 / 查看占用"><i class="ph ph-arrows-in"></i></button>' +
+                '<button class="tool-btn" title="集成知识库"><i class="ph ph-books"></i></button>' +
+                '<button id="conversation-settings-btn" class="tool-btn" title="对话设置"><i class="ph ph-sliders"></i></button>' +
+                '</div><div class="tools-right"><div class="model-select-wrapper" id="model-select-wrapper" style="display: flex; align-items: center; gap: 6px;">' +
+                '<div class="searchable-select" id="model-searchable-select"><div class="select-trigger">' +
+                '<i class="ph ph-cpu"></i><span class="selected-value">DeepSeek-V3.2</span><i class="ph ph-caret-down"></i>' +
+                '</div></div></div></div></div>';
+        }
+
+        function inputAreaMarkup(data) {
+            var chat = data.chat || {};
+            var showHint = chat.inputHint === true;
+            var placeholder = '描述你要做的事…（读文件和搜索自动执行，写文件、执行命令必先问你）';
+            var html = '<div class="input-area" id="input-area"><div class="input-wrapper">';
+            html += '<div class="agent-first-guide" id="agent-first-guide" role="status" hidden>' +
+                '<i class="ph ph-robot agent-first-guide-icon" aria-hidden="true"></i>' +
+                '<div class="agent-first-guide-content"><p class="agent-first-guide-title" id="agent-first-guide-title">首次使用 Agent</p>' +
+                '<p class="agent-first-guide-text" id="agent-first-guide-text">先在顶部「选择工作区」选好文件夹（也可先不选直接聊）；读文件和搜索会自动执行，写文件、执行命令会先问你。</p></div>' +
+                '<button type="button" class="agent-link-btn" id="agent-first-guide-dismiss">知道了</button></div>';
+            html += '<div class="agent-permission-hint" id="agent-permission-hint">读文件和搜索自动执行，写文件、执行命令必先问你</div>';
+            html += '<div class="agent-input-hint" id="agent-input-hint" data-state="' + (showHint ? 'unassigned' : 'hidden') + '"' + (showHint ? '' : ' hidden') + '>' +
+                '<i class="ph ph-warning-circle agent-input-hint-icon" aria-hidden="true"></i>' +
+                '<span class="agent-input-hint-text" id="agent-input-hint-text" role="status" aria-live="polite">' + esc(chat.hintText || '') + '</span>' +
+                '<button type="button" class="agent-input-hint-primary" id="agent-input-use-default-btn">使用默认工作区</button>' +
+                '<button type="button" class="agent-link-btn" id="agent-input-choose-btn">选择其他工作区…</button>' +
+                '<button type="button" class="agent-link-btn" id="agent-input-skip-btn"' + (chat.hintSkip === true ? '' : ' hidden') + '>继续仅对话（不用工具）</button>' +
+                '</div>';
+            html += '<div class="input-row-main" style="position: relative;">' +
+                '<div style="position: relative; flex: 1;">' +
+                '<div id="attachments-preview" class="attachments-preview" style="display: none; padding: 8px; margin-bottom: 8px;">' +
+                '<div class="attachments-list" id="attachments-list" style="display: flex; gap: 6px; flex-wrap: wrap;"></div></div>' +
+                '<textarea id="message-input" placeholder="' + placeholder + '" rows="1" style="width: 100%; padding-right: 80px;"></textarea>' +
+                '</div>' +
+                '<div class="send-stop-container">' +
+                '<button id="send-btn" class="btn btn-icon btn-send" title="发送 (Enter)"><i class="ph-fill ph-paper-plane-right"></i></button>' +
+                '<button id="stop-btn" class="btn btn-icon btn-stop" title="停止" style="display: none;"><i class="ph-fill ph-stop-circle"></i></button>' +
+                '</div></div>';
+            html += toolsRow();
+            html += '</div><div class="ai-disclaimer">内容由 AI 生成，可能存在不准确或错误，请仔细甄别和核实重要信息。</div></div>';
+            return html;
+        }
+
+        function mainMarkup(data) {
+            var chat = data.chat || {};
+            var ws = chat.workspace ? (WS_BY_ID[chat.workspace] || null) : null;
+            var hasWorkspace = !!ws;
+            var hideChip = chat.legacyComparison === true;
+            var hidePermission = chat.legacyComparison === true;
+            var mode = chat.mode || 'chat';
+            var html = '<main class="chat-area" data-mode="agent">';
+            html += '<header class="chat-header">';
+            html += '<div class="chat-title" id="current-chat-title" style="flex: 1;">' + esc(chat.title || '新对话') + '</div>';
+            html += '<div class="agent-header-controls" id="agent-header-controls">';
+            if (!hideChip) {
+                var chipTitle = ws ? ('工作区：' + ws.path + '（点击切换）') : '选择工作区';
+                html += '<button type="button" class="agent-workspace-chip" id="agent-workspace-chip" title="' + esc(chipTitle) + '" data-workspace-state="' + (ws ? 'selected' : 'empty') + '">' +
+                    '<i class="ph ph-folder"></i><span id="agent-workspace-name">' + esc(ws ? ws.name : '选择工作区') + '</span></button>';
+            }
+            if (!hidePermission) {
+                html += '<label class="agent-permission-control" id="agent-permission-control" for="agent-permission-mode">' +
+                    '<i class="ph ph-shield-check" aria-hidden="true"></i><span class="agent-permission-label">权限</span>' +
+                    '<select id="agent-permission-mode" class="agent-permission-select" aria-label="Agent 权限档位：标准（默认）"' + (hasWorkspace ? '' : ' title="未选择工作区时不能使用全自动"') + '>' +
+                    '<option value="readonly">只读</option><option value="standard" selected>标准（默认）</option>' +
+                    '<option value="full-auto"' + (hasWorkspace ? '' : ' disabled') + '>' + (hasWorkspace ? '全自动' : '全自动（需先选工作区）') + '</option>' +
+                    '</select></label>';
+            }
+            html += '</div></header>';
+            html += '<div class="agent-full-auto-banner" id="agent-full-auto-banner" role="alert" hidden>' +
+                '<i class="ph ph-warning agent-full-auto-banner-icon" aria-hidden="true"></i>' +
+                '<span class="agent-full-auto-banner-text" id="agent-full-auto-banner-text">全自动 · 本会话 · 写文件/改文件/执行命令不再确认（非沙箱，可访问工作区外与网络，无回滚）</span>' +
+                '<button type="button" class="agent-link-btn" id="agent-full-auto-banner-revert">切回标准</button></div>';
+            html += '<div class="message-container" id="message-container">';
+            html += '<div id="messages-list">';
+            if (mode === 'chat') {
+                html += userMessage(chat.userText, chat.userMeta);
+                html += agentMessage(chat);
+            } else if (mode === 'unassigned') {
+                html += userMessage(chat.userText, chat.userMeta);
+                html += plainAssistantMessage(chat);
+            }
+            html += '</div>';
+            if (mode === 'new') {
+                html += '<div class="welcome-screen" id="welcome-screen"><div class="logo-circle"><i class="ph ph-robot"></i></div>' +
+                    '<h1>准备就绪</h1><p>开启您的 AI 之旅，发送第一条消息吧！</p></div>';
+            }
+            html += '</div>';
+            html += inputAreaMarkup(data);
+            html += '</main>';
+            return html;
+        }
+
+        function modalsMarkup(data) {
+            var modal = data.modal;
+            if (!modal) return '';
+            if (modal.kind === 'remove-workspace') {
+                return '<div class="agent-confirm-overlay" id="agent-workspace-remove-confirm" role="dialog" aria-modal="true" aria-labelledby="agent-workspace-remove-title">' +
+                    '<div class="agent-confirm-dialog">' +
+                    '<h2 id="agent-workspace-remove-title">移除工作区「' + esc(modal.name) + '」？</h2>' +
+                    '<p>其下 ' + esc(modal.count) + ' 个对话将移入默认工作区，不会删除磁盘上的文件夹或文件。</p>' +
+                    '<p class="agent-confirm-note">目标工作区：<code class="agent-confirm-path">' + esc(modal.defaultPath) + '</code></p>' +
+                    '<p class="agent-confirm-note">对话历史与运行记录保留；权限档将重置为标准。</p>' +
+                    '<div class="agent-confirm-actions">' +
+                    '<button type="button" class="btn btn-ghost" id="agent-workspace-remove-cancel">取消</button>' +
+                    '<button type="button" class="btn btn-danger" id="agent-workspace-remove-confirm-btn">移除工作区</button>' +
+                    '</div></div></div>';
+            }
+            return '';
+        }
+
+        /* ---------------------------------------------------------- scenes */
+        var SCENES = {
+            '01': {
+                exportMode: false,
+                sidebar: {
+                    groups: [
+                        { ws: WS.default, expanded: true, chats: [
+                            c(CHATS.newChat, { active: true, wsId: 'ws-default' }),
+                            c(CHATS.login, { wsId: 'ws-default' })
+                        ] },
+                        { ws: WS.chatInOne, expanded: false, chats: [
+                            c(CHATS.sidebar, { wsId: 'ws-chat-in-one' }),
+                            c(CHATS.sidebar2, { wsId: 'ws-chat-in-one' })
+                        ] },
+                        { ws: WS.docs, expanded: false, chats: [
+                            c(CHATS.docs, { wsId: 'ws-docs' })
+                        ] }
+                    ]
+                },
+                chat: { title: '新对话', workspace: 'ws-default', mode: 'new' }
+            },
+            '02': {
+                exportMode: false,
+                sidebar: {
+                    groups: [
+                        { ws: WS.default, expanded: true, chats: [
+                            c(CHATS.login, { wsId: 'ws-default' }),
+                            c(CHATS.sql, { wsId: 'ws-default' })
+                        ] },
+                        { ws: WS.alpha, expanded: true, chats: [
+                            c(CHATS.alphaNew, { active: true, wsId: 'ws-project-alpha' })
+                        ] },
+                        { ws: WS.chatInOne, expanded: false, chats: [
+                            c(CHATS.sidebar, { wsId: 'ws-chat-in-one' }),
+                            c(CHATS.sidebar2, { wsId: 'ws-chat-in-one' })
+                        ] },
+                        { ws: WS.docs, expanded: false, chats: [
+                            c(CHATS.docs, { wsId: 'ws-docs' })
+                        ] }
+                    ]
+                },
+                chat: { title: '新对话', workspace: 'ws-project-alpha', mode: 'new' }
+            },
+            '03': {
+                exportMode: false,
+                sidebar: {
+                    groups: [
+                        { ws: WS.default, expanded: true, chats: [
+                            c(CHATS.newChat, { wsId: 'ws-default' }),
+                            c(CHATS.login, { wsId: 'ws-default' })
+                        ] },
+                        { ws: WS.chatInOne, expanded: true, menuOpen: true, chats: [
+                            c(CHATS.sidebar, { active: true, wsId: 'ws-chat-in-one' }),
+                            c(CHATS.sidebar2, { wsId: 'ws-chat-in-one' })
+                        ] },
+                        { ws: WS.docs, expanded: true, chats: [] }
+                    ]
+                },
+                chat: Object.assign({ title: '重构侧边栏', workspace: 'ws-chat-in-one', mode: 'chat' }, CHAT_SIDEBAR)
+            },
+            '04': {
+                exportMode: false,
+                sidebar: {
+                    groups: [
+                        { ws: WS.default, expanded: true, chats: [
+                            c(CHATS.newChat, { wsId: 'ws-default' }),
+                            c(CHATS.login, { wsId: 'ws-default' })
+                        ] },
+                        { ws: WS.chatInOne, expanded: false, chats: [
+                            c(CHATS.sidebar, { wsId: 'ws-chat-in-one' }),
+                            c(CHATS.sidebar2, { wsId: 'ws-chat-in-one' })
+                        ] },
+                        { ws: UNASSIGNED, expanded: true, chats: [
+                            c(CHATS.meeting, { wsId: '', warn: '原工作区已失效，请重新选择工作区' }),
+                            c(CHATS.sql, { active: true, wsId: '', badge: '仅对话', badgeTitle: '旧「仅对话（不用工具）」对话' })
+                        ] },
+                        { ws: LEGACY, expanded: false, chats: [
+                            c(CHATS.legacy, { wsId: '', readonly: true })
+                        ] }
+                    ]
+                },
+                chat: {
+                    title: '解释这段 SQL', workspace: null, mode: 'unassigned',
+                    userText: '这条 SQL 为什么在数据量大时很慢？', userMeta: '14 words · 10:21',
+                    answerHtml: '<p>主要是 <code>LIKE \'%关键词%\'</code> 无法使用索引，会导致全表扫描。改成前缀匹配就能用上索引：</p>' +
+                        '<pre><code>-- 前缀匹配可以使用索引\nSELECT id, title FROM articles WHERE title LIKE \'chat-in-one%\';</code></pre>' +
+                        '<p>如果必须中间匹配，建议为 <code>title</code> 建全文索引（FULLTEXT）或引入搜索服务。</p>',
+                    assistantMeta: 'DeepSeek-V3.2 · 412 tokens · 86 words · 首个回复片段 0.5s · 总耗时 1.4s · 10:21',
+                    inputHint: true, hintSkip: true,
+                    hintText: '此对话尚未选择工作区（旧「仅对话」记录）。'
+                }
+            },
+            '05': {
+                exportMode: false,
+                sidebar: {
+                    groups: [
+                        { ws: WS.default, expanded: true, chats: [
+                            c(CHATS.newChat, { wsId: 'ws-default' }),
+                            c(CHATS.login, { wsId: 'ws-default' })
+                        ] },
+                        { ws: WS.chatInOne, expanded: true, chats: [
+                            c(CHATS.sidebar, { active: true, wsId: 'ws-chat-in-one' }),
+                            c(CHATS.sidebar2, { wsId: 'ws-chat-in-one' })
+                        ] },
+                        { ws: WS.docs, expanded: false, chats: [
+                            c(CHATS.docs, { wsId: 'ws-docs' })
+                        ] }
+                    ]
+                },
+                chat: Object.assign({ title: '重构侧边栏', workspace: 'ws-chat-in-one', mode: 'chat' }, CHAT_SIDEBAR),
+                modal: { kind: 'remove-workspace', name: 'chat-in-one', count: 2, defaultPath: WS.default.path }
+            },
+            '06': {
+                exportMode: true,
+                exportSelected: 1,
+                sidebar: {
+                    groups: [
+                        { ws: WS.default, expanded: true, chats: [
+                            c(CHATS.newChat, { wsId: 'ws-default' }),
+                            c(CHATS.login, { wsId: 'ws-default', checked: true })
+                        ] },
+                        { ws: WS.chatInOne, expanded: true, chats: [
+                            c(CHATS.sidebar, { active: true, wsId: 'ws-chat-in-one' }),
+                            c(CHATS.sidebar2, { wsId: 'ws-chat-in-one' })
+                        ] },
+                        { ws: WS.docs, expanded: true, chats: [
+                            c(CHATS.docs, { wsId: 'ws-docs' })
+                        ] },
+                        { ws: UNASSIGNED, expanded: true, chats: [
+                            c(CHATS.meeting, { wsId: '' }),
+                            c(CHATS.sql, { wsId: '', badge: '仅对话', badgeTitle: '旧「仅对话（不用工具）」对话' })
+                        ] },
+                        { ws: LEGACY, expanded: true, chats: [
+                            c(CHATS.legacy, { wsId: '', readonly: true })
+                        ] }
+                    ]
+                },
+                chat: Object.assign({ title: '重构侧边栏', workspace: 'ws-chat-in-one', mode: 'chat' }, CHAT_SIDEBAR)
+            },
+            '07': {
+                exportMode: false,
+                sidebar: {
+                    groups: [
+                        { ws: WS.default, expanded: true, menuOpen: true, chats: [
+                            c(CHATS.newChat, { wsId: 'ws-default' }),
+                            c(CHATS.login, { wsId: 'ws-default' })
+                        ] },
+                        { ws: WS.chatInOne, expanded: false, chats: [
+                            c(CHATS.sidebar, { wsId: 'ws-chat-in-one' }),
+                            c(CHATS.sidebar2, { wsId: 'ws-chat-in-one' })
+                        ] },
+                        { ws: WS.docs, expanded: false, chats: [
+                            c(CHATS.docs, { wsId: 'ws-docs' })
+                        ] },
+                        { ws: WS.notes, expanded: true, renaming: true, chats: [
+                            c(CHATS.notes, { active: true, wsId: 'ws-notes' })
+                        ] }
+                    ]
+                },
+                chat: Object.assign({ title: '读书笔记', workspace: 'ws-notes', mode: 'chat' }, CHAT_NOTES)
+            }
+        };
+
+        /* ----------------------------------------------------------- render */
+        var params = new URLSearchParams(location.search);
+        var sceneId = params.get('scene') || '01';
+        var data = SCENES[sceneId] || SCENES['01'];
+        var root = document.createElement('div');
+        root.className = 'mockup-scene';
+        root.dataset.scene = sceneId;
+        root.innerHTML = '<div class="app-container">' + sidebarMarkup(data) + '<div class="sidebar-resizer"></div>' + mainMarkup(data) + modalsMarkup(data) + '</div>';
+        document.getElementById('stage').appendChild(root);
+
+        // JS positions group menus with position:fixed from the ⋯ button rect
+        // (same behaviour as the real renderer; see spec §4.4).
+        function positionMenus() {
+            root.querySelectorAll('.workspace-group-menu:not([hidden])').forEach(function (menu) {
+                var group = menu.closest('.workspace-group');
+                var more = group && group.querySelector('.workspace-group-more');
+                if (!more) return;
+                var rect = more.getBoundingClientRect();
+                var width = menu.offsetWidth || 132;
+                var left = Math.max(4, Math.min(rect.right - width, window.innerWidth - width - 4));
+                menu.style.top = (rect.bottom + 4) + 'px';
+                menu.style.left = left + 'px';
+            });
+        }
+        positionMenus();
+        if (document.fonts && document.fonts.ready) document.fonts.ready.then(positionMenus);
+    })();
+    </script>
+</body>
+
+</html>

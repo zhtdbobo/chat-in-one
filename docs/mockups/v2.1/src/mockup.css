@@ -1,0 +1,55 @@
+/*
+ * Mockup-only presentation rules for the v2.1 workspace-sidebar design sheet.
+ * App styles come from ./css (copied from src/assets/css) and ./sidebar-v21.css
+ * (the new sidebar rules proposed in docs/ui-v2.1-workspace-sidebar-spec.md §6).
+ */
+
+/* The app's older stylesheets reference --brand-* without defining them. */
+:root {
+    --brand-alpha: rgba(59, 130, 246, 0.10);
+    --brand-color: #60a5fa;
+    --brand-primary: #3b82f6;
+}
+
+html,
+body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+}
+
+.mockup-scene {
+    position: fixed;
+    inset: 0;
+    background: var(--bg-base);
+}
+.mockup-scene[hidden] { display: none !important; }
+
+[hidden] { display: none !important; }
+
+/* Static design sheet: no entrance animations, deterministic capture. */
+.mockup-scene,
+.mockup-scene * {
+    animation: none !important;
+}
+.mockup-scene .agent-process-caret,
+.mockup-scene .agent-tool-caret,
+.mockup-scene .workspace-group-toggle i {
+    transition: none !important;
+}
+
+/* Clean design sheet: keep scroll containers functional but hide scrollbars. */
+.mockup-scene .message-container,
+.mockup-scene .chat-list {
+    scrollbar-width: none;
+    scroll-behavior: auto;
+}
+.mockup-scene .message-container::-webkit-scrollbar,
+.mockup-scene .chat-list::-webkit-scrollbar {
+    display: none;
+}
+
+/* Hover-only message actions stay hidden (as in a resting pointer state). */
+.mockup-scene .message-actions {
+    display: none;
+}
