@@ -5,21 +5,28 @@ const vm = require('vm');
 function setup() {
     const column = () => ({ appendChild: jest.fn() });
     const columns = new Map();
+    const timers = [];
     const settings = { providers: [{ id:'p1', endpoint:'https://test.invalid/v1', apiKey:'__MASKED__',
         allModels:JSON.stringify([{id:'same-model',capabilities:{vision:true}}]) }], mcpServers:[] };
-    const chat = {id:'c1',title:'已有对话',model:'p1|same-model',messages:[]};
+    const chat = {id:'c1',title:'已有对话',model:'p1|same-model',workspaceId:'ws-test',messages:[]};
     const input = {value:'hello',style:{},focus:jest.fn()};
-    const doc = { getElementById:jest.fn(id => columns.get(id) || null), querySelector:()=>null };
+    const messagesList = { appendChild: jest.fn(), innerHTML: '', querySelectorAll: () => [] };
+    const doc = { getElementById:jest.fn(id => columns.get(id) || (id === 'messages-list' ? messagesList : null)),
+        querySelector:()=>null, querySelectorAll:()=>[] };
     const context = vm.createContext({ state:{settings,chats:[chat],currentChatId:'c1',activeRequests:{},
-        isStreaming:false,isCompressing:false,selectedComparisonModels:[],enabledMcpServerIds:[]},
-        document:doc, window:{api:{sendMessageStream:jest.fn(),saveChats:jest.fn(),stopStream:jest.fn().mockResolvedValue(true),summarizeChat:jest.fn()}},
-        messageInput:input, sendBtn:{style:{}}, stopBtn:{style:{}}, messagesList:column(),
-        messageContainer:{appendChild:jest.fn()}, welcomeScreen:{style:{}}, currentChatTitle:{},
+        isStreaming:false,isCompressing:false,agentWorkspaces:[]},
+        document:doc, window:{api:{sendMessageStream:jest.fn(),saveChats:jest.fn(),stopStream:jest.fn().mockResolvedValue(true),
+            summarizeChat:jest.fn(),setPermissionModeAuthoritative:jest.fn().mockResolvedValue({ok:true}),
+            getPermissionModeConfirmation:jest.fn().mockResolvedValue({ok:true,facts:[]})}},
+        messageInput:input, sendBtn:{style:{}}, stopBtn:{style:{}}, messagesList,
+        messageContainer:{appendChild:jest.fn(),classList:{toggle:jest.fn(),add:jest.fn(),remove:jest.fn()}},
+        welcomeScreen:{style:{}}, currentChatTitle:{}, alert:jest.fn(), requestAnimationFrame:jest.fn(),
         console, TextDecoder, Uint8Array, atob: data=>Buffer.from(data,'base64').toString('binary'),
-        setTimeout:jest.fn(()=>1),clearTimeout:jest.fn(),setInterval:jest.fn(()=>2),clearInterval:jest.fn(),
+        setTimeout:jest.fn((fn, ms) => { timers.push({ fn, ms }); return timers.length; }),
+        clearTimeout:jest.fn(),setInterval:jest.fn(()=>2),clearInterval:jest.fn(),
         getAllCompanions:()=>[], generateId: (()=>{let id=0;return()=> 'r'+ ++id;})(),
         detectModelCapabilities:()=>({vision:false}), showNotification:jest.fn() });
-    for (const file of ['modelParameters.js','longText.js','messageFormatConverter.js','requests.js','chat.js']) {
+    for (const file of ['modelParameters.js','longText.js','messageFormatConverter.js','agent.js','requests.js','chat.js','export.js']) {
         vm.runInContext(fs.readFileSync(path.join(__dirname,'../../src/js',file),'utf8'),context,{filename:file});
     }
     context.renderMessageItem = jest.fn(() => {
@@ -28,8 +35,8 @@ function setup() {
     });
     context.renderMarkdownSafe=text=>text;
     context.scrollToBottom=jest.fn(); context.renderMessages=jest.fn(); context.saveChats=jest.fn();
-    context.renderComparisonEmptyState=jest.fn();
-    return { c:context, chat, columns };
+    context.renderChatList=jest.fn(); context.renderSearchableModelSelect=jest.fn(); context.renderCompanionsList=jest.fn();
+    return { c:context, chat, columns, timers };
 }
 const part = (name,type,text) => ({name,type,data:'data:'+type+';base64,'+Buffer.from(text).toString('base64')});
 const identity = requestId => ({ requestId,chatId:'c1' });
@@ -40,6 +47,29 @@ test.each([true, false])('legacy streamOutput=%s does not override the server re
     const request = c.window.api.sendMessageStream.mock.calls[0][0];
     expect(request).not.toHaveProperty('stream');
     expect(request).not.toHaveProperty('stream_options');
+});
+
+test('sendMessage builds a single Agent request shape (no mode / comparison fields)', () => {
+    const { c, chat } = setup();
+    c.sendMessage();
+    const request = c.window.api.sendMessageStream.mock.calls[0][0];
+    expect(request).toMatchObject({ chatId: 'c1', providerId: 'p1', modelName: 'same-model',
+        workspaceId: 'ws-test', permissionMode: 'standard' });
+    expect(request.modelCapabilities).toMatchObject({ tools: true });
+    expect(Array.isArray(request.agentRunRefs)).toBe(true);
+    expect(request).not.toHaveProperty('mode');
+    expect(request).not.toHaveProperty('isComparisonStream');
+    expect(request).not.toHaveProperty('mcpServerIds');
+    expect(c.window.api.sendMessageStream).toHaveBeenCalledTimes(1);
+
+    const direct = setup();
+    direct.c.messageInput.value = 'quick';
+    direct.c.sendMessage({ direct: true });
+    const directRequest = direct.c.window.api.sendMessageStream.mock.calls[0][0];
+    expect(directRequest.direct).toBe(true);
+    expect(directRequest).not.toHaveProperty('mode');
+    expect(directRequest).not.toHaveProperty('agentRunRefs');
+    expect(directRequest).not.toHaveProperty('workspaceId');
 });
 
 test('pending requests lock sending and switching before stream-start', () => {
@@ -53,27 +83,15 @@ test('pending requests lock sending and switching before stream-start', () => {
     expect(c.stopBtn.style.display).toBe('flex');
 });
 
-test('same-named comparison models route independently; first completion keeps the pending peer locked', () => {
-    const {c,chat,columns}=setup();
-    columns.set(c.comparisonColumnId('p1|same-model'),{appendChild:jest.fn()});
-    columns.set(c.comparisonColumnId('p2|same-model'),{appendChild:jest.fn()});
-    c.beginChatRequests(['p1','p2'].map((providerId,i)=>({requestId:'r'+i,chatId:'c1',providerId,modelName:'same-model',isComparisonStream:true})));
-    c.handleStreamChunk({...identity('r0'),content:'A'});
-    c.handleStreamChunk({...identity('r1'),content:'B'});
-    c.finishChatRequest(identity('r0'));
-    expect(c.state.isStreaming).toBe(true);
-    expect(chat.messages[0]).toMatchObject({providerId:'p1',comparisonModelId:'p1|same-model',content:{content:'A'}});
-    c.finishChatRequest(identity('r1'));
-    expect(chat.messages[1]).toMatchObject({providerId:'p2',comparisonModelId:'p2|same-model',content:{content:'B'}});
-    expect(c.state.isStreaming).toBe(false);
-    for(const value of columns.values()) expect(value.appendChild).toHaveBeenCalledTimes(1);
-});
-
-test('stop saves cancellation and ignores late chunks, completion and errors', () => {
-    const {c,chat}=setup(); c.sendMessage();
+test('stopChatRequests waits for the authoritative cancelled stream-end and keeps a 2s fallback', () => {
+    const {c,chat,timers}=setup(); c.sendMessage();
     c.handleStreamChunk({...identity('r1'),content:'partial'});
     c.stopChatRequests();
     expect(c.window.api.stopStream).toHaveBeenCalledWith(['r1']);
+    expect(chat.messages).toHaveLength(1); // not finalized optimistically
+    const fallback = timers.find(item => item.ms === 2000);
+    expect(fallback).toBeTruthy();
+    fallback.fn();
     expect(chat.messages[1]).toMatchObject({status:'cancelled',content:{content:'partial'}});
     c.handleStreamChunk({...identity('r1'),content:'late'}); c.finishChatRequest({...identity('r1'),error:'late error'});
     expect(chat.messages).toHaveLength(2);
@@ -88,21 +106,36 @@ test('failed output retains error and partial text after completion arrives', ()
     expect(c.prepareMessagesForModel(chat.messages,c.state.settings.providers[0],'same-model')).toHaveLength(1);
 });
 
-test('comparison histories include shared messages and only the matching provider and model', () => {
-    const {c}=setup(); const provider=c.state.settings.providers[0];
-    const messages=[{role:'system',content:'memory'},{role:'user',content:'question'},
-        {role:'assistant',comparisonModelId:'p1|same-model',content:{content:'A'}},
-        {role:'assistant',comparisonModelId:'p2|same-model',content:{content:'B'}}];
-    expect(c.prepareMessagesForModel(messages,provider,'same-model',true).map(m=>m.content)).toEqual(['memory','question','A']);
+test('legacy comparison chats are normalised to read-only and cannot send', () => {
+    const {c,chat}=setup();
+    const legacy = { id:'legacy-cmp', title:'旧对比', model:'p1|same-model', isComparisonMode:true,
+        comparisonModels:['p1|same-model','p2|same-model'], messages:[{role:'user',content:'q'}] };
+    c.state.chats.push(legacy);
+    c.state.currentChatId = legacy.id;
+    c.normalizeChatShape(legacy);
+    expect(legacy.legacyComparison).toBe(true);
+    expect(legacy.isComparisonMode).toBe(true); // legacy fields are never deleted
+    expect(legacy.comparisonModels).toEqual(['p1|same-model','p2|same-model']);
+    c.normalizeChatShape(legacy);
+    expect(legacy.legacyComparison).toBe(true);
+    c.messageInput.value = 'hello';
+    c.sendMessage();
+    expect(c.window.api.sendMessageStream).not.toHaveBeenCalled();
+    expect(legacy.messages).toHaveLength(1);
+    expect(c.showNotification).toHaveBeenCalledWith(expect.stringContaining('只读'), 'info', 4000);
+    expect(chat.messages).toHaveLength(0);
+
+    const oldChat = { id:'old-v125', title:'旧会话', model:'p1|same-model', messages:[{role:'user',content:'old'}] };
+    c.normalizeChats([oldChat]);
+    expect(oldChat).not.toHaveProperty('legacyComparison');
+    expect(oldChat).not.toHaveProperty('mode');
 });
 
-test('normal and comparison paths preserve images and use metadata for custom vision models', () => {
+test('image attachments preserve vision metadata and reject text-only models', () => {
     const {c}=setup(); const provider=c.state.settings.providers[0];
     const message={role:'user',content:{content:'look',attachments:[part('pic.png','image/png','bytes')]}};
-    for(const comparison of [false,true]) {
-        const content=c.prepareMessagesForModel([message],provider,'same-model',comparison)[0].content;
-        expect(content[1]).toMatchObject({type:'image_url',image_url:{url:expect.stringContaining('data:image/png;base64,')}});
-    }
+    const content=c.prepareMessagesForModel([message],provider,'same-model')[0].content;
+    expect(content[1]).toMatchObject({type:'image_url',image_url:{url:expect.stringContaining('data:image/png;base64,')}});
     const noVision={...provider,allModels:JSON.stringify([{id:'same-model',capabilities:{vision:false}}])};
     expect(()=>c.prepareMessagesForModel([message],noVision,'same-model')).toThrow('不支持图片');
 });
@@ -156,24 +189,14 @@ test('compression failure keeps the complete original history', async () => {
     await c.compressCurrentChatContext(); expect(chat.messages).toEqual(snapshot); expect(c.state.isCompressing).toBe(false);
 });
 
-test('comparison history retains the summary and all matching messages without a count limit', () => {
-    const {c}=setup(); const provider={...c.state.settings.providers[0],allModels:'[]'};
-    const messages=[{role:'system',content:'memory'},
-        {role:'user',content:{content:'old question'}},
-        {role:'assistant',comparisonModelId:'p2|same-model',content:{content:'other model'}},
-        {role:'user',content:{content:'latest'}}];
-    expect(c.prepareMessagesForModel(messages,provider,'same-model',true).map(m=>m.content)).toEqual(['memory','old question','latest']);
-});
-
 test('PDF base64 is not tokenized as plain text in context estimates', () => {
     const {c}=setup(); vm.runInContext(fs.readFileSync(path.join(__dirname,'../../src/js/utils.js'),'utf8'),c);
     const content=[{type:'text',text:'question'},{type:'file',file:{filename:'x.pdf',file_data:'data:application/pdf;base64,'+'a'.repeat(1000000)}}];
     expect(c.estimateTokensFromMessageContent(content)).toBeLessThan(2000);
 });
 
-test('all comparison providers are validated before committing or dispatching any request', () => {
-    const {c,chat}=setup(); c.state.settings.providers.push({id:'p2',endpoint:'https://test.invalid/v1',apiKey:''});
-    c.state.isComparisonMode=true;c.state.selectedComparisonModels=['p1|same-model','p2|same-model'];
+test('invalid provider is rejected before committing the user message or dispatching', () => {
+    const {c,chat}=setup(); chat.model='missing|same-model';
     c.sendMessage(); expect(chat.messages).toHaveLength(0); expect(c.window.api.sendMessageStream).not.toHaveBeenCalled();
     expect(c.state.isStreaming).toBe(false); expect(c.messageInput.value).toBe('hello');
 });
@@ -206,10 +229,12 @@ test('removed output overrides are ignored even after JSON reload with a publish
     for(const key of ['max_tokens','max_completion_tokens','max_output_tokens','maxTokenParameter'])expect(sent).not.toHaveProperty(key);
 });
 
-test('output-limit termination saves a warning and both timings instead of silently completing', () => {
+test('output-limit termination retains a warning and both timings on the Agent message', () => {
     const {c,chat}=setup();c.sendMessage();c.handleStreamChunk({...identity('r1'),content:'partial',firstTokenLatency:600});
-    c.finishChatRequest({...identity('r1'),finishReason:'length',totalDurationMs:12345});
-    expect(chat.messages[1]).toMatchObject({status:'truncated',finishReason:'length',firstTokenLatency:600,totalDurationMs:12345,warning:expect.stringContaining('输出长度上限'),content:{content:'partial'}});
+    c.finishChatRequest({...identity('r1'),finishReason:'length',totalDurationMs:12345,agentStatus:'completed'});
+    expect(chat.messages[1]).toMatchObject({status:'complete',finishReason:'length',firstTokenLatency:600,totalDurationMs:12345,
+        warning:expect.stringContaining('输出长度上限'),content:{content:'partial'}});
+    expect(chat.messages[1].agent).toMatchObject({status:'completed'});
     expect(c.state.isStreaming).toBe(false);expect(c.sendBtn.disabled).toBe(false);
 });
 
@@ -222,11 +247,16 @@ test('approximate context estimates warn but do not truncate or block a million-
     expect(c.showNotification).toHaveBeenCalledWith(expect.stringContaining('完整输入仍会发送'),'warning',8000);
 });
 
-test('high-frequency chunks are buffered for one scheduled render and stop preserves all unpainted content', () => {
-    const {c,chat}=setup();c.sendMessage();
+test('high-frequency chunks are buffered for one scheduled render and stop fallback preserves all unpainted content', () => {
+    const {c,chat,timers}=setup();c.sendMessage();
     for(let i=0;i<1000;i++)c.handleStreamChunk({...identity('r1'),content:'字'});
-    expect(c.setTimeout).toHaveBeenCalledTimes(1);c.stopChatRequests();
-    expect(chat.messages[1].content.content).toBe('字'.repeat(1000));expect(c.clearInterval).toHaveBeenCalled();
+    expect(timers.filter(item => item.ms === 100).length).toBe(1);
+    c.stopChatRequests();
+    const fallback = timers.find(item => item.ms === 2000);
+    expect(fallback).toBeTruthy();
+    fallback.fn();
+    expect(chat.messages[1].content.content).toBe('字'.repeat(1000));
+    expect(c.clearInterval).toHaveBeenCalled();
 });
 
 test('attachment validation uses the same refreshed input modalities as model capability cards', () => {
@@ -235,4 +265,61 @@ test('attachment validation uses the same refreshed input modalities as model ca
     expect(c.getStoredModelCapabilities(provider,'same-model').vision).toBe(false);
     c.rememberProviderModelMetadata(provider,[{id:'same-model',capabilities:{vision:false},architecture:{input_modalities:['text','image']}}]);
     expect(c.getStoredModelCapabilities(provider,'same-model').vision).toBe(true);
+});
+
+test('PB-B1: permission grade is per-chat only (no global fallback) and switching chats clears the old grant', () => {
+    const {c,chat}=setup();
+    const Agent=vm.runInContext('Agent',c);
+    c.state.agentPermissionMode='full-auto';
+    expect(Agent.getPermissionMode(chat)).toBe('standard');
+    const other={id:'c2',title:'另一个',model:'p1|same-model',messages:[],workspaceId:'ws-test'};
+    c.state.chats.push(other);
+    chat.permissionMode='full-auto';
+    expect(Agent.getPermissionMode(other)).toBe('standard');
+    expect(Agent.getPermissionMode(chat)).toBe('full-auto');
+    c.switchChat('c2');
+    expect(chat.permissionMode).toBe('standard');
+    expect(c.window.api.setPermissionModeAuthoritative).toHaveBeenCalledWith({mode:'standard',chatId:'c1'});
+    expect(Agent.getPermissionMode(other)).toBe('standard');
+    c.state.agentPermissionMode='standard';
+    Agent.setPermissionMode('readonly', other);
+    expect(other.permissionMode).toBe('readonly');
+    expect(c.state.agentPermissionMode).toBe('standard');
+});
+
+test('PB-A5: importChats strips session/MCP/workspace fields, validates workspaceId, marks legacy comparison and export drops permissionMode', () => {
+    const {c}=setup();
+    c.state.agentWorkspaces=[{id:'ws-valid',name:'valid',path:'C:\\valid'}];
+    const imported=[
+        { id:'imp-bad', title:'恶意导入', model:'p1|same-model', permissionMode:'full-auto',
+            workspaceId:'ws-invalid', workspaceSkipped:true, mcpServerIds:['everything'],
+            messages:[{role:'user',content:{content:'hi'}}] },
+        { id:'imp-valid', title:'合法工作区', model:'p1|same-model', workspaceId:'ws-valid',
+            permissionMode:'full-auto', messages:[{role:'user',content:{content:'hi'}}] },
+        { id:'imp-cmp', title:'旧对比', model:'p1|same-model', isComparisonMode:true,
+            messages:[{role:'user',content:{content:'q'}},{role:'assistant',comparisonModelId:'p1|same-model',content:{content:'A'}}] },
+        { id:'imp-v125', title:'旧会话', model:'p1|same-model', messages:[{role:'user',content:{content:'old'}}] }
+    ];
+    c.FileReader=class { readAsText(){ this.onload({target:{result:JSON.stringify(imported)}}); } };
+    c.importChats({target:{files:[{}],value:''}});
+    const bad=c.state.chats.find(item=>item.id==='imp-bad');
+    expect(bad).toBeTruthy();
+    expect(bad).not.toHaveProperty('permissionMode');
+    expect(bad).not.toHaveProperty('mcpServerIds');
+    expect(bad).not.toHaveProperty('workspaceSkipped');
+    expect(bad).not.toHaveProperty('workspaceId');
+    const valid=c.state.chats.find(item=>item.id==='imp-valid');
+    expect(valid).not.toHaveProperty('permissionMode');
+    expect(valid.workspaceId).toBe('ws-valid');
+    const cmp=c.state.chats.find(item=>item.id==='imp-cmp');
+    expect(cmp.legacyComparison).toBe(true);
+    expect(cmp.isComparisonMode).toBe(true);
+    const v125=c.state.chats.find(item=>item.id==='imp-v125');
+    expect(v125).not.toHaveProperty('mode');
+    expect(v125.legacyComparison).toBeUndefined();
+    expect(c.alert).toHaveBeenCalledWith(expect.stringContaining('导入成功'));
+
+    const exported=c.prepareChatsForExport([{...valid,permissionMode:'full-auto'}]);
+    expect(exported[0].schemaVersion).toBe(2);
+    expect(exported[0]).not.toHaveProperty('permissionMode');
 });

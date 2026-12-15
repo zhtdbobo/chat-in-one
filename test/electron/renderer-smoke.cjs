@@ -31,6 +31,7 @@ for (const [name, handler] of Object.entries({
     'get-settings':()=>structuredClone(settings), 'get-chats':()=>[], 'save-chats':()=>true,
     'save-settings':()=>true, 'is-maximized':()=>false, 'unmaximize-window':()=>true,
     'maximize-window':()=>true, 'get-app-version':()=> 'test', 'stop-stream':(_,ids)=>{stopped.push(ids);return true;},
+    'list-agent-workspaces':()=>[], 'list-agent-runs':()=>[],
     'fetch-provider-models':fetchModels
 })) ipcMain.handle(name,handler);
 ipcMain.on('update-titlebar-theme',()=>{});
@@ -128,10 +129,7 @@ app.whenReady().then(async()=> {
             closeConversationSettings();activeChat.model='p1|fixed';openConversationSettings();await waitForMetadata();
             assert(numberInput('temperature').disabled && numberInput('temperature').placeholder.includes('固定：1'),'server fixed parameter is displayed without an override');
             closeConversationSettings();
-            activeChat.model='p1|same-model';activeChat.isComparisonMode=true;activeChat.comparisonModels=['p1|same-model','p2|same-model'];
-            openConversationSettings();await waitForMetadata();
-            assert(document.getElementById('temperature-hint').textContent.includes('p1 / same-model：0.7') && document.getElementById('temperature-hint').textContent.includes('p2 / same-model：0.4'),'comparison echoes per-provider defaults');
-            closeConversationSettings();activeChat.isComparisonMode=false;delete activeChat.comparisonModels;
+            activeChat.model='p1|same-model';
             const p1=state.settings.providers.find(p=>p.id==='p1');const endpoint=p1.endpoint;
             p1.endpoint=endpoint+'/delayed';activeChat.model='p1|same-model';openConversationSettings();
             closeConversationSettings();activeChat.model='p2|same-model';openConversationSettings();await waitForMetadata();
@@ -163,6 +161,7 @@ app.whenReady().then(async()=> {
             pick('p1|same-model');await waitForMetadata();closeConversationSettings();
             const chat=state.chats.find(c=>c.id===state.currentChatId);
             chat.model='p1|same-model';chat.temperature=0;
+            chat.workspaceId='ws-smoke';
             chat.maxOutputTokens=1;chat.maxMessageCount=1;
             messageInput.value='pending'; sendMessage();
             const first=Object.values(state.activeRequests)[0];
@@ -170,34 +169,28 @@ app.whenReady().then(async()=> {
             messageInput.value='duplicate';sendMessage();createNewChat();switchChat('missing');
             assert(Object.keys(state.activeRequests).length===1 && state.currentChatId===chat.id,'duplicate sends and switching blocked');
             stopChatRequests();
+            assert(state.isStreaming,'Agent stop waits for the authoritative stream-end');
+            finishChatRequest({requestId:first.requestId,chatId:chat.id,cancelled:true,agentStatus:'cancelled'});
             handleStreamChunk({requestId:first.requestId,chatId:chat.id,content:'late'});
             assert(!state.isStreaming && chat.messages.at(-1).status==='cancelled' && !chat.messages.at(-1).content.content,'stop ignores stale chunks');
-            chat.messages=[];chat.isComparisonMode=true;chat.comparisonModels=['p1|same-model','p2|same-model'];
-            state.isComparisonMode=true;state.selectedComparisonModels=chat.comparisonModels.slice();
-            messageInput.value='compare';sendMessage();
-            const requests=Object.values(state.activeRequests);
-            assert(requests.length===2 && document.querySelectorAll('.comparison-column').length===2,'comparison creates all pending columns');
-            const a=requests.find(r=>r.providerId==='p1'), b=requests.find(r=>r.providerId==='p2');
-            handleStreamChunk({requestId:a.requestId,chatId:chat.id,content:'answer A'});
-            finishChatRequest({requestId:a.requestId,chatId:chat.id});
-            assert(state.isStreaming && chat.messages.at(-1).comparisonModelId==='p1|same-model','first completion keeps pending peer locked');
-            handleStreamChunk({requestId:b.requestId,chatId:chat.id,content:'partial B'});
-            finishChatRequest({requestId:b.requestId,chatId:chat.id,error:'API test error'});
-            assert(!state.isStreaming,'comparison unlocks after all finish');
-            const bColumn=document.getElementById(comparisonColumnId('p2|same-model'));
-            assert(bColumn.textContent.includes('API test error') && bColumn.closest('.comparison-column').querySelector('.model-status').textContent==='发生错误','comparison error is retained');
-            renderMessages(chat.messages);
-            assert(document.getElementById(comparisonColumnId('p1|same-model')).textContent.includes('answer A') && !document.getElementById(comparisonColumnId('p1|same-model')).textContent.includes('partial B'),'same-named provider histories isolated');
-            assert(document.getElementById(comparisonColumnId('p2|same-model')).closest('.comparison-column').querySelector('.model-status').textContent==='发生错误','error status survives comparison reload');
-            state.isComparisonMode=false;renderMessages(chat.messages);
-            assert(messagesList.textContent.includes('API test error') && messagesList.textContent.includes('发生错误'),'error survives normal history layout');
-            chat.isComparisonMode=true;chat.comparisonModels=['p1|same-model','p2|same-model'];
-            const normalChat={id:'normal-switch-test',title:'normal switch test',model:'p1|same-model',messages:[{role:'user',content:'normal-only history'}]};
-            state.chats.push(normalChat);state.isComparisonMode=true;switchChat(normalChat.id);
-            assert(!messagesList.querySelector('.comparison-grid-container') && messagesList.textContent.includes('normal-only history') && !messagesList.textContent.includes('answer A'),'switch synchronously replaces comparison history with normal layout');
+            assert(!document.getElementById('agent-mode-toggle') && !document.getElementById('comparison-toggle-btn') && !document.getElementById('multi-model-modal'),'mode switch and comparison entry are removed');
+            const legacyChat={id:'legacy-cmp-smoke',title:'旧对比记录',model:'p1|same-model',isComparisonMode:true,
+                comparisonModels:['p1|same-model','p2|same-model'],
+                messages:[
+                    {role:'user',content:{content:'compare question'}},
+                    {role:'assistant',comparisonModelId:'p1|same-model',comparisonModelName:'same-model',content:{content:'answer A'},status:'complete'},
+                    {role:'assistant',comparisonModelId:'p2|same-model',comparisonModelName:'same-model',content:{content:'partial B'},status:'error',error:'API test error'}
+                ]};
+            state.chats.push(legacyChat);switchChat(legacyChat.id);
+            assert(legacyChat.legacyComparison===true,'old comparison chat is normalised to legacyComparison');
+            assert(document.querySelectorAll('.comparison-grid-container .comparison-column').length===2,'legacy comparison renders read-only columns');
+            assert(document.getElementById(comparisonColumnId('p1|same-model')).textContent.includes('answer A'),'legacy column A keeps its own history');
+            assert(document.getElementById(comparisonColumnId('p2|same-model')).closest('.comparison-column').querySelector('.model-status').textContent==='发生错误','legacy column error status is retained');
+            assert(document.getElementById('input-area').style.display==='none','legacy comparison chat hides the input area');
+            const legacyCount=legacyChat.messages.length;messageInput.value='blocked';sendMessage();
+            assert(Object.keys(state.activeRequests).length===0 && legacyChat.messages.length===legacyCount,'legacy comparison chat cannot send');
             switchChat(chat.id);
-            assert(messagesList.querySelectorAll('.comparison-grid-container .comparison-column').length===2 && document.getElementById(comparisonColumnId('p1|same-model')).textContent.includes('answer A'),'switch synchronously restores comparison layout before the next send');
-            state.isComparisonMode=false;renderMessages(chat.messages);
+            assert(document.getElementById('input-area').style.display!=='none','normal chat input area is restored');
             const probe='let parentAccess,topAccess;try{parentAccess=typeof parent.api}catch(e){parentAccess="blocked"}try{topAccess=typeof top.api}catch(e){topAccess="blocked"}console.log("preview executed", typeof window.api, parentAccess,topAccess);document.body.dataset.probe="ok";';
             const previewMessage=renderMessageItem('assistant',{content:'\x60\x60\x60javascript\\n'+probe+'\\n\x60\x60\x60'});
             messagesList.appendChild(previewMessage);
@@ -209,13 +202,16 @@ app.whenReady().then(async()=> {
             openSandbox('<!doctype html><html><head><script>console.log("full html executed")</'+'script></head><body>test</body></html>','html');
             for(let i=0;i<60 && !document.getElementById('sandbox-console-output').textContent.includes('full html executed');i++) await new Promise(r=>setTimeout(r,50));
             assert(document.getElementById('sandbox-console-output').textContent.includes('full html executed'),'full HTML preview executes and forwards console');
-            closeSandbox();chat.isComparisonMode=false;chat.model='p1|same-model';delete chat.temperature;
+            closeSandbox();chat.model='p1|same-model';delete chat.temperature;
             openConversationSettings();await waitForMetadata();
             conversationSettingsModal.querySelector('.conversation-settings-body').scrollTop=10000;
             return checks;
         })()`);
-        assert.equal(sent.length,3,'main IPC received one regular and two comparison requests');
+        assert.equal(sent.length,1,'main IPC received one Agent request');
         assert(sent.every(request=>!Object.hasOwn(request,'stream')&&!Object.hasOwn(request,'stream_options')),'renderer requests omit stream configuration');
+        assert(sent.every(request=>!Object.hasOwn(request,'mode')&&!Object.hasOwn(request,'isComparisonStream')),'renderer requests omit legacy mode and comparison fields');
+        assert.equal(sent[0].workspaceId,'ws-smoke');
+        assert.equal(sent[0].permissionMode,'standard');
         assert.equal(sent[0].temperature,0);
         assert(sent.every(request=>!Object.hasOwn(request,'max_tokens')&&!Object.hasOwn(request,'maxTokenParameter')),'obsolete output limits are not sent');
         assert.equal(stopped.length,1);

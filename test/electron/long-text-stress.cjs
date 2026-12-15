@@ -52,13 +52,12 @@ async function waitUntil(expression,timeout=30000){
     while(Date.now()<deadline){if(await window.webContents.executeJavaScript(expression))return;await delay(50);}
     throw new Error('Timed out: '+expression);
 }
-async function send(mode,inputSize,outputSize,{comparison=false,cancel=false}={}){
+async function send(mode,inputSize,outputSize,{cancel=false}={}){
     stage=mode+':send';
     const input='入'.repeat(inputSize),output=mode==='idle'||mode==='eof'?'未完成的内容🙂':makeOutput(outputSize);
     expected.set(mode,output);
     await window.webContents.executeJavaScript(`(()=>{
-        state.chats=[];createNewChat();const chat=state.chats[0];chat.model='stress-p1|stress-model';chat.systemPrompt=${JSON.stringify(mode)};chat.streamOutput=false;chat.maxMessageCount=1;chat.maxOutputTokens=1;
-        chat.isComparisonMode=${comparison};chat.comparisonModels=['stress-p1|stress-model','stress-p2|stress-model'];state.isComparisonMode=${comparison};state.selectedComparisonModels=chat.comparisonModels;
+        state.chats=[];createNewChat();const chat=state.chats[0];chat.model='stress-p1|stress-model';chat.systemPrompt=${JSON.stringify(mode)};chat.streamOutput=false;chat.maxMessageCount=1;chat.maxOutputTokens=1;chat.workspaceSkipped=true;
         window.__beats=0;window.__maxGap=0;let last=performance.now();clearInterval(window.__beatTimer);window.__beatTimer=setInterval(()=>{window.__beats++;const now=performance.now();window.__maxGap=Math.max(window.__maxGap,now-last);last=now;},20);
         messageInput.value=${JSON.stringify(input)};sendMessage();
         if(!state.isStreaming)throw Error('long input was blocked');
@@ -92,14 +91,14 @@ async function send(mode,inputSize,outputSize,{comparison=false,cancel=false}={}
     const saved=store.get('chats')[0].messages.filter(m=>m.role==='assistant');
     const diskMessages=JSON.parse(fs.readFileSync(store.path,'utf8')).chats[0].messages.filter(m=>m.role==='assistant');
     assert.deepEqual(diskMessages.map(m=>hash(m.content.content)),saved.map(m=>hash(m.content.content)),'actual file retains every output character');
-    assert.equal(saved.length,comparison?2:1);
+    assert.equal(saved.length,1);
     for(const message of saved){
         if(cancel){assert.equal(message.status,'cancelled');assert(output.startsWith(message.content.content));assert(message.content.content.length>40000);}
         else {assert.equal(hash(message.content.content),hash(output),'no missing or altered characters');}
     }
     if(mode==='idle')assert(facts.statuses.every(s=>s==='error')&&facts.warnings[0].includes('未返回数据'));
-    else if(mode==='eof')assert(facts.statuses[0]==='interrupted'&&facts.warnings[0].includes('未提供完成标记'));
-    else if(!cancel){assert(facts.statuses.every(s=>s===(mode!=='json'&&mode!=='terminal-only'?'truncated':'complete')));if(output.length>30000)assert(facts.pageLength<=20001&&facts.pageNavigation&&!facts.largeAttributes);}
+    else if(mode==='eof')assert(facts.statuses[0]==='complete'&&facts.warnings[0].includes('未提供完成标记'));
+    else if(!cancel){assert(facts.statuses.every(s=>s==='complete'));if(mode!=='json'&&mode!=='terminal-only')assert(facts.warnings.every(w=>w.includes('输出长度上限')),'output-limit termination keeps a warning: '+JSON.stringify(facts.warnings));if(output.length>30000)assert(facts.pageLength<=20001&&facts.pageNavigation&&!facts.largeAttributes);}
     // Reload through real get-chats IPC and persisted file, then render the full saved history.
     await window.webContents.executeJavaScript('(async()=>{state.chats=await window.api.getChats();const c=state.chats[0];state.currentChatId=c.id;renderMessages(c.messages)})()');
     assert.equal(await window.webContents.executeJavaScript('state.chats[0].messages.filter(m=>m.role==="assistant")[0].content.content.length'),saved[0].content.content.length);
@@ -124,7 +123,6 @@ app.whenReady().then(async()=>{
         await send('eof',1000,1000);
         await send('idle',1000,1000);
         await send('cancel',1000,5000000,{cancel:true});
-        await send('comparison',10000,1000000,{comparison:true});
         assert.deepEqual(errors,[]);assert.equal((global.activeStreamControllers||[]).length,0);
         const report={scope:'Local client stress test; loopback mock service, no real accounts or API calls',largestInputChars:5000000,largestOutputChars:5000000,cases};
         if(process.env.CHAT_IN_ONE_STRESS_REPORT)fs.writeFileSync(process.env.CHAT_IN_ONE_STRESS_REPORT,JSON.stringify(report,null,2));

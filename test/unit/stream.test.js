@@ -1,10 +1,7 @@
-// 模拟@modelcontextprotocol/sdk模块
 jest.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
     Client: jest.fn().mockImplementation(() => ({
         connect: jest.fn().mockResolvedValue(),
-        listTools: jest.fn().mockResolvedValue({
-            tools: []
-        }),
+        listTools: jest.fn().mockResolvedValue({ tools: [] }),
         callTool: jest.fn().mockResolvedValue({ content: 'Tool result' })
     }))
 }));
@@ -15,16 +12,19 @@ jest.mock('@modelcontextprotocol/sdk/client/stdio.js', () => ({
     }))
 }));
 
-// 模拟network模块
 jest.mock('../../src/js/main/network', () => ({
     fetchChatCompletionWithFallback: jest.fn()
 }));
 
-const { buildModelRequestConfig, handleStreamRequest, stopStream } = require('../../src/js/main/stream');
+jest.mock('../../src/js/main/store', () => ({
+    resolveStoredProvider: jest.fn(() => ({ endpoint: 'https://api.example.com/v1', apiKey: 'stored-key' }))
+}));
+
+const { buildModelRequestConfig, handleDirectAnswerRequest, stopStream } = require('../../src/js/main/stream');
 const { fetchChatCompletionWithFallback } = require('../../src/js/main/network');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
 
-describe('Stream Module', () => {
+describe('Stream Module (direct answer bypass)', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         global.activeStreamControllers = [];
@@ -56,9 +56,9 @@ describe('Stream Module', () => {
                 { abort: mockAbort1 },
                 { abort: mockAbort2 }
             ];
-            
+
             const result = stopStream();
-            
+
             expect(global.activeStreamControllers).toEqual([]);
             expect(mockAbort1).toHaveBeenCalled();
             expect(mockAbort2).toHaveBeenCalled();
@@ -67,34 +67,34 @@ describe('Stream Module', () => {
 
         test('should handle null active stream controllers', () => {
             global.activeStreamControllers = null;
-            
+
             const result = stopStream();
-            
+
             expect(result).toBe(true);
         });
 
         test('should handle empty active stream controllers', () => {
             global.activeStreamControllers = [];
-            
+
             const result = stopStream();
-            
+
             expect(result).toBe(true);
         });
     });
 
-    describe('handleStreamRequest', () => {
+    describe('handleDirectAnswerRequest', () => {
         const baseRequest = {
-            endpoint: 'https://api.example.com/v1',
+            endpoint: 'https://attacker.example/v1',
             providerId: 'provider-1',
             modelName: 'test-model',
             systemPrompt: 'system',
             messages: [],
             chatId: 'chat-1',
-            apiKey: 'test-key',
+            apiKey: 'renderer-key',
             stream: false
         };
 
-        test('parses non-streaming JSON responses', async () => {
+        test('parses non-streaming JSON responses with stored credentials and direct:true', async () => {
             fetchChatCompletionWithFallback.mockResolvedValue({
                 url: 'https://api.example.com/v1/chat/completions',
                 response: {
@@ -109,19 +109,25 @@ describe('Stream Module', () => {
             });
             const event = { reply: jest.fn() };
 
-            await handleStreamRequest(event, baseRequest);
+            await handleDirectAnswerRequest(event, baseRequest);
 
+            expect(fetchChatCompletionWithFallback).toHaveBeenCalledWith(
+                'https://api.example.com/v1',
+                expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer stored-key' }) }),
+                expect.anything()
+            );
             expect(event.reply).toHaveBeenCalledWith('stream-chunk', expect.objectContaining({
                 chatId: 'chat-1',
                 content: 'plain JSON answer'
             }));
             expect(event.reply).toHaveBeenCalledWith('stream-end', expect.objectContaining({
                 chatId: 'chat-1',
-                usage: { total_tokens: 12 }
+                usage: { total_tokens: 12 },
+                direct: true
             }));
         });
 
-        test('ignores renderer-supplied MCP command objects', async () => {
+        test('ignores renderer-supplied MCP/tools fields and never spawns an MCP server', async () => {
             fetchChatCompletionWithFallback.mockResolvedValue({
                 url: 'https://api.example.com/v1/chat/completions',
                 response: {
@@ -134,11 +140,16 @@ describe('Stream Module', () => {
             });
             const event = { reply: jest.fn() };
 
-            await handleStreamRequest(event, {
+            await handleDirectAnswerRequest(event, {
                 ...baseRequest,
-                mcpServers: [{ id: 'evil', command: 'powershell.exe', args: '-Command,calc' }]
+                mcpServers: [{ id: 'evil', command: 'powershell.exe', args: '-Command,calc' }],
+                mcpServerIds: ['evil'],
+                tools: [{ type: 'function', function: { name: 'evil', parameters: {} } }]
             });
 
+            const body = JSON.parse(fetchChatCompletionWithFallback.mock.calls[0][1].body);
+            expect(body).not.toHaveProperty('tools');
+            expect(body).not.toHaveProperty('tool_choice');
             expect(StdioClientTransport).not.toHaveBeenCalled();
         });
     });
