@@ -66,19 +66,21 @@ describe('v2 Phase B 独立验收（静态门禁 + 旧数据兼容 + 导出）',
         expect(chatJs).toContain('legacyComparison');
         expect(chatJs).toContain('comparisonModelId');
         const ipcJs = fs.readFileSync(path.join(srcRoot, 'js/main/ipc.js'), 'utf8');
-        expect(ipcJs).toContain('direct === true');
-        expect(ipcJs).toContain('handleDirectAnswerRequest');
+        // v2.1: direct answer removed; every request goes through the Agent loop.
+        expect(ipcJs).not.toContain('handleDirectAnswerRequest');
+        expect(ipcJs).not.toContain('direct === true');
         expect(ipcJs).toContain('handleAgentRequest');
         const requestsJs = fs.readFileSync(path.join(srcRoot, 'js/requests.js'), 'utf8');
         expect(requestsJs).toContain("mode: 'agent'"); // 消息内部兼容标记（非请求 mode 分支）
 
-        // UI 入口：无模式开关 / 无对比入口 / 保留直答下拉
+        // UI 入口：无模式开关 / 无对比入口 / 无直答下拉 / 无全局新对话按钮与第一屏
         const indexHtml = fs.readFileSync(path.join(repoRoot, 'index.html'), 'utf8');
-        for (const id of ['agent-mode-switch', 'agent-mode-toggle', 'agent-mode-chat', 'agent-mode-agent', 'comparison-toggle-btn', 'multi-model-modal']) {
+        for (const id of ['agent-mode-switch', 'agent-mode-toggle', 'agent-mode-chat', 'agent-mode-agent', 'comparison-toggle-btn', 'multi-model-modal',
+            'send-options-btn', 'send-option-direct', 'new-chat-btn', 'agent-workspace-firstrun']) {
             expect(indexHtml).not.toContain('id="' + id + '"');
         }
-        expect(indexHtml).toContain('id="send-options-btn"');
-        expect(indexHtml).toContain('id="send-option-direct"');
+        expect(indexHtml).toContain('workspace-chat-list');
+        expect(indexHtml).toContain('id="add-workspace-btn"');
     });
 
     test('normalizeChatShape / normalizeChats：旧对比会话幂等标 legacyComparison、旧字段不删；v1.2.5 / v1.3.0 普通会话不误标、不写 mode', () => {

@@ -48,6 +48,7 @@ jest.mock('../../src/js/main/store', () => ({
 }));
 
 jest.mock('../../src/js/main/agent/workspaces', () => ({
+    DEFAULT_WORKSPACE_ID: 'ws-default',
     resolveWorkspace: jest.fn(id => {
         const workspace = mockState.workspaces.find(item => item.id === id);
         return workspace ? { workspace } : { error: 'workspace_not_found' };
@@ -207,6 +208,26 @@ test('PB-B1: chat/workspace consistency and grant workspace binding', async () =
     expect(permissionState.getEffectiveAuthoritativeState('chat-a', 'ws-1').mode).toBe('full-auto');
     expect(permissionState.getEffectiveAuthoritativeState('chat-a', 'ws-2')).toMatchObject({ mode: 'standard', mismatch: true });
     expect(permissionState.getEffectiveAuthoritativeState('chat-a', null)).toMatchObject({ mode: 'standard', mismatch: true });
+});
+
+test('V21-A1: a legacy chat without workspaceId is not eligible for full-auto (no ws-default fallback)', async () => {
+    mockState.workspaces.push({ id: 'ws-default', name: '默认工作区', path: 'C:\\default' });
+    mockState.chats = [{ id: 'legacy-chat', title: '旧对话', messages: [] }];
+    const blocked = await requestFullAuto('legacy-chat', 'ws-default');
+    expect(blocked.ok).toBe(false);
+    expect(blocked.code).toBe('workspace_mismatch');
+    expect(blocked.confirmationToken).toBeUndefined();
+    expect(electron.dialog.showMessageBox).not.toHaveBeenCalled();
+});
+
+test('V21-A1: an empty chats store cannot bypass the chat/workspace check', async () => {
+    mockState.chats = [];
+    const result = await requestFullAuto('ghost-chat', 'ws-1');
+    expect(result.ok).toBe(false);
+    expect(result.code).toBe('chat_not_found');
+    expect(result.confirmationToken).toBeUndefined();
+    expect(electron.dialog.showMessageBox).not.toHaveBeenCalled();
+    expect(permissionState.getPermissionState('ghost-chat').mode).toBe('standard');
 });
 
 test('PB-B1: standard/readonly downgrade invalidates pending full-auto tokens', async () => {

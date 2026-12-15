@@ -4,6 +4,7 @@ const http=require('node:http'),fs=require('node:fs'),os=require('node:os'),path
 const assert=require('node:assert/strict'),crypto=require('node:crypto');
 const repo=path.resolve(__dirname,'../..');
 app.setPath('userData',fs.mkdtempSync(path.join(os.tmpdir(),'chat-in-one-stress-')));
+process.env.CHAT_IN_ONE_DEFAULT_WORKSPACE_DIR=path.join(app.getPath('userData'),'default-workspace');
 app.disableHardwareAcceleration();app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 process.env.CHAT_IN_ONE_STREAM_IDLE_TIMEOUT_MS='3000';
 const {initStore}=require('../../src/js/main/store');

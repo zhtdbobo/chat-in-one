@@ -1071,6 +1071,71 @@ describe('PA-B1..B3 permission-grade hard guards', () => {
         expect(fetchRoundWithFallback).toHaveBeenCalledTimes(1);
     });
 
+    test('V21-A2: an old run without a workspace snapshot counts as workspace changed and does not rerun read-only tools', async () => {
+        const store = getDefaultRunStore();
+        const created = store.createRun({
+            chatId: 'chat-1', requestId: 'old-req', providerId: 'prov-1', modelName: 'agent-model',
+            workspace: null, startedAt: Date.now() - 1000, maxSteps: 20, mode: 'agent'
+        });
+        for (const record of [
+            { type: 'step-start', step: 1 },
+            { type: 'assistant', step: 1, content: 'OLD-NARRATION', toolCalls: [{ id: 'v21a2_ro_1', name: 'read_file', args: '{"path":"README.md"}' }] },
+            { type: 'tool-call', step: 1, callId: 'v21a2_ro_1', tool: 'read_file', status: 'pending' },
+            { type: 'tool-start', step: 1, callId: 'v21a2_ro_1', tool: 'read_file' }
+        ]) store.appendRecord(created.runId, record);
+        store.finishRun(created.runId, { status: 'interrupted' });
+        script = [{ content: 'V21A2-NO-WORKSPACE-DONE' }];
+        const events = [];
+        await send(makePayload({
+            chatId: 'chat-1',
+            messages: [{ role: 'user', content: 'continue' }, { role: 'assistant', content: 'OLD-NARRATION' }],
+            agentRunRefs: [{ index: 1, runId: created.runId }],
+            continueFromRunId: created.runId
+        }), collected => events.push(...collected));
+        const agent = dataEvents(events);
+        expect(agent.some(event => event.type === 'agent-notice' && event.code === 'continuation_workspace_changed')).toBe(true);
+        expect(agent.some(event => event.type === 'agent-notice' && event.code === 'continuation_readonly_rerun')).toBe(false);
+        const body = fetchRoundWithFallback.mock.calls[0][2];
+        const toolMessage = body.messages.find(message => message.role === 'tool' && message.tool_call_id === 'v21a2_ro_1');
+        expect(toolMessage).toBeTruthy();
+        expect(toolMessage.content).not.toContain('README-MARKER');
+        expect(['interrupted_result_unknown', 'not_executed']).toContain(JSON.parse(toolMessage.content).error.code);
+    });
+
+    test('V21-A2: the same workspace id with a different path also counts as workspace changed', async () => {
+        const store = getDefaultRunStore();
+        const oldPath = path.join(baseDir, 'workspace-old');
+        fs.mkdirSync(oldPath, { recursive: true });
+        fs.writeFileSync(path.join(oldPath, 'README.md'), 'OLD-README-MARKER');
+        const created = store.createRun({
+            chatId: 'chat-1', requestId: 'old-req', providerId: 'prov-1', modelName: 'agent-model',
+            workspace: { id: 'ws-1', name: 'ws', path: oldPath }, startedAt: Date.now() - 1000, maxSteps: 20, mode: 'agent'
+        });
+        for (const record of [
+            { type: 'step-start', step: 1 },
+            { type: 'assistant', step: 1, content: 'OLD-NARRATION', toolCalls: [{ id: 'v21a2_ro_2', name: 'read_file', args: '{"path":"README.md"}' }] },
+            { type: 'tool-call', step: 1, callId: 'v21a2_ro_2', tool: 'read_file', status: 'pending' },
+            { type: 'tool-start', step: 1, callId: 'v21a2_ro_2', tool: 'read_file' }
+        ]) store.appendRecord(created.runId, record);
+        store.finishRun(created.runId, { status: 'interrupted' });
+        script = [{ content: 'V21A2-PATH-DONE' }];
+        const events = [];
+        await send(makePayload({
+            chatId: 'chat-1',
+            messages: [{ role: 'user', content: 'continue' }, { role: 'assistant', content: 'OLD-NARRATION' }],
+            agentRunRefs: [{ index: 1, runId: created.runId }],
+            continueFromRunId: created.runId
+        }), collected => events.push(...collected));
+        const agent = dataEvents(events);
+        expect(agent.some(event => event.type === 'agent-notice' && event.code === 'continuation_workspace_changed')).toBe(true);
+        expect(agent.some(event => event.type === 'agent-notice' && event.code === 'continuation_readonly_rerun')).toBe(false);
+        const body = fetchRoundWithFallback.mock.calls[0][2];
+        const toolMessage = body.messages.find(message => message.role === 'tool' && message.tool_call_id === 'v21a2_ro_2');
+        expect(toolMessage).toBeTruthy();
+        expect(toolMessage.content).not.toContain('OLD-README-MARKER');
+        expect(toolMessage.content).not.toContain('README-MARKER');
+    });
+
     test('the request field cannot widen: no grant + full-auto request stays standard and asks', async () => {
         script = [
             { toolCalls: [{ id: 'w1', name: 'write_file', args: JSON.stringify({ path: 'nope.txt', content: 'nope' }) }] },

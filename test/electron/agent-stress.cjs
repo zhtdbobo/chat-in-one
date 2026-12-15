@@ -11,6 +11,7 @@ const assert = require('node:assert/strict');
 const repo = path.resolve(__dirname, '../..');
 const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-in-one-agent-stress-'));
 app.setPath('userData', path.join(baseDir, 'userData'));
+process.env.CHAT_IN_ONE_DEFAULT_WORKSPACE_DIR = path.join(baseDir, 'default-workspace');
 app.disableHardwareAcceleration();
 app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 process.env.CHAT_IN_ONE_AGENT_RUNS_DIR = path.join(baseDir, 'agent-runs');

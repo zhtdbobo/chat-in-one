@@ -53,7 +53,6 @@ jest.mock('../../src/js/main/updater', () => ({
 }));
 
 jest.mock('../../src/js/main/stream', () => ({
-    handleDirectAnswerRequest: jest.fn(),
     stopStream: jest.fn().mockResolvedValue(true)
 }));
 
@@ -81,7 +80,7 @@ const { ipcMain, app } = require('electron');
 const { setupIpcHandlers } = require('../../src/js/main/ipc');
 const { getStore } = require('../../src/js/main/store');
 const { checkForUpdates, installUpdate } = require('../../src/js/main/updater');
-const { handleDirectAnswerRequest, stopStream } = require('../../src/js/main/stream');
+const { stopStream } = require('../../src/js/main/stream');
 const { handleAgentRequest } = require('../../src/js/main/agent/loop');
 const { updateTitlebarTheme, setIsQuitting, getMainWindow } = require('../../src/js/main/window');
 const { fetchChatCompletionWithFallback } = require('../../src/js/main/network');
@@ -199,7 +198,7 @@ describe('IPC Module', () => {
         expect(updateTitlebarTheme).toHaveBeenCalledWith(theme);
     });
 
-    test('send-message-stream defaults to the Agent loop, routes direct:true to direct answer and ignores legacy mode', () => {
+    test('send-message-stream always routes to the Agent loop and ignores legacy direct/mode flags', () => {
         setupIpcHandlers();
         const call = ipcMain.on.mock.calls.find(item => item[0] === 'send-message-stream');
         expect(call).toBeDefined();
@@ -209,12 +208,10 @@ describe('IPC Module', () => {
         handler(event, { requestId: 'r-agent', mode: 'chat' });
         expect(handleAgentRequest).toHaveBeenCalledTimes(1);
         expect(handleAgentRequest.mock.calls[0][1]).toMatchObject({ requestId: 'r-agent', mode: 'chat' });
-        expect(handleDirectAnswerRequest).not.toHaveBeenCalled();
 
         handler(event, { requestId: 'r-direct', direct: true, mode: 'agent' });
-        expect(handleDirectAnswerRequest).toHaveBeenCalledTimes(1);
-        expect(handleDirectAnswerRequest.mock.calls[0][1]).toMatchObject({ requestId: 'r-direct', direct: true });
-        expect(handleAgentRequest).toHaveBeenCalledTimes(1);
+        expect(handleAgentRequest).toHaveBeenCalledTimes(2);
+        expect(handleAgentRequest.mock.calls[1][1]).toMatchObject({ requestId: 'r-direct', direct: true });
     });
 
     test('should restore masked API keys on save-settings', () => {

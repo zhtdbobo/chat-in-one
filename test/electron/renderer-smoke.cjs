@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const repo = path.resolve(__dirname, '../..');
 app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'chat-in-one-renderer-test-')));
+process.env.CHAT_IN_ONE_DEFAULT_WORKSPACE_DIR = path.join(app.getPath('userData'), 'default-workspace');
 app.disableHardwareAcceleration();
 app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 const provider = id => ({id,name:id,apiKey:'__MASKED__',endpoint:'https://example.invalid/v1',

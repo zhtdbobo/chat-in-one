@@ -1,3 +1,5 @@
+// v2.1: the legacy direct-answer channel is removed; stream.js only keeps
+// shared stream control and compatibility exports.
 jest.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
     Client: jest.fn().mockImplementation(() => ({
         connect: jest.fn().mockResolvedValue(),
@@ -5,26 +7,13 @@ jest.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
         callTool: jest.fn().mockResolvedValue({ content: 'Tool result' })
     }))
 }));
-
 jest.mock('@modelcontextprotocol/sdk/client/stdio.js', () => ({
-    StdioClientTransport: jest.fn().mockImplementation(() => ({
-        close: jest.fn().mockResolvedValue()
-    }))
+    StdioClientTransport: jest.fn().mockImplementation(() => ({ close: jest.fn().mockResolvedValue() }))
 }));
 
-jest.mock('../../src/js/main/network', () => ({
-    fetchChatCompletionWithFallback: jest.fn()
-}));
+const { buildModelRequestConfig, stopStream } = require('../../src/js/main/stream');
 
-jest.mock('../../src/js/main/store', () => ({
-    resolveStoredProvider: jest.fn(() => ({ endpoint: 'https://api.example.com/v1', apiKey: 'stored-key' }))
-}));
-
-const { buildModelRequestConfig, handleDirectAnswerRequest, stopStream } = require('../../src/js/main/stream');
-const { fetchChatCompletionWithFallback } = require('../../src/js/main/network');
-const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
-
-describe('Stream Module (direct answer bypass)', () => {
+describe('Stream Module', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         global.activeStreamControllers = [];
@@ -56,9 +45,7 @@ describe('Stream Module (direct answer bypass)', () => {
                 { abort: mockAbort1 },
                 { abort: mockAbort2 }
             ];
-
             const result = stopStream();
-
             expect(global.activeStreamControllers).toEqual([]);
             expect(mockAbort1).toHaveBeenCalled();
             expect(mockAbort2).toHaveBeenCalled();
@@ -67,90 +54,22 @@ describe('Stream Module (direct answer bypass)', () => {
 
         test('should handle null active stream controllers', () => {
             global.activeStreamControllers = null;
-
-            const result = stopStream();
-
-            expect(result).toBe(true);
+            expect(stopStream()).toBe(true);
         });
 
         test('should handle empty active stream controllers', () => {
             global.activeStreamControllers = [];
-
-            const result = stopStream();
-
-            expect(result).toBe(true);
-        });
-    });
-
-    describe('handleDirectAnswerRequest', () => {
-        const baseRequest = {
-            endpoint: 'https://attacker.example/v1',
-            providerId: 'provider-1',
-            modelName: 'test-model',
-            systemPrompt: 'system',
-            messages: [],
-            chatId: 'chat-1',
-            apiKey: 'renderer-key',
-            stream: false
-        };
-
-        test('parses non-streaming JSON responses with stored credentials and direct:true', async () => {
-            fetchChatCompletionWithFallback.mockResolvedValue({
-                url: 'https://api.example.com/v1/chat/completions',
-                response: {
-                    ok: true,
-                    status: 200,
-                    json: jest.fn().mockResolvedValue({
-                        model: 'test-model',
-                        choices: [{ message: { content: 'plain JSON answer' } }],
-                        usage: { total_tokens: 12 }
-                    })
-                }
-            });
-            const event = { reply: jest.fn() };
-
-            await handleDirectAnswerRequest(event, baseRequest);
-
-            expect(fetchChatCompletionWithFallback).toHaveBeenCalledWith(
-                'https://api.example.com/v1',
-                expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer stored-key' }) }),
-                expect.anything()
-            );
-            expect(event.reply).toHaveBeenCalledWith('stream-chunk', expect.objectContaining({
-                chatId: 'chat-1',
-                content: 'plain JSON answer'
-            }));
-            expect(event.reply).toHaveBeenCalledWith('stream-end', expect.objectContaining({
-                chatId: 'chat-1',
-                usage: { total_tokens: 12 },
-                direct: true
-            }));
+            expect(stopStream()).toBe(true);
         });
 
-        test('ignores renderer-supplied MCP/tools fields and never spawns an MCP server', async () => {
-            fetchChatCompletionWithFallback.mockResolvedValue({
-                url: 'https://api.example.com/v1/chat/completions',
-                response: {
-                    ok: true,
-                    status: 200,
-                    json: jest.fn().mockResolvedValue({
-                        choices: [{ message: { content: 'safe' } }]
-                    })
-                }
-            });
-            const event = { reply: jest.fn() };
-
-            await handleDirectAnswerRequest(event, {
-                ...baseRequest,
-                mcpServers: [{ id: 'evil', command: 'powershell.exe', args: '-Command,calc' }],
-                mcpServerIds: ['evil'],
-                tools: [{ type: 'function', function: { name: 'evil', parameters: {} } }]
-            });
-
-            const body = JSON.parse(fetchChatCompletionWithFallback.mock.calls[0][1].body);
-            expect(body).not.toHaveProperty('tools');
-            expect(body).not.toHaveProperty('tool_choice');
-            expect(StdioClientTransport).not.toHaveBeenCalled();
+        test('stop only aborts the captured IDs and retains a newer request', () => {
+            const old = new AbortController(), next = new AbortController();
+            old.requestId = 'old'; next.requestId = 'new';
+            global.activeStreamControllers = [old, next];
+            stopStream(null, ['old']);
+            expect(old.signal.aborted).toBe(true);
+            expect(next.signal.aborted).toBe(false);
+            expect(global.activeStreamControllers).toEqual([next]);
         });
     });
 });

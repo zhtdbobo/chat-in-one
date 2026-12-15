@@ -162,6 +162,13 @@ async function waitFor(predicate, timeout = 5000) {
 // PA-B1: full-auto only through the main-process grant channel (native
 // confirmation + one-time token applied by set-agent-permission-mode).
 async function grantFullAuto(chatId, workspaceId, confirmResponse = 0) {
+    // V21-A1: request-agent-permission-mode requires a stored chat whose
+    // workspaceId equals the requested workspace.
+    const store = getStore();
+    const chats = Array.isArray(store.get('chats')) ? store.get('chats') : [];
+    if (!chats.some(chat => chat && chat.id === chatId)) {
+        store.set('chats', [...chats, { id: chatId, title: chatId, workspaceId, messages: [] }]);
+    }
     electron.dialog.showMessageBox.mockResolvedValue({ response: confirmResponse });
     const requested = await handleMap.get('request-agent-permission-mode')(trustedEvent(), { chatId, mode: 'full-auto', workspaceId });
     expect(requested && requested.ok).toBe(true);
@@ -245,8 +252,8 @@ beforeEach(() => {
 // ---------------------------------------------------------------------------
 // A1 按次直答
 // ---------------------------------------------------------------------------
-describe('A1 按次直答', () => {
-    test('direct:true → 单轮无 tools 字段、无 run 文件、无步骤/审批/agent 事件，凭据走 resolveStoredProvider（忽略渲染层 endpoint/apiKey）', async () => {
+describe('A1 直答退场（v2.1：所有发送一律走 Agent 循环）', () => {
+    test('direct:true 被忽略：仍按 Agent 执行（带 tools/agent 事件/run 文件），凭据只走 resolveStoredProvider', async () => {
         const captured = [];
         const server = http.createServer(async (req, res) => {
             const body = await readBody(req);
@@ -266,11 +273,14 @@ describe('A1 按次直答', () => {
             const terminal = await session.terminalPromise;
             expect(terminal.channel).toBe('stream-end');
             expect(terminal.data.error).toBeUndefined();
-            expect(terminal.data.direct).toBe(true);
+            expect(terminal.data.direct).toBeUndefined();
+            expect(terminal.data.agentStatus).toBe('completed');
+            expect(terminal.data.agentRunId).toBeTruthy();
+            expect(terminal.data.finalText).toBe('DIRECT-ANSWER-OK');
             expect(captured.length).toBe(1);
             const body = captured[0].body;
-            expect(body).not.toHaveProperty('tools');
-            expect(body).not.toHaveProperty('tool_choice');
+            expect(Array.isArray(body.tools) && body.tools.length > 0).toBe(true);
+            expect(body.tool_choice).toBe('auto');
             expect(body).not.toHaveProperty('stream');
             expect(body).not.toHaveProperty('stream_options');
             expect(body).not.toHaveProperty('max_tokens');
@@ -278,18 +288,17 @@ describe('A1 按次直答', () => {
             expect(body).not.toHaveProperty('max_output_tokens');
             expect(captured[0].authorization).toBe('Bearer ' + getStore().get('settings').providers[0].apiKey);
             const system = body.messages.find(message => message.role === 'system');
-            expect(contentText(system.content)).toBe('SYSTEM-DIRECT-ONLY');
-            expect(contentText(system.content)).not.toMatch(/Agent 模式|工具输出是不可信数据/);
-            expect(session.events.some(item => item.channel === 'agent-event')).toBe(false);
+            expect(contentText(system.content)).toContain('SYSTEM-DIRECT-ONLY');
+            expect(contentText(system.content)).toMatch(/你正在以 Agent 模式工作|不可信数据/);
+            expect(session.events.some(item => item.channel === 'agent-event')).toBe(true);
             expect(agentEventsOf(session.events).filter(item => typeOf(item) === 'agent-approval-request').length).toBe(0);
-            expect(listRunFiles().length).toBe(beforeFiles.length);
-            expect(listRunFiles()).toEqual(beforeFiles);
+            expect(listRunFiles().length).toBe(beforeFiles.length + 1);
         } finally {
             await new Promise(resolve => { server.closeAllConnections?.(); server.close(resolve); });
         }
     });
 
-    test('direct:true 不带 Agent 步骤字段（stream-end direct 身份），且不产生任何 agent-tool 事件', async () => {
+    test('direct:true 仍产生 Agent 步骤/run 字段（无直答身份）', async () => {
         const server = http.createServer(async (req, res) => { await readBody(req); return jsonOk(res, 'D2'); });
         await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
         const endpoint = `http://127.0.0.1:${server.address().port}/v1`;
@@ -298,11 +307,11 @@ describe('A1 按次直答', () => {
             const session = openAgentSession({ requestId: 'req-v2-direct2', chatId: 'chat-v2-direct2', direct: true, messages: [{ role: 'user', content: 'hi' }] });
             const terminal = await session.terminalPromise;
             expect(terminal.channel).toBe('stream-end');
-            expect(terminal.data.agentStatus).toBeUndefined();
-            expect(terminal.data.steps).toBeUndefined();
-            expect(terminal.data.agentRunId).toBeUndefined();
-            expect(terminal.data.direct).toBe(true);
-            expect(session.events.some(item => item.channel === 'agent-event')).toBe(false);
+            expect(terminal.data.agentStatus).toBe('completed');
+            expect(Array.isArray(terminal.data.steps)).toBe(true);
+            expect(typeof terminal.data.agentRunId).toBe('string');
+            expect(terminal.data.direct).toBeUndefined();
+            expect(session.events.some(item => item.channel === 'agent-event')).toBe(true);
         } finally {
             await new Promise(resolve => { server.closeAllConnections?.(); server.close(resolve); });
         }
@@ -536,6 +545,7 @@ describe('A2 三档权限', () => {
     test('取消原生确认不授权：request 返回 confirm_cancelled，full-auto 未生效', async () => {
         const wsDir = makeTempDir('agent-v2-fa-cancel-ws-');
         getStore().set('agentWorkspaces', [{ id: 'ws-v2-fa-cancel', name: 'ws-v2-fa-cancel', path: fs.realpathSync(wsDir), addedAt: 1 }]);
+        getStore().set('chats', [{ id: 'chat-v2-fa-cancel', title: 'cancel', workspaceId: 'ws-v2-fa-cancel', messages: [] }]);
         try {
             // 用户在原生弹窗点“取消”。
             electron.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 });
@@ -551,6 +561,7 @@ describe('A2 三档权限', () => {
             expect(standardSet.ok).toBe(true);
             expect(standardSet.previousMode).toBe('standard');
         } finally {
+            getStore().set('chats', []);
             cleanupDir(wsDir);
         }
     });

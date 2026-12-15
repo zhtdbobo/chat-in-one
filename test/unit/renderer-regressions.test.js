@@ -62,14 +62,16 @@ test('sendMessage builds a single Agent request shape (no mode / comparison fiel
     expect(request).not.toHaveProperty('mcpServerIds');
     expect(c.window.api.sendMessageStream).toHaveBeenCalledTimes(1);
 
-    const direct = setup();
-    direct.c.messageInput.value = 'quick';
-    direct.c.sendMessage({ direct: true });
-    const directRequest = direct.c.window.api.sendMessageStream.mock.calls[0][0];
-    expect(directRequest.direct).toBe(true);
-    expect(directRequest).not.toHaveProperty('mode');
-    expect(directRequest).not.toHaveProperty('agentRunRefs');
-    expect(directRequest).not.toHaveProperty('workspaceId');
+    // v2.1: legacy direct option/fields are ignored; every send is Agent-shaped.
+    const legacy = setup();
+    legacy.c.messageInput.value = 'quick';
+    legacy.c.sendMessage({ direct: true });
+    const legacyRequest = legacy.c.window.api.sendMessageStream.mock.calls[0][0];
+    expect(legacyRequest).not.toHaveProperty('direct');
+    expect(legacyRequest).not.toHaveProperty('mode');
+    expect(legacyRequest).not.toHaveProperty('noTools');
+    expect(legacyRequest).toMatchObject({ chatId: 'c1', workspaceId: 'ws-test', permissionMode: 'standard' });
+    expect(Array.isArray(legacyRequest.agentRunRefs)).toBe(true);
 });
 
 test('pending requests lock sending and switching before stream-start', () => {
@@ -322,4 +324,49 @@ test('PB-A5: importChats strips session/MCP/workspace fields, validates workspac
     const exported=c.prepareChatsForExport([{...valid,permissionMode:'full-auto'}]);
     expect(exported[0].schemaVersion).toBe(2);
     expect(exported[0]).not.toHaveProperty('permissionMode');
+});
+
+test('v2.1: getSidebarWorkspaces keeps default first and sorts other workspaces by recent chat activity', () => {
+    const {c}=setup();
+    const Agent=vm.runInContext('Agent',c);
+    c.state.agentWorkspaces=[
+        {id:'ws-default',name:'默认工作区',path:'C:\\default',addedAt:1},
+        {id:'ws-a',name:'A',path:'C:\\a',addedAt:1},
+        {id:'ws-b',name:'B',path:'C:\\b',addedAt:2}
+    ];
+    c.state.chats=[{id:'cb',workspaceId:'ws-b',messages:[]},{id:'ca',workspaceId:'ws-a',messages:[]}];
+    expect(Agent.getSidebarWorkspaces().map(w=>w.id)).toEqual(['ws-default','ws-b','ws-a']);
+    expect(Agent.sidebarGroupOf(c.state.chats[0])).toEqual({kind:'workspace',workspaceId:'ws-b'});
+    expect(Agent.sidebarGroupOf({id:'x',messages:[]})).toEqual({kind:'unassigned',workspaceId:''});
+    expect(Agent.sidebarGroupOf({id:'y',legacyComparison:true})).toEqual({kind:'legacy-comparison',workspaceId:''});
+    c.state.chats=[];
+    c.state.agentWorkspaces=[{id:'ws-a',name:'A',path:'C:\\a',addedAt:1},{id:'ws-b',name:'B',path:'C:\\b',addedAt:2}];
+    expect(Agent.getSidebarWorkspaces().map(w=>w.id)[0]).toBe('ws-default');
+});
+
+test('v2.1: createNewChat binds the target workspace and reuses an existing blank chat in that workspace', () => {
+    const {c}=setup();
+    c.state.agentWorkspaces=[{id:'ws-default',name:'默认工作区',path:'C:\\default',addedAt:1},{id:'ws-a',name:'A',path:'C:\\a',addedAt:1}];
+    c.state.chats=[];
+    c.state.currentChatId=null;
+    const firstId=c.createNewChat('ws-a');
+    expect(c.state.chats).toHaveLength(1);
+    expect(c.state.chats[0].workspaceId).toBe('ws-a');
+    expect(c.state.chats[0]).not.toHaveProperty('workspaceSkipped');
+    const secondId=c.createNewChat('ws-a');
+    expect(secondId).toBe(firstId);
+    expect(c.state.chats).toHaveLength(1);
+    const fallbackId=c.createNewChat('not-registered');
+    expect(c.state.chats.find(ch=>ch.id===fallbackId).workspaceId).toBe('ws-default');
+});
+
+test('V21-S3: collapsed workspace localStorage parsing is bounded', () => {
+    const {c}=setup();
+    let raw=JSON.stringify(Array.from({length:300},(_,i)=>'ws-'+i));
+    c.localStorage={getItem:()=>raw,setItem:()=>{}};
+    expect(c.loadCollapsedWorkspaces().size).toBe(200);
+    raw='x'.repeat(5000);
+    expect(c.loadCollapsedWorkspaces().size).toBe(0);
+    raw=JSON.stringify(['a'.repeat(201)]);
+    expect(c.loadCollapsedWorkspaces().size).toBe(0);
 });

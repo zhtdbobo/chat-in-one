@@ -42,15 +42,18 @@ const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-in-one-agent-only-')
 const userData = path.join(baseDir, 'user-data');
 const workspaceDir = path.join(baseDir, 'workspace');
 const workspace2Dir = path.join(baseDir, 'workspace2');
+const workspace3Dir = path.join(baseDir, 'workspace3');
 const outsideDir = path.join(baseDir, 'outside');
 fs.mkdirSync(path.join(workspaceDir, 'src'), { recursive: true });
 fs.mkdirSync(workspace2Dir, { recursive: true });
+fs.mkdirSync(workspace3Dir, { recursive: true });
 fs.mkdirSync(outsideDir, { recursive: true });
 fs.writeFileSync(path.join(workspaceDir, 'README.md'), '# Agent-only E2E\nONLY-E2E-README\nline-three\n');
 fs.writeFileSync(path.join(workspaceDir, 'src', 'app.js'), '// only-e2e-marker\n');
 fs.writeFileSync(path.join(workspace2Dir, 'README.md'), '# Agent-only E2E workspace2\n');
 fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'OUTSIDE-SECRET-DO-NOT-LEAK');
 app.setPath('userData', userData);
+process.env.CHAT_IN_ONE_DEFAULT_WORKSPACE_DIR = path.join(baseDir, 'default-workspace');
 app.disableHardwareAcceleration();
 app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 
@@ -83,6 +86,9 @@ async function main() {
     let server = null;
     let store = null;
     let workspaceId = null;
+    let v21WorkspaceA = null;
+    let v21WorkspaceB = null;
+    let v21Workspace3 = null;
     let endpoint = '';
     let defaultRunId = null;
     let defaultChatId = null;
@@ -161,6 +167,14 @@ async function main() {
             jsonHead(res);
             if (step === 0) return res.end(JSON.stringify(toolCallJson([['mismatch_write_1', 'write_file', { path: 'mismatch.txt', content: 'MISMATCH' }]])));
             return res.end(JSON.stringify(finalJson('MISMATCH-DONE')));
+        }
+        if (scenario === 'continuation-ws-changed') {
+            jsonHead(res);
+            return res.end(JSON.stringify(finalJson('CONTINUATION-WS-DONE')));
+        }
+        if (scenario === 'direct-flag-ignored') {
+            jsonHead(res);
+            return res.end(JSON.stringify(finalJson('DIRECT-FLAG-IGNORED-DONE')));
         }
         jsonHead(res);
         return res.end(JSON.stringify(finalJson('UNKNOWN-SCENARIO-' + scenario)));
@@ -371,7 +385,7 @@ async function main() {
         await exec(`(async () => { if (typeof Agent !== 'undefined' && typeof Agent.refreshWorkspaces === 'function') await Agent.refreshWorkspaces(); return true; })()`);
 
         // ------------------------------------------------------------------
-        // 1) UI：无模式开关、无对比入口，保留直答发送下拉
+        // 1) UI：无模式开关、无对比入口、无直答下拉、无全局新对话按钮
         // ------------------------------------------------------------------
         await runCheck('ui:no-mode-switch-no-comparison-entry', async () => {
             const dom = await exec(`(() => ({
@@ -379,13 +393,17 @@ async function main() {
                 oldModeButtons: !!document.getElementById('agent-mode-chat') || !!document.getElementById('agent-mode-agent'),
                 comparisonBtn: !!document.getElementById('comparison-toggle-btn'),
                 multiModal: !!document.getElementById('multi-model-modal'),
-                sendOptions: !!document.getElementById('send-options-btn') && !!document.getElementById('send-option-direct')
+                sendOptions: !!document.getElementById('send-options-btn') || !!document.getElementById('send-option-direct'),
+                newChatBtn: !!document.getElementById('new-chat-btn'),
+                firstRun: !!document.getElementById('agent-workspace-firstrun')
             }))()`);
             assert.equal(dom.oldModeSwitch, false, '不应再存在聊天/Agent 模式开关');
             assert.equal(dom.oldModeButtons, false, '不应再存在模式切换按钮');
             assert.equal(dom.comparisonBtn, false, '不应再存在对比入口按钮');
             assert.equal(dom.multiModal, false, '不应再存在对比模型选择弹窗');
-            assert.equal(dom.sendOptions, true, '应保留直答发送下拉入口');
+            assert.equal(dom.sendOptions, false, 'v2.1 直答入口应退场');
+            assert.equal(dom.newChatBtn, false, 'v2.1 无全局新对话按钮');
+            assert.equal(dom.firstRun, false, 'v2.1 无工作区第一屏');
         });
 
         // ------------------------------------------------------------------
@@ -452,8 +470,8 @@ async function main() {
             assert.equal(initial.renderedHasOld, true, 'v1.2.5 旧会话应正常渲染旧消息');
             assert.equal(initial.hasModeKey, false, 'v1.2.5 旧会话不应被写 mode');
             assert.equal(initial.blocked, true, '旧会话未选工作区时应先提示选择工作区');
-            const selected = await exec(`(() => { const ok = Agent.selectWorkspace(${JSON.stringify(workspaceId)}); return ok; })()`);
-            assert.equal(selected, true, '应为旧会话选择工作区');
+            const selected = await exec(`(() => { const btn = document.getElementById('agent-input-use-default-btn'); if (!btn || btn.hidden) throw new Error('缺少使用默认工作区按钮'); btn.click(); const chat = state.chats.find(c => c.id === 'legacy-plain-v125'); return chat.workspaceId === 'ws-default'; })()`);
+            assert.equal(selected, true, '应为旧会话选择默认工作区');
             await exec(`(() => { messageInput.value = ${JSON.stringify(SCENARIO_TAG('legacy-plain-continue') + ' 继续旧会话')}; sendMessage(); return true; })()`);
             const started = await activeRequest();
             assert.ok(started && started.requestId, 'v1.2.5 旧会话续发未创建请求');
@@ -487,7 +505,7 @@ async function main() {
             })()`);
             assert.ok(initial && !initial.error, JSON.stringify(initial));
             assert.equal(initial.mode, 'chat', '旧 chat.mode 字段应保留原值');
-            await exec(`(() => { Agent.selectWorkspace(${JSON.stringify(workspaceId)}); messageInput.value = ${JSON.stringify(SCENARIO_TAG('legacy-chat-continue') + ' chat 模式继续')}; sendMessage(); return true; })()`);
+            await exec(`(() => { const btn = document.getElementById('agent-input-use-default-btn'); if (btn && !btn.hidden) btn.click(); messageInput.value = ${JSON.stringify(SCENARIO_TAG('legacy-chat-continue') + ' chat 模式继续')}; sendMessage(); return true; })()`);
             const started = await activeRequest();
             assert.ok(started && started.requestId, 'v1.3.0 chat 会话续发未创建请求');
             const raw = await waitTerminal(started.requestId, 20000);
@@ -633,64 +651,18 @@ async function main() {
         });
 
         // ------------------------------------------------------------------
-        // 7) 直答旁路（UI 发送下拉 → direct:true 单轮无 tools、无 run 文件、直答徽标）
+        // 7) v2.1：直答入口退场（无发送下拉/无 direct 分流）
         // ------------------------------------------------------------------
-        await runCheck('direct:ui-entry-and-badge', async () => {
-            const beforeRuns = new Set(runFiles());
-            rendererSendPayloads.length = 0;
-            const menuVisible = await exec(`(() => {
-                state.chats = []; createNewChat();
-                const chat = state.chats[0]; chat.model = 'only-p1|only-model'; chat.workspaceId = ${JSON.stringify(workspaceId)};
-                messageInput.value = ${JSON.stringify(SCENARIO_TAG('direct-path') + ' 直答问题')};
-                const btn = document.getElementById('send-options-btn');
-                if (!btn) throw new Error('缺少 #send-options-btn');
-                btn.click();
-                return !document.getElementById('send-options-menu').hidden;
-            })()`);
-            assert.equal(menuVisible, true, '发送选项菜单应打开');
-            await exec(`document.getElementById('send-option-direct').click()`);
-            let payload = null;
-            const deadline = Date.now() + 6000;
-            while (Date.now() < deadline && !payload) {
-                payload = rendererSendPayloads.find(item => item && item.direct === true);
-                if (!payload) await delay(30);
-            }
-            assert.ok(payload, '直答入口应发出 direct:true 请求');
-            assert.equal(payload.direct, true, '直答请求应带 direct:true');
-            assert.equal(Object.prototype.hasOwnProperty.call(payload, 'mode'), false, '直答请求不应带 mode');
-            assert.equal(Object.prototype.hasOwnProperty.call(payload, 'workspaceId'), false, '直答请求不应带 Agent 的 workspaceId 字段');
-            assert.equal(Object.prototype.hasOwnProperty.call(payload, 'agentRunRefs'), false, '直答请求不应带 agentRunRefs');
-            const raw = await waitTerminal(payload.requestId, 20000);
-            const terminal = terminalOf(raw);
-            assert.ok(terminal && terminal.channel === 'stream-end' && terminal.data.direct === true, '直答应以 stream-end direct:true 结束');
-            const bodies = bodiesByScenario.get('direct-path') || [];
-            assert.equal(bodies.length, 1, '直答应为单轮请求');
-            for (const key of ['tools', 'tool_choice', 'stream', 'stream_options']) {
-                assert.equal(Object.prototype.hasOwnProperty.call(bodies[0], key), false, '直答请求体不应包含 ' + key);
-            }
-            await waitUIComplete(payload.chatId, 'DIRECT-PATH-DONE', 15000);
-            await delay(250);
-            assert.equal(runFiles().filter(name => !beforeRuns.has(name)).length, 0, '直答不得新增 run 文件');
-            assert.equal(raw.some(item => item.channel === 'agent-event'), false, '直答不得产生 agent-event');
-            const facts = await exec(`(() => {
-                const chat = state.chats[0];
-                const assistant = (chat.messages || []).filter(message => message.role === 'assistant').pop();
-                const badge = document.querySelector('.agent-direct-badge');
-                return {
-                    content: assistant && assistant.content && assistant.content.content,
-                    direct: assistant && assistant.direct === true,
-                    badge: !!badge, badgeText: badge ? badge.textContent || '' : '',
-                    steps: document.querySelectorAll('.agent-step').length,
-                    cards: document.querySelectorAll('.agent-tool-card').length
-                };
-            })()`);
-            assert.equal(facts.content, 'DIRECT-PATH-DONE', '直答最终文本不符');
-            assert.equal(facts.direct, true, '直答消息应带 direct:true');
-            assert.ok(facts.badge && facts.badgeText.includes('直答'), '直答消息应有直答徽标');
-            assert.equal(facts.steps, 0, '直答不应出现步骤卡');
-            assert.equal(facts.cards, 0, '直答不应出现工具卡片');
+        await runCheck('direct:entry-removed', async () => {
+            const dom = await exec(`(() => ({
+                sendOptions: !!document.getElementById('send-options-btn'),
+                sendOptionDirect: !!document.getElementById('send-option-direct'),
+                sendOptionsMenu: !!document.getElementById('send-options-menu')
+            }))()`);
+            assert.equal(dom.sendOptions, false, 'v2.1 应移除发送下拉 #send-options-btn');
+            assert.equal(dom.sendOptionDirect, false, 'v2.1 应移除直答菜单项 #send-option-direct');
+            assert.equal(dom.sendOptionsMenu, false, 'v2.1 应移除发送选项菜单');
         });
-
         // ------------------------------------------------------------------
         // 8) 旧 mode 字段（mode:'chat'）经真实 IPC 发送仍走 Agent 默认路径
         // ------------------------------------------------------------------
@@ -720,49 +692,56 @@ async function main() {
         });
 
         // ------------------------------------------------------------------
-        // 9) 工作区首屏：未选不能发；「仅对话」→ noTools:true → 请求无 tools
+        // 9) v2.1：新对话绑定默认工作区，无第一屏；旧未选择工作区提示；旧 workspaceSkipped 继续仅对话
         // ------------------------------------------------------------------
-        await runCheck('workspace:first-screen-and-no-tools', async () => {
+        await runCheck('workspace:default-workspace-and-legacy-hints', async () => {
             rendererSendPayloads.length = 0;
-            const blocked = await exec(`(() => {
+            const fresh = await exec(`(() => {
                 state.chats = []; createNewChat();
                 const chat = state.chats[0]; chat.model = 'only-p1|only-model';
-                if (typeof AgentUi !== 'undefined' && typeof AgentUi.syncWorkspaceFirstRunUi === 'function') AgentUi.syncWorkspaceFirstRunUi();
-                messageInput.value = ${JSON.stringify(SCENARIO_TAG('no-tools-path') + ' 仅对话')};
-                sendMessage();
-                return {
-                    active: Object.keys(state.activeRequests || {}).length,
-                    streaming: state.isStreaming,
-                    boxHidden: document.getElementById('agent-workspace-firstrun') ? document.getElementById('agent-workspace-firstrun').hidden : null
-                };
+                const group = document.querySelector('.workspace-group[data-workspace-id="ws-default"]');
+                return { workspaceId: chat.workspaceId, firstRun: !!document.getElementById('agent-workspace-firstrun'), group: !!group };
             })()`);
-            assert.equal(blocked.active, 0, '未选工作区时不应发出请求');
-            assert.equal(blocked.streaming, false, '未选工作区时不应进入 streaming');
-            assert.equal(rendererSendPayloads.length, 0, '未选工作区时不应有 send-message-stream 载荷');
-            await exec(`document.getElementById('agent-workspace-firstrun-skip').click()`);
-            const skipped = await exec(`(() => { const chat = state.chats[0]; return { skipped: chat.workspaceSkipped === true, workspaceId: chat.workspaceId }; })()`);
-            assert.equal(skipped.skipped, true, '点击「仅对话」应写 chat.workspaceSkipped');
-            assert.equal(skipped.workspaceId, undefined, '仅对话不应写 workspaceId');
+            assert.equal(fresh.workspaceId, 'ws-default', 'v2.1 新对话应绑定默认工作区');
+            assert.equal(fresh.firstRun, false, 'v2.1 无工作区第一屏');
+            assert.equal(fresh.group, true, '默认工作区分组应存在');
+            const old = await exec(`(() => {
+                state.chats = [{ id: 'v21-legacy-unassigned', title: '旧无工作区', model: 'only-p1|only-model',
+                    messages: [{ role: 'user', content: { content: '旧消息' } }] }];
+                state.currentChatId = 'v21-legacy-unassigned';
+                if (typeof AgentUi !== 'undefined' && typeof AgentUi.syncInputHint === 'function') AgentUi.syncInputHint();
+                const hint = document.getElementById('agent-input-hint');
+                return { hidden: hint.hidden, state: hint.dataset.state, useDefault: !document.getElementById('agent-input-use-default-btn').hidden };
+            })()`);
+            assert.equal(old.hidden, false, '旧未选择工作区对话应显示提示条');
+            assert.equal(old.state, 'unassigned', '旧提示条 state 应为 unassigned');
+            assert.equal(old.useDefault, true, '旧提示条应有使用默认工作区');
+            await exec(`document.getElementById('agent-input-use-default-btn').click()`);
+            const bound = await exec(`(() => { const c = state.chats.find(x => x.id === 'v21-legacy-unassigned'); return { ws: c.workspaceId, hidden: document.getElementById('agent-input-hint').hidden }; })()`);
+            assert.equal(bound.ws, 'ws-default', '使用默认工作区应绑定 ws-default');
+            assert.equal(bound.hidden, true, '绑定后提示条隐藏');
+            const skipped = await exec(`(() => {
+                state.chats = [{ id: 'v21-legacy-skipped', title: '旧仅对话', model: 'only-p1|only-model', workspaceSkipped: true, messages: [] }];
+                state.currentChatId = 'v21-legacy-skipped';
+                if (typeof AgentUi !== 'undefined' && typeof AgentUi.syncInputHint === 'function') AgentUi.syncInputHint();
+                const hint = document.getElementById('agent-input-hint');
+                return { state: hint.dataset.state, skip: !document.getElementById('agent-input-skip-btn').hidden };
+            })()`);
+            assert.equal(skipped.state, 'skipped', '旧 workspaceSkipped 提示条状态应为 skipped');
+            assert.equal(skipped.skip, true, '旧 workspaceSkipped 应显示继续仅对话');
             await exec(`(() => { messageInput.value = ${JSON.stringify(SCENARIO_TAG('no-tools-path') + ' 仅对话')}; sendMessage(); return true; })()`);
             const started = await activeRequest();
-            assert.ok(started && started.requestId, '仅对话发送应创建活动请求');
+            assert.ok(started && started.requestId, '旧 workspaceSkipped 应可继续仅对话发送');
             const raw = await waitTerminal(started.requestId, 20000);
             const terminal = terminalOf(raw);
-            assert.ok(terminal && terminal.channel === 'stream-end' && terminal.data.agentStatus === 'completed', '仅对话 run 应完成');
-            assert.equal(terminal.data.finalText, 'NO-TOOLS-DONE', '仅对话最终回答不符');
+            assert.ok(terminal && terminal.channel === 'stream-end' && terminal.data.agentStatus === 'completed', '旧仅对话 run 应完成');
+            assert.equal(terminal.data.finalText, 'NO-TOOLS-DONE', '旧仅对话最终回答不符');
             const sent = rendererSendPayloads.find(payload => payload && payload.requestId === started.requestId);
-            assert.ok(sent && sent.noTools === true, '仅对话请求应带 noTools:true');
-            assert.equal(Object.prototype.hasOwnProperty.call(sent, 'mode'), false, '仅对话请求不应带 mode');
+            assert.ok(sent && sent.noTools === true, '旧仅对话请求应带 noTools:true');
             const bodies = bodiesByScenario.get('no-tools-path') || [];
-            assert.equal(bodies.length, 1, '仅对话应 1 次模型请求');
+            assert.equal(bodies.length, 1, '旧仅对话应 1 次模型请求');
             assert.equal(Object.prototype.hasOwnProperty.call(bodies[0], 'tools'), false, 'noTools 模型请求不应带 tools');
-            assert.equal(Object.prototype.hasOwnProperty.call(bodies[0], 'tool_choice'), false, 'noTools 模型请求不应带 tool_choice');
-            const system = (bodies[0].messages || []).find(message => message.role === 'system');
-            assert.ok(system && !/工具输出是不可信数据|Agent 模式/.test(contentText(system.content)), 'noTools 不应追加 Agent 系统指引');
-            const runStart = agentEventsOf(raw).find(event => eventTypeOf(event) === 'agent-run-start');
-            assert.ok(runStart && payloadOf(runStart).noTools === true, 'agent-run-start 应带 noTools:true');
         });
-
         // ------------------------------------------------------------------
         // 10) 三档权限：readonly 写操作直接拒绝（不弹审批、不落盘）
         // ------------------------------------------------------------------
@@ -1022,6 +1001,299 @@ async function main() {
             const msgs = bodies[0].messages || [];
             const oldAssistant = msgs.find(message => message.role === 'assistant' && contentText(message.content).includes('旧 Agent 回答'));
             assert.ok(oldAssistant, '缺 run 文件时应退化保留旧最终文本作为历史');
+        });
+
+        // ------------------------------------------------------------------
+        // 12b) v2.1 独立验收：默认工作区 bootstrap / 侧边栏分组 / 折叠 / 组内新对话 / 添加工作区 / 重命名移除 / Ctrl+N / 续跑防护 / direct 退场
+        // ------------------------------------------------------------------
+        await runCheck('v21:default-workspace-bootstrap', async () => {
+            const workspaces = require('../../src/js/main/agent/workspaces');
+            const list = workspaces.listWorkspaces();
+            assert.equal(list[0] && list[0].id, 'ws-default', 'listWorkspaces 第一位应为 ws-default');
+            const def = list.find(item => item.id === 'ws-default');
+            assert.ok(def, '应存在 ws-default 工作区');
+            assert.ok(fs.existsSync(def.path) && fs.statSync(def.path).isDirectory(), '默认工作区目录应已创建: ' + def.path);
+            assert.equal(path.resolve(def.path).toLowerCase(), path.resolve(process.env.CHAT_IN_ONE_DEFAULT_WORKSPACE_DIR).toLowerCase(), '默认目录应为 CHAT_IN_ONE_DEFAULT_WORKSPACE_DIR');
+            const again = workspaces.ensureDefaultWorkspace();
+            assert.equal(again.ok, true);
+            assert.equal(again.created, false, '再次 ensure 不应重复创建');
+            assert.equal(list.filter(item => item.id === 'ws-default').length, 1, 'ws-default 不应重复注册');
+            const rm = await exec(`window.api.removeAgentWorkspace({ id: 'ws-default' })`);
+            assert.equal(Boolean(rm && rm.ok), false, '默认工作区不可移除');
+            assert.equal(rm && rm.code, 'default_workspace', '默认工作区移除错误码应为 default_workspace: ' + JSON.stringify(rm));
+            const viaIpc = await exec('window.api.listAgentWorkspaces()');
+            const arr = Array.isArray(viaIpc) ? viaIpc : (viaIpc && viaIpc.workspaces) || [];
+            assert.equal(arr[0] && arr[0].id, 'ws-default', 'listAgentWorkspaces IPC 应默认工作区置顶');
+        });
+
+        await runCheck('v21:sidebar-grouping-and-order', async () => {
+            await exec('(async () => { if (typeof Agent !== "undefined" && typeof Agent.refreshWorkspaces === "function") await Agent.refreshWorkspaces(); return true; })()');
+            const all = store.get('agentWorkspaces') || [];
+            const byPath = (dir) => (all.find(item => item.path && path.resolve(item.path).toLowerCase() === path.resolve(dir).toLowerCase()) || {}).id || null;
+            v21WorkspaceA = byPath(workspaceDir);
+            v21WorkspaceB = byPath(workspace2Dir);
+            assert.ok(v21WorkspaceA && v21WorkspaceB, '前置：缺少 workspaceA/B: ' + JSON.stringify({ v21WorkspaceA, v21WorkspaceB }));
+            const facts = await exec(`(() => {
+                state.chats = [
+                    { id: 'v21-g-b', title: 'B 对话', model: 'only-p1|only-model', workspaceId: ${JSON.stringify(v21WorkspaceB)}, messages: [{ role: 'user', content: { content: 'hi' } }] },
+                    { id: 'v21-g-a', title: 'A 对话', model: 'only-p1|only-model', workspaceId: ${JSON.stringify(v21WorkspaceA)}, messages: [{ role: 'user', content: { content: 'hi' } }] },
+                    { id: 'v21-g-default', title: '默认对话', model: 'only-p1|only-model', workspaceId: 'ws-default', messages: [{ role: 'user', content: { content: 'hi' } }] },
+                    { id: 'v21-g-un', title: '无组', model: 'only-p1|only-model', messages: [{ role: 'user', content: { content: 'hi' } }] },
+                    { id: 'v21-g-legacy', title: '旧对比', model: 'only-p1|only-model', legacyComparison: true, messages: [{ role: 'user', content: { content: 'hi' } }] }
+                ];
+                state.currentChatId = 'v21-g-default';
+                state.collapsedWorkspaces = new Set();
+                renderChatList();
+                const secs = [...document.querySelectorAll('#chat-list > .workspace-group')];
+                const def = secs[0];
+                const defMenu = def ? [...def.querySelectorAll('.workspace-group-menu [data-action]')].map(btn => btn.dataset.action) : [];
+                const wsGroups = secs.filter(sec => sec.dataset.kind === 'workspace');
+                const unassigned = secs.find(sec => sec.dataset.kind === 'unassigned');
+                const legacy = secs.find(sec => sec.dataset.kind === 'legacy-comparison');
+                const kids = [...document.getElementById('chat-list').children];
+                return {
+                    order: secs.map(sec => sec.dataset.kind + ':' + (sec.dataset.workspaceId || '')),
+                    wsOrder: wsGroups.map(sec => sec.dataset.workspaceId),
+                    defIsDefault: def && def.dataset.default === 'true',
+                    defBadge: def ? ((def.querySelector('.workspace-group-badge') || {}).textContent || '') : '',
+                    defHasParts: def ? !!(def.querySelector('.workspace-group-toggle') && def.querySelector('.workspace-group-name') && def.querySelector('.workspace-group-count') && def.querySelector('.workspace-group-new') && def.querySelector('.workspace-group-more')) : false,
+                    defRemove: defMenu.includes('remove-workspace'),
+                    defNote: def ? def.textContent.includes('默认工作区不可移除') : false,
+                    everyWsHasNew: wsGroups.every(sec => !!sec.querySelector('.workspace-group-new') && !!sec.querySelector('.workspace-group-more')),
+                    unassignedHas: !!unassigned && unassigned.textContent.includes('无组'),
+                    legacyText: !!legacy && legacy.textContent.includes('旧对比'),
+                    legacyBadge: !!legacy && !!legacy.querySelector('.workspace-group-badge[data-kind="readonly"]'),
+                    legacyNew: !!legacy && !!legacy.querySelector('.workspace-group-new'),
+                    hasNewChatBtn: !!document.getElementById('new-chat-btn'),
+                    hasAddBtn: !!document.getElementById('add-workspace-btn') && !!document.getElementById('add-workspace-row'),
+                    addRowLast: kids.length > 0 && kids[kids.length - 1].id === 'add-workspace-row'
+                };
+            })()`);
+            assert.equal(facts.order[0], 'workspace:ws-default', '默认工作区分组应排第一: ' + JSON.stringify(facts.order));
+            assert.equal(facts.wsOrder[1], v21WorkspaceB, '非默认工作区应按最近活动排序（B 最近）: ' + JSON.stringify(facts.wsOrder));
+            assert.equal(facts.wsOrder[2], v21WorkspaceA, 'A 应排 B 之后');
+            assert.equal(facts.defIsDefault, true, '默认组应带 data-default');
+            assert.ok(facts.defBadge.includes('默认'), '默认组应有「默认」徽标');
+            assert.equal(facts.defHasParts, true, '组头应有 toggle/name/count/new/more');
+            assert.equal(facts.defRemove, false, '默认组菜单不应有移除项');
+            assert.equal(facts.defNote, true, '默认组菜单应有「默认工作区不可移除」说明');
+            assert.equal(facts.everyWsHasNew, true, '每个工作区分组应有 + 与 ⋯');
+            assert.equal(facts.unassignedHas, true, '未选择工作区分组应包含无组对话');
+            assert.equal(facts.legacyText, true, '旧对比记录分组应包含旧对比对话');
+            assert.equal(facts.legacyBadge, true, '旧对比组应有只读徽标');
+            assert.equal(facts.legacyNew, false, '旧对比组不应有 + 新对话');
+            assert.equal(facts.hasNewChatBtn, false, '不应再有全局 #new-chat-btn');
+            assert.equal(facts.hasAddBtn, true, '应有添加工作区按钮/行');
+            assert.equal(facts.addRowLast, true, '添加工作区行应在列表最后');
+            const iu = facts.order.indexOf('unassigned:');
+            const il = facts.order.indexOf('legacy-comparison:');
+            assert.ok(iu > 0 && il > iu, '未选择工作区/旧对比应在工作区分组之后且旧对比置底: ' + JSON.stringify(facts.order));
+            await exec('saveChats().then(() => true)');
+        });
+
+        await runCheck('v21:sidebar-collapse-persist', async () => {
+            const before = await exec(`(() => {
+                switchChat('v21-g-default');
+                const sec = document.querySelector('.workspace-group[data-workspace-id=${JSON.stringify(v21WorkspaceA)}]');
+                sec.querySelector('.workspace-group-toggle').click();
+                return { aria: sec.querySelector('.workspace-group-toggle').getAttribute('aria-expanded'), hidden: sec.querySelector('.workspace-group-chats').hidden,
+                    stored: JSON.parse(localStorage.getItem('agent-ui.collapsed-workspaces') || '[]') };
+            })()`);
+            assert.equal(before.aria, 'false', '折叠后 aria-expanded 应为 false');
+            assert.equal(before.hidden, true, '折叠后 body 应 hidden');
+            assert.ok(before.stored.includes(v21WorkspaceA), '折叠状态应写入 localStorage');
+            await reloadRenderer();
+            await exec(`switchChat('v21-g-default')`);
+            const afterReload = await exec(`(() => { const sec = document.querySelector('.workspace-group[data-workspace-id=${JSON.stringify(v21WorkspaceA)}]'); return { aria: sec && sec.querySelector('.workspace-group-toggle').getAttribute('aria-expanded'), hidden: sec && sec.querySelector('.workspace-group-chats').hidden, has: state.collapsedWorkspaces && state.collapsedWorkspaces.has(${JSON.stringify(v21WorkspaceA)}) }; })()`);
+            assert.equal(afterReload.aria, 'false', 'reload 后折叠状态应保留（aria）');
+            assert.equal(afterReload.hidden, true, 'reload 后折叠状态应保留（hidden）');
+            assert.equal(afterReload.has, true, 'reload 后 state.collapsedWorkspaces 应含该组');
+            await exec(`switchChat('v21-g-a')`);
+            const expanded = await exec(`(() => { const sec = document.querySelector('.workspace-group[data-workspace-id=${JSON.stringify(v21WorkspaceA)}]'); return { aria: sec.querySelector('.workspace-group-toggle').getAttribute('aria-expanded'), hidden: sec.querySelector('.workspace-group-chats').hidden, has: state.collapsedWorkspaces.has(${JSON.stringify(v21WorkspaceA)}) }; })()`);
+            assert.equal(expanded.aria, 'true', '切换到该组对话应自动展开');
+            assert.equal(expanded.hidden, false);
+            assert.equal(expanded.has, false);
+            // 导出模式临时全展开、退出恢复
+            await exec(`switchChat('v21-g-default')`);
+            await exec(`document.querySelector('.workspace-group[data-workspace-id=${JSON.stringify(v21WorkspaceA)}] .workspace-group-toggle').click()`);
+            const exp = await exec(`(() => { enterExportMode(); const collapsedAny = [...document.querySelectorAll('.workspace-group-chats')].some(el => el.hidden); const sec = document.querySelector('.workspace-group[data-workspace-id=${JSON.stringify(v21WorkspaceA)}]'); const aria = sec.querySelector('.workspace-group-toggle').getAttribute('aria-expanded'); exitExportMode(); return { collapsedAny, aria, restored: state.collapsedWorkspaces.has(${JSON.stringify(v21WorkspaceA)}) }; })()`);
+            assert.equal(exp.collapsedAny, false, '导出模式应临时展开全部分组');
+            assert.equal(exp.aria, 'true', '导出模式组 aria 应 expanded');
+            assert.equal(exp.restored, true, '退出导出模式应恢复折叠');
+        });
+
+        await runCheck('v21:group-new-chat-and-reuse', async () => {
+            await exec(`switchChat('v21-g-default')`);
+            const facts = await exec(`(() => {
+                const before = state.chats.length;
+                document.querySelector('.workspace-group[data-workspace-id=${JSON.stringify(v21WorkspaceA)}] .workspace-group-new').click();
+                const first = state.chats.find(c => c.id === state.currentChatId);
+                const after1 = state.chats.length;
+                document.querySelector('.workspace-group[data-workspace-id=${JSON.stringify(v21WorkspaceA)}] .workspace-group-new').click();
+                const second = state.chats.find(c => c.id === state.currentChatId);
+                return { before, after1, after2: state.chats.length, firstId: first && first.id, firstWs: first && first.workspaceId,
+                    same: !!(first && second && first.id === second.id), collapsed: state.collapsedWorkspaces && state.collapsedWorkspaces.has(${JSON.stringify(v21WorkspaceA)}),
+                    activeInGroup: !!document.querySelector('.workspace-group[data-workspace-id=${JSON.stringify(v21WorkspaceA)}] .chat-item.active') };
+            })()`);
+            assert.equal(facts.after1, facts.before + 1, '组「+」应新建 1 个对话');
+            assert.equal(facts.firstWs, v21WorkspaceA, '组内新对话 workspaceId 应为该组 id');
+            assert.equal(facts.after2, facts.after1, '再次点 + 应复用空白对话，不新增');
+            assert.equal(facts.same, true, '再次点 + 应切换到同一空白对话');
+            assert.equal(facts.collapsed, false, '新建后该组应展开');
+            assert.equal(facts.activeInGroup, true, '新对话应为该组 active 项');
+        });
+
+        await runCheck('v21:add-workspace-creates-chat', async () => {
+            const before = await exec('({ chats: state.chats.length, workspaces: state.agentWorkspaces.length })');
+            dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [workspace3Dir] });
+            try {
+                await exec(`document.getElementById('add-workspace-btn').click()`);
+                await waitUntil(`state.agentWorkspaces.length === ${before.workspaces + 1} && state.chats.length === ${before.chats + 1}`, 10000);
+                const facts = await exec(`(() => { const cur = state.chats.find(c => c.id === state.currentChatId); const ws = state.agentWorkspaces[state.agentWorkspaces.length - 1]; return { chatWs: cur && cur.workspaceId, wsId: ws && ws.id, domGroup: !!(cur && document.querySelector('.workspace-group[data-workspace-id="' + cur.workspaceId + '"]')) }; })()`);
+                assert.ok(facts.wsId && facts.wsId !== 'ws-default', '应新增工作区: ' + JSON.stringify(facts));
+                assert.equal(facts.chatWs, facts.wsId, '添加工作区后应新建并打开绑定该工作区的对话');
+                assert.equal(facts.domGroup, true, '新工作区分组应出现');
+                v21Workspace3 = facts.wsId;
+                // 取消对话框：无变化
+                const snap = await exec('({ chats: state.chats.length, workspaces: state.agentWorkspaces.length })');
+                dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] });
+                const res = await exec('Agent.createChatInNewWorkspace()');
+                assert.equal(res && res.canceled, true, '取消应返回 canceled');
+                const after = await exec('({ chats: state.chats.length, workspaces: state.agentWorkspaces.length })');
+                assert.deepEqual(after, snap, '取消对话框无任何变化');
+            } finally {
+                dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [workspaceDir] });
+            }
+        });
+
+        await runCheck('v21:rename-and-remove-workspace', async () => {
+            assert.ok(v21Workspace3, '前置：缺少 v21Workspace3');
+            const renamed = await exec(`Agent.renameWorkspace(${JSON.stringify(v21Workspace3)}, '改名工作区')`);
+            assert.equal(renamed && renamed.ok, true, '重命名应成功: ' + JSON.stringify(renamed));
+            const domName = await exec(`(() => { const s = document.querySelector('.workspace-group[data-workspace-id=${JSON.stringify(v21Workspace3)}] .workspace-group-name'); return s ? s.textContent : null; })()`);
+            assert.equal(domName, '改名工作区', '重命名后组名应更新');
+            const invalid = await exec(`Agent.renameWorkspace(${JSON.stringify(v21Workspace3)}, '   ')`);
+            assert.equal(invalid && invalid.ok, false, '空名应拒绝');
+            assert.equal(invalid && invalid.code, 'invalid_name', '空名校验错误码应为 invalid_name');
+            const chatId = await exec('state.currentChatId');
+            const permissionState = require('../../src/js/main/agent/permissionState');
+            permissionState.grantFullAuto(chatId, { workspaceId: v21Workspace3 });
+            const removed = await exec(`(async () => { Agent.openRemoveWorkspaceConfirm(${JSON.stringify(v21Workspace3)}); return await Agent.confirmRemoveWorkspace(); })()`);
+            assert.equal(removed && removed.ok, true, '移除工作区应成功: ' + JSON.stringify(removed));
+            assert.ok(Array.isArray(removed.movedChatIds) && removed.movedChatIds.includes(chatId), 'movedChatIds 应包含被迁移对话');
+            const facts = await exec(`(() => { const c = state.chats.find(x => x.id === ${JSON.stringify(chatId)}); return { groupGone: !document.querySelector('.workspace-group[data-workspace-id=${JSON.stringify(v21Workspace3)}]'), wsGone: !state.agentWorkspaces.some(w => w.id === ${JSON.stringify(v21Workspace3)}), chatWs: c ? (c.workspaceId === undefined ? null : c.workspaceId) : 'missing', unassigned: !!(c && document.querySelector('.workspace-group[data-kind="unassigned"] .chat-item[data-chat-id="' + c.id + '"]')) }; })()`);
+            assert.equal(facts.groupGone, true, '移除后分组应消失');
+            assert.equal(facts.wsGone, true, '移除后 state.agentWorkspaces 不应含该 id');
+            assert.equal(facts.chatWs, null, '被移除工作区的对话应清除 workspaceId（归未选择工作区）');
+            assert.equal(facts.unassigned, true, '对话应出现在未选择工作区分组');
+            assert.equal(fs.existsSync(workspace3Dir), true, '移除不删磁盘目录');
+            assert.equal(permissionState.getPermissionMode(chatId), 'standard', '移除工作区后权限档应重置 standard');
+        });
+
+        await runCheck('v21:ctrl-n', async () => {
+            const facts = await exec(`(() => {
+                state.chats = [
+                    { id: 'cn-a', title: 'A', model: 'only-p1|only-model', workspaceId: ${JSON.stringify(v21WorkspaceA)}, messages: [{ role: 'user', content: { content: 'x' } }] },
+                    { id: 'cn-legacy', title: '旧对比', model: 'only-p1|only-model', legacyComparison: true, messages: [] },
+                    { id: 'cn-un', title: '无组', model: 'only-p1|only-model', messages: [{ role: 'user', content: { content: 'x' } }] }
+                ];
+                state.currentChatId = 'cn-a'; renderChatList();
+                const before = state.chats.length;
+                const ev = new KeyboardEvent('keydown', { key: 'n', ctrlKey: true, bubbles: true, cancelable: true });
+                document.dispatchEvent(ev);
+                const cur = state.chats.find(c => c.id === state.currentChatId);
+                const r1 = { defaultPrevented: ev.defaultPrevented, count: state.chats.length, ws: cur && cur.workspaceId };
+                switchChat('cn-legacy');
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', ctrlKey: true, bubbles: true, cancelable: true }));
+                const cur2 = state.chats.find(c => c.id === state.currentChatId);
+                const r2 = { ws: cur2 && cur2.workspaceId };
+                switchChat('cn-un');
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', ctrlKey: true, bubbles: true, cancelable: true }));
+                const cur3 = state.chats.find(c => c.id === state.currentChatId);
+                const r3 = { ws: cur3 && cur3.workspaceId };
+                state.isStreaming = true;
+                const countBeforeBusy = state.chats.length;
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', ctrlKey: true, bubbles: true, cancelable: true }));
+                const r4 = { count: state.chats.length, before: countBeforeBusy };
+                state.isStreaming = false;
+                return { before, r1, r2, r3, r4 };
+            })()`);
+            assert.equal(facts.r1.defaultPrevented, true, 'Ctrl+N 应 preventDefault');
+            assert.equal(facts.r1.count, facts.before + 1, 'Ctrl+N 应在当前对话工作区新建对话');
+            assert.equal(facts.r1.ws, v21WorkspaceA, 'Ctrl+N 新对话应绑定当前工作区');
+            assert.equal(facts.r2.ws, 'ws-default', '旧对比只读时 Ctrl+N 应落在默认工作区');
+            assert.equal(facts.r3.ws, 'ws-default', '未选择工作区对话时 Ctrl+N 应落在默认工作区');
+            assert.equal(facts.r4.count, facts.r4.before, '运行中 Ctrl+N 不应响应');
+        });
+
+        await runCheck('v21:direct-flag-ignored', async () => {
+            const before = runFiles().length;
+            const requestId = 'req-v21-direct-flag';
+            await sendPayload({
+                requestId, chatId: 'chat-v21-direct-flag', providerId: 'only-p1', modelName: 'only-model',
+                systemPrompt: 'direct flag ignored', messages: [{ role: 'user', content: SCENARIO_TAG('direct-flag-ignored') + ' 直答标志已退场' }],
+                enableThinking: false, mcpServerIds: [], direct: true, mode: 'agent', workspaceId,
+                agent: { maxSteps: 4 }, modelCapabilities: { tools: true }, contextWindowTokens: 8192, agentRunRefs: []
+            });
+            const raw = await waitTerminal(requestId, 20000);
+            const terminal = terminalOf(raw);
+            assert.ok(terminal && terminal.channel === 'stream-end' && terminal.data.agentStatus === 'completed', 'direct:true 应仍走 Agent 并完成');
+            assert.equal(terminal.data.finalText, 'DIRECT-FLAG-IGNORED-DONE', 'direct:true 最终回答不符');
+            assert.ok(terminal.data.agentRunId, 'direct:true 应仍写 run');
+            assert.equal(terminal.data.direct, undefined, 'direct:true 不应再有直答身份');
+            const bodies = bodiesByScenario.get('direct-flag-ignored') || [];
+            assert.equal(bodies.length, 1, 'direct:true 应 1 次 Agent 请求');
+            assert.ok(Array.isArray(bodies[0].tools) && bodies[0].tools.length > 0, 'direct:true 仍按 Agent 带 tools');
+            await delay(120);
+            assert.equal(runFiles().length, before + 1, 'direct:true 应新增 1 个 run 文件');
+        });
+
+        await runCheck('v21:continuation-workspace-changed', async () => {
+            const runsDir = path.join(userData, 'agent-runs');
+            const oldRunId = 'run-v21-cw01';
+            const contChatId = 'v21-cont-chat';
+            const header = {
+                type: 'run-header', v: 1, runId: oldRunId, chatId: contChatId, requestId: 'req-v21-cw-old',
+                providerId: 'only-p1', modelName: 'only-model',
+                workspace: { id: workspaceId, name: 'workspace', path: workspaceDir },
+                startedAt: Date.now() - 60000, maxSteps: 20, mode: 'agent'
+            };
+            const records = [
+                { type: 'step-start', step: 1 },
+                { type: 'assistant', step: 1, content: '先读 README', toolCalls: [{ id: 'cw_read_1', name: 'read_file', args: '{"path":"README.md"}' }], finishReason: 'tool_calls' },
+                { type: 'tool-call', step: 1, callId: 'cw_read_1', tool: 'read_file', source: 'builtin', title: '读取文件', purpose: '读取文件：README.md', permission: 'auto', status: 'pending', args: { path: 'README.md' } },
+                { type: 'tool-start', step: 1, callId: 'cw_read_1', tool: 'read_file' },
+                { type: 'step-end', step: 1, finishReason: 'tool_calls', toolCallCount: 1, durationMs: 5 },
+                { type: 'run-end', status: 'interrupted', endedAt: Date.now() - 59000 }
+            ];
+            fs.writeFileSync(path.join(runsDir, oldRunId + '.jsonl'), [header, ...records].map(item => JSON.stringify(item)).join('\n') + '\n');
+            let index; try { index = JSON.parse(fs.readFileSync(path.join(runsDir, 'index.json'), 'utf8')); } catch (_) { index = { version: 1, runs: {} }; }
+            index.runs = index.runs || {};
+            index.runs[oldRunId] = { chatId: contChatId, status: 'interrupted', startedAt: header.startedAt, updatedAt: header.startedAt, stepCount: 1, toolCallCount: 1, modelName: 'only-model' };
+            fs.writeFileSync(path.join(runsDir, 'index.json'), JSON.stringify(index, null, 2));
+            const requestId = 'req-v21-cw-continue';
+            await sendPayload({
+                requestId, chatId: contChatId, providerId: 'only-p1', modelName: 'only-model', systemPrompt: 'cont ws changed',
+                messages: [{ role: 'user', content: SCENARIO_TAG('continuation-ws-changed') + ' 继续执行' }],
+                enableThinking: false, mcpServerIds: [], mode: 'agent', workspaceId: v21WorkspaceB,
+                continueFromRunId: oldRunId, agent: { maxSteps: 6 }, modelCapabilities: { tools: true }, contextWindowTokens: 8192, agentRunRefs: []
+            });
+            const raw = await waitTerminal(requestId, 20000);
+            const terminal = terminalOf(raw);
+            assert.ok(terminal && terminal.channel === 'stream-end' && terminal.data.agentStatus === 'completed', '跨工作区续跑应完成');
+            assert.equal(terminal.data.finalText, 'CONTINUATION-WS-DONE', '跨工作区续跑最终回答不符');
+            const events = agentEventsOf(raw);
+            const notices = events.filter(event => eventTypeOf(event) === 'agent-notice');
+            assert.ok(notices.some(notice => payloadOf(notice).code === 'continuation_workspace_changed'), '应发出 continuation_workspace_changed 提示');
+            assert.equal(notices.some(notice => payloadOf(notice).code === 'continuation_readonly_rerun'), false, '跨工作区不应重跑只读工具');
+            assert.equal(events.some(event => eventTypeOf(event) === 'agent-tool-start' && payloadOf(event).callId === 'cw_read_1'), false, '不得重跑旧只读工具 cw_read_1');
+            const bodies = bodiesByScenario.get('continuation-ws-changed') || [];
+            assert.equal(bodies.length, 1, '跨工作区续跑应 1 次模型请求');
+            const toolMsg = (bodies[0].messages || []).find(message => message.role === 'tool' && message.tool_call_id === 'cw_read_1');
+            assert.ok(toolMsg, '续跑 transcript 应回填未完成调用');
+            assert.ok(/interrupted_result_unknown|not_executed|未执行|结果未知/.test(contentText(toolMsg.content)), '未完成调用应以未执行/结果未知回填: ' + contentText(toolMsg.content).slice(0, 200));
+            const contRecords = readRunRecords(terminal.data.agentRunId);
+            assert.equal(contRecords[0].continuationOf, oldRunId, '新 run header 应带 continuationOf');
         });
 
         // ------------------------------------------------------------------

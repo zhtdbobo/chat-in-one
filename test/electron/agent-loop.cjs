@@ -180,6 +180,7 @@ if (phase === 'orchestrator') {
         AGENT_E2E_USERDATA: userData,
         AGENT_E2E_WORKSPACE: workspace,
         AGENT_E2E_OUTSIDE: outside,
+        CHAT_IN_ONE_DEFAULT_WORKSPACE_DIR: path.join(baseDir, 'default-workspace'),
         CHAT_IN_ONE_STREAM_IDLE_TIMEOUT_MS: '15000'
     });
     const runPhase = (name, timeout) => {
@@ -2899,80 +2900,32 @@ async function runMainPhase() {
             assert.deepEqual(store.get('agentModelSupport') || {}, {}, '清理后 agentModelSupport 应为空');
         });
 
-        // ---------- v2 Phase A：直答 UI 入口 / 权限三档 UI / 工作区第一屏 UI ----------
-        await runM2('a1:direct-ui-entry-and-badge', true, '', async () => {
-            stage.current = 'a1:direct-ui';
-            await exec(`(() => {
-                state.chats = []; createNewChat();
-                const chat = state.chats[0];
-                chat.model = 'agent-e2e|agent-model'; chat.mode = 'agent';
-                chat.workspaceId = ${JSON.stringify(workspaceId)}; chat.systemPrompt = 'ui direct acceptance';
-                messageInput.value = ${JSON.stringify('[[agent-e2e:v2-direct-ui]] 直答问题')};
-                const btn = document.getElementById('send-options-btn'); if (!btn) throw new Error('缺少 #send-options-btn');
-                btn.click();
-                return !document.getElementById('send-options-menu').hidden;
-            })()`);
-            const runFilesBefore = fs.readdirSync(path.join(process.env.AGENT_E2E_USERDATA, 'agent-runs')).filter(name => name.endsWith('.jsonl')).length;
-            const menuVisible = await exec(`!document.getElementById('send-options-menu').hidden`);
-            assert.equal(menuVisible, true, '发送选项菜单应能打开');
+        // ---------- v2.1：直答入口退场 / 权限三档 UI / 工作区第一屏退场 ----------
+        await runM2('a1:direct-entry-removed', true, '', async () => {
+            stage.current = 'a1:direct-removed';
+            const dom = await exec(`(() => ({
+                sendOptions: !!document.getElementById('send-options-btn'),
+                sendOptionDirect: !!document.getElementById('send-option-direct'),
+                sendOptionsMenu: !!document.getElementById('send-options-menu'),
+                firstRun: !!document.getElementById('agent-workspace-firstrun'),
+                newChatButton: !!document.getElementById('new-chat-btn')
+            }))()`);
+            for (const [key, value] of Object.entries(dom)) assert.equal(value, false, 'v2.1 应移除 ' + key);
             rendererSendPayloads.length = 0;
-            await exec(`document.getElementById('send-option-direct').click()`);
-            let directPayload = null;
-            const deadline = Date.now() + 6000;
-            while (Date.now() < deadline && !directPayload) {
-                directPayload = rendererSendPayloads.find(payload => payload && payload.direct === true);
-                if (!directPayload) await delay(30);
-            }
-            assert.ok(directPayload, '点击「直答（不用工具）」应发出 direct:true 的请求');
-            assert.equal(directPayload.direct, true, '直答请求应带 direct:true');
-            assert.equal(directPayload.mode, undefined, '直答请求不应携带 Agent 的 mode 字段');
-            const raw = await waitTerminal(directPayload.requestId, 20000);
-            await waitUntil('!state.isStreaming', 10000);
-            await delay(100);
+            const started = await startUIAgentRun({ scenario: 'v21-direct-removed', workspaceId, userText: SCENARIO_TAG('v21-direct-removed') + ' 普通发送' });
+            const raw = await waitTerminal(started.requestId, 20000);
             const terminal = terminalOf(raw);
-            assert.ok(terminal && terminal.channel === 'stream-end' && terminal.data.direct === true, '直答应以 stream-end direct:true 结束');
-            const bodies = bodiesByScenario.get('v2-direct-ui') || [];
-            assert.equal(bodies.length, 1, '直答应为单轮请求');
-            assert.equal(Object.prototype.hasOwnProperty.call(bodies[0], 'tools'), false, '直答请求不应带 tools');
-            assert.equal(Object.prototype.hasOwnProperty.call(bodies[0], 'tool_choice'), false, '直答请求不应带 tool_choice');
-            const uiFacts = await exec(`(() => {
-                const chat = state.chats[0]; const assistant = (chat.messages || []).filter(m => m.role === 'assistant').pop();
-                return {
-                    direct: assistant && assistant.direct === true,
-                    content: assistant && assistant.content && assistant.content.content,
-                    badge: !!document.querySelector('.agent-direct-badge'),
-                    badgeText: (document.querySelector('.agent-direct-badge') || {}).textContent || '',
-                    steps: document.querySelectorAll('.agent-step').length,
-                    cards: document.querySelectorAll('.agent-tool-card').length
-                };
-            })()`);
-            assert.equal(uiFacts.direct, true, '直答消息应带 direct:true');
-            assert.equal(uiFacts.content, 'V2-DIRECT-UI-DONE', '直答最终文本不符');
-            assert.equal(uiFacts.badge, true, '直答消息应有直答徽标');
-            assert.ok(uiFacts.badgeText.includes('直答'), '直答徽标文案应含直答: ' + uiFacts.badgeText);
-            assert.equal(uiFacts.steps, 0, '直答不应出现步骤卡');
-            assert.equal(uiFacts.cards, 0, '直答不应出现工具卡片');
-            const runFilesAfter = fs.readdirSync(path.join(process.env.AGENT_E2E_USERDATA, 'agent-runs')).filter(name => name.endsWith('.jsonl')).length;
-            assert.equal(runFilesAfter, runFilesBefore, '直答不得写入 run 文件');
-
-            // Alt+Enter 同样走一次直答
-            rendererSendPayloads.length = 0;
-            await exec(`(() => {
-                state.chats = []; createNewChat();
-                const chat = state.chats[0]; chat.model = 'agent-e2e|agent-model'; chat.mode = 'agent';
-                chat.workspaceId = ${JSON.stringify(workspaceId)};
-                messageInput.value = ${JSON.stringify('[[agent-e2e:v2-direct-ui2]] Alt+Enter 直答')};
-                messageInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', altKey: true, bubbles: true, cancelable: true }));
-                return true;
-            })()`);
-            let altPayload = null;
-            const altDeadline = Date.now() + 6000;
-            while (Date.now() < altDeadline && !altPayload) {
-                altPayload = rendererSendPayloads.find(payload => payload && payload.direct === true);
-                if (!altPayload) await delay(30);
-            }
-            assert.ok(altPayload, 'Alt+Enter 应发出 direct:true 请求');
-            await waitTerminal(altPayload.requestId, 20000);
+            assert.ok(terminal && terminal.channel === 'stream-end' && terminal.data.agentStatus === 'completed', 'v2.1 普通发送应走 Agent 循环完成');
+            const sent = rendererSendPayloads.find(payload => payload && payload.requestId === started.requestId);
+            assert.ok(sent, '未捕获渲染层请求');
+            assert.equal(sent.direct, undefined, 'v2.1 请求不得携带 direct');
+            assert.equal(sent.mode, undefined, 'v2.1 请求不得携带 mode');
+            assert.equal(sent.workspaceId, workspaceId, 'v2.1 发送应带 workspaceId');
+            assert.equal(sent.permissionMode, 'standard', '默认权限档应为 standard');
+            assert.ok(Array.isArray(sent.agentRunRefs), 'Agent 请求应含 agentRunRefs');
+            const assistant = await exec(`(() => { const chat = state.chats.find(c => c.id === ${JSON.stringify(started.chatId)}); const a = (chat.messages||[]).filter(m=>m.role==='assistant').pop(); return { direct: a && a.direct, badge: !!document.querySelector('.agent-direct-badge') }; })()`);
+            assert.equal(assistant.direct, undefined, '旧 direct 消息不再有 direct 徽标');
+            assert.equal(assistant.badge, false, '不应渲染 .agent-direct-badge');
         });
 
         await runM2('a2:permission-mode-ui', true, '', async () => {
@@ -3021,6 +2974,7 @@ async function runMainPhase() {
 
             const noWs = await exec(`(() => {
                 state.chats = []; createNewChat(); const chat = state.chats[0]; chat.model = 'agent-e2e|agent-model'; chat.mode = 'agent';
+                delete chat.workspaceId;
                 if (typeof AgentUi !== 'undefined' && typeof AgentUi.syncPermissionUi === 'function') AgentUi.syncPermissionUi();
                 const opt = document.querySelector('#agent-permission-mode option[value="full-auto"]');
                 const set = Agent.setPermissionMode('full-auto', chat);
@@ -3034,45 +2988,46 @@ async function runMainPhase() {
             stage.current = 'a3:first-run-ui';
             const startFacts = await exec(`(() => {
                 state.chats = []; createNewChat();
-                state.chats[0].mode = 'agent';
-                if (typeof AgentUi !== 'undefined' && typeof AgentUi.syncWorkspaceFirstRunUi === 'function') AgentUi.syncWorkspaceFirstRunUi();
-                const box = document.getElementById('agent-workspace-firstrun');
-                return { hidden: box.hidden, state: box.dataset.state, title: document.getElementById('agent-workspace-firstrun-title').textContent,
-                    blocking: AgentUi.workspaceFirstRunBlocking() };
+                const chat = state.chats[0];
+                const group = document.querySelector('.workspace-group[data-workspace-id="ws-default"]');
+                return { workspaceId: chat.workspaceId, hasFirstRun: !!document.getElementById('agent-workspace-firstrun'),
+                    groupExists: !!group, groupDefault: group && group.dataset.default === 'true' };
             })()`);
-            assert.equal(startFacts.hidden, false, '新对话第一屏工作区选择应显示');
-            assert.equal(startFacts.state, 'new', '第一屏 data-state 应为 new');
-            assert.ok(startFacts.title.includes('先选择工作区'), '第一屏标题应为先选择工作区');
-            assert.equal(startFacts.blocking, true, '未选工作区应判定为 blocking');
-            rendererSendPayloads.length = 0;
-            await exec(`(() => { messageInput.value = 'blocked before workspace'; document.getElementById('send-btn').click(); return true; })()`);
-            await delay(150);
-            const blocked = await exec(`({ active: Object.keys(state.activeRequests || {}).length, streaming: state.isStreaming })`);
-            assert.equal(blocked.active, 0, '未选工作区时点发送不应发出请求');
-            assert.equal(blocked.streaming, false, '未选工作区时不应进入 streaming');
-            assert.equal(rendererSendPayloads.length, 0, '未选工作区时不应有 send-message-stream 载荷');
-            await exec(`document.getElementById('agent-workspace-firstrun-skip').click()`);
-            const skipped = await exec(`(() => {
-                const chat = state.chats[0]; const provider = state.settings.providers.find(p => p.id === 'agent-e2e');
-                const box = document.getElementById('agent-workspace-firstrun');
-                const field = Agent.buildRequestFields(chat, provider, 'agent-model');
-                return { skipped: chat.workspaceSkipped === true, hidden: box.hidden, noTools: field.noTools, fieldKeys: Object.keys(field), providerOk: !!provider };
-            })()`);
-            assert.equal(skipped.skipped, true, '点「仅对话」应写 chat.workspaceSkipped');
-            assert.equal(skipped.hidden, true, '点仅对话后第一屏应隐藏');
-            assert.equal(skipped.noTools, true, 'workspaceSkipped 的 Agent 请求应带 noTools:true');
-
+            assert.equal(startFacts.workspaceId, 'ws-default', 'v2.1 新对话应绑定默认工作区');
+            assert.equal(startFacts.hasFirstRun, false, 'v2.1 不应有工作区第一屏');
+            assert.equal(startFacts.groupExists, true, '默认工作区分组应存在');
+            assert.equal(startFacts.groupDefault, true, '默认组应标记 data-default');
             const old = await exec(`(() => {
-                state.chats = [{ id: 'v2-old-chat', title: '旧对话', model: 'agent-e2e|agent-model', mode: 'agent',
+                state.chats = [{ id: 'v21-old-unassigned', title: '旧对话', model: 'agent-e2e|agent-model',
                     messages: [{ role: 'user', content: { content: '旧消息' } }] }];
-                state.currentChatId = 'v2-old-chat';
-                if (typeof AgentUi !== 'undefined' && typeof AgentUi.syncWorkspaceFirstRunUi === 'function') AgentUi.syncWorkspaceFirstRunUi();
-                const box = document.getElementById('agent-workspace-firstrun');
-                return { hidden: box.hidden, state: box.dataset.state, title: document.getElementById('agent-workspace-firstrun-title').textContent };
+                state.currentChatId = 'v21-old-unassigned';
+                if (typeof AgentUi !== 'undefined' && typeof AgentUi.syncInputHint === 'function') AgentUi.syncInputHint();
+                const hint = document.getElementById('agent-input-hint');
+                return { hidden: hint.hidden, state: hint.dataset.state, text: document.getElementById('agent-input-hint-text').textContent,
+                    useDefaultHidden: document.getElementById('agent-input-use-default-btn').hidden };
             })()`);
-            assert.equal(old.hidden, false, '旧对话无 workspace 应显示选择提示');
-            assert.equal(old.state, 'old', '旧对话第一屏 data-state 应为 old');
-            assert.ok(old.title.includes('本次对话'), '旧对话提示标题应提示为本次对话选择工作区: ' + old.title);
+            assert.equal(old.hidden, false, '旧未选择工作区对话应显示提示条');
+            assert.equal(old.state, 'unassigned', '旧对话提示条 data-state 应为 unassigned');
+            assert.ok(old.text.includes('此对话尚未选择工作区'), '旧对话提示文案不符: ' + old.text);
+            assert.equal(old.useDefaultHidden, false, '旧对话提示应显示使用默认工作区');
+            await exec(`document.getElementById('agent-input-use-default-btn').click()`);
+            const bound = await exec(`(() => { const chat = state.chats.find(c => c.id === 'v21-old-unassigned'); return { workspaceId: chat.workspaceId, hintHidden: document.getElementById('agent-input-hint').hidden }; })()`);
+            assert.equal(bound.workspaceId, 'ws-default', '使用默认工作区应将旧对话绑定 ws-default');
+            assert.equal(bound.hintHidden, true, '绑定后提示条应隐藏');
+            const skipped = await exec(`(() => {
+                state.chats = [{ id: 'v21-old-skipped', title: '旧仅对话', model: 'agent-e2e|agent-model', workspaceSkipped: true,
+                    messages: [{ role: 'user', content: { content: '旧' } }] }];
+                state.currentChatId = 'v21-old-skipped';
+                if (typeof AgentUi !== 'undefined' && typeof AgentUi.syncInputHint === 'function') AgentUi.syncInputHint();
+                const hint = document.getElementById('agent-input-hint');
+                const provider = state.settings.providers.find(p => p.id === 'agent-e2e');
+                const field = Agent.buildRequestFields(state.chats[0], provider, 'agent-model');
+                return { state: hint.dataset.state, skipVisible: !document.getElementById('agent-input-skip-btn').hidden, noTools: field.noTools, workspaceId: field.workspaceId };
+            })()`);
+            assert.equal(skipped.state, 'skipped', '旧 workspaceSkipped 提示条状态应为 skipped');
+            assert.equal(skipped.skipVisible, true, '旧 workspaceSkipped 应显示继续仅对话');
+            assert.equal(skipped.noTools, true, '旧 workspaceSkipped 发送应带 noTools:true');
+            assert.equal(skipped.workspaceId, null, '旧 workspaceSkipped 无 workspaceId');
         });
 
         // ---------- v2 Phase A4：MCP 进 Agent 循环（真实 stdio MCP 服务器） ----------
@@ -3544,11 +3499,9 @@ async function runMainPhase() {
             assertTranscriptPaired(runId, 'a3-no-tools-guard');
         });
 
-        // PA-B4：直答字段白名单 —— 注入 mcpServerIds/endpoint/apiKey/tools 均无效。
-        await runM2('a1:direct-ignores-mcp-and-endpoint', true, '', async () => {
+        // v2.1：direct 字段已退场，伪造 direct:true 也只能走 Agent 路径。
+        await runM2('a1:direct-flag-ignored', true, '', async () => {
             stage.current = 'a1:direct-inject';
-            setMcpServers(fakeMcpServers());
-            resetMcpMarkers();
             const runsDir = path.join(process.env.AGENT_E2E_USERDATA, 'agent-runs');
             const beforeFiles = fs.existsSync(runsDir) ? fs.readdirSync(runsDir).filter(name => name.endsWith('.jsonl')).length : 0;
             const requestId = 'req-a1-direct-inject';
@@ -3558,24 +3511,25 @@ async function runMainPhase() {
                 systemPrompt: 'DIRECT-INJECT-SYSTEM',
                 messages: [{ role: 'user', content: SCENARIO_TAG('a1-direct-inject') + ' 直答注入字段' }],
                 enableThinking: false, direct: true, mode: 'agent',
-                mcpServerIds: ['mcp-e2e'], tools: [{ type: 'function', function: { name: 'evil', parameters: {} } }],
+                tools: [{ type: 'function', function: { name: 'evil', parameters: {} } }],
                 permissionMode: 'full-auto', workspaceId, agent: { maxSteps: 3 }, agentRunRefs: []
             });
             const raw = await waitTerminal(requestId, 20000);
             const terminal = terminalOf(raw);
-            assert.ok(terminal && terminal.channel === 'stream-end' && terminal.data.direct === true, '直答应以 stream-end direct:true 结束');
-            assert.equal(terminal.data.error, undefined, '直答不应报错');
+            assert.ok(terminal && terminal.channel === 'stream-end' && terminal.data.agentStatus === 'completed', 'direct:true 应被忽略并按 Agent 路径完成');
+            assert.equal(terminal.data.direct, undefined, '不再有 direct 身份');
+            assert.equal(terminal.data.finalText, 'DIRECT-INJECT-DONE');
             const bodies = bodiesByScenario.get('a1-direct-inject') || [];
-            assert.equal(bodies.length, 1, '直答应为单轮请求');
-            for (const key of ['tools', 'tool_choice', 'stream', 'stream_options']) {
-                assert.equal(Object.prototype.hasOwnProperty.call(bodies[0], key), false, '直答请求体不应包含 ' + key);
-            }
+            assert.equal(bodies.length, 1, 'Agent 路径单步完成');
+            assert.ok(Array.isArray(bodies[0].tools) && bodies[0].tools.length > 0, 'Agent 请求应带内置工具');
+            assert.equal(bodies[0].tool_choice, 'auto');
+            assert.equal(JSON.stringify(bodies[0].tools).includes('evil'), false, '渲染层伪造 tools 应被忽略');
             const system = (bodies[0].messages || []).find(message => message.role === 'system');
-            assert.ok(system && contentText(system.content) === 'DIRECT-INJECT-SYSTEM', '直答系统提示应原样使用（不得注入 Agent 指引）');
-            assert.equal(readMcpMarkers().filter(item => item.event === 'spawn').length, 0, '直答请求携带 mcpServerIds 不得 spawn MCP 服务器');
-            assert.equal(raw.some(item => item.channel === 'agent-event'), false, '直答不得产生 agent-event');
+            assert.ok(system && contentText(system.content).includes('DIRECT-INJECT-SYSTEM'), '系统提示应保留');
+            assert.ok(contentText(system.content).includes('Agent 模式'), 'Agent 路径应注入 Agent 指引');
+            assert.equal(raw.some(item => item.channel === 'agent-event'), true, 'Agent 路径应产生 agent-event');
             const afterFiles = fs.existsSync(runsDir) ? fs.readdirSync(runsDir).filter(name => name.endsWith('.jsonl')).length : 0;
-            assert.equal(afterFiles, beforeFiles, '直答不得写入 run 文件');
+            assert.equal(afterFiles, beforeFiles + 1, 'Agent 路径应写入 run 文件');
         });
 
         // PA-B5：save-settings 不接受渲染层改写 mcpServers。
