@@ -446,3 +446,64 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
 
 本轮后：**29 套件 / 325 项**（+1 套件 6 项）；test:electron 60；test:agent main 48+3；test:stress 7+1；test:agent-only 24。
 
+---
+
+## 12. v2.1.1 凭据与配置契约（S1）+ MCP 可用性 测试变更（2026-12-16）
+
+| 文件:用例 | 处置 | 原因 |
+|---|---|---|
+| 新增 `test/unit/mcp-v2.1.1.test.js`（5 项） | 新增：schema 旧 args 字符串归一/唯一 serverName、serverName/args 校验、manager 删除清理 chat.mcpServerIds、跨服务器同名 `search` 都保留 + 单服务器失败隔离、probeMcpServer | v2.1.1 MCP 可用性（S4） |
+| `test/unit/agent-phase-b-security.test.js` +6 项 | 新增：S1 provider 白名单/协议/name/apiKeyEnv 校验；export 无明文 apiKey；list-mcp-servers 脱敏；save-mcp-server 原生确认（默认取消）；set-enabled 确认 + delete 清引用；probe-mcp-server 草稿不落盘 | v2.1.1 S1 + MCP CRUD/确认/探活 |
+| `test/unit/agent-mcp-bridge.test.js` +1 项 | 新增：serverName 命名空间 + displayArgs 上限 | v2.1.1 S4 |
+| `test/unit/agent-m1-acceptance.test.js` | mcpToolPolicy 默认值断言改为 `not.toHaveProperty('mcpToolPolicy')` | v2.1.1 mcpToolPolicy 死字段清理 |
+| `test/unit/agent-phase-b-security.test.js` electron mock | dialog 增加 showSaveDialog mock（导出测试） | S1 export 测试 |
+
+本轮后：**30 套件 / 337 项**（+1 套件 +12 项）；test:electron 60；test:agent main 48+3；test:stress 7+1；test:agent-only 24。
+
+---
+
+## 13. v2.1.1 安全评审修复（V211-B1/B2/A1-A4）测试变更（2026-12-16）
+
+| 文件:用例 | 处置 | 原因 |
+|---|---|---|
+| `test/unit/agent-phase-b-security.test.js` +2 项 | 新增：V211-A4 `test-provider-connection` 先脱敏后截断 500；V211-B1 探活草稿/禁用 id 必须原生确认、取消不调用 probeMcpServer；更新 S1 测试：apiKeyEnv 拒绝（`api_key_env_forbidden`）、id 不可改（`provider_id_immutable`）、换 host 清空/省略 key 均拒绝；getEndpointOrigin mock 改为真实解析 origin | 安全评审 V211-B1/B2/A3/A4 |
+| `test/unit/mcp-v2.1.1.test.js` +3 项（共 8 项） | 新增：V211-A1 command/cwd/args 控制字符拒绝 + cwd 存在绝对目录校验 + cwd 传给 StdioClientTransport；V211-A2 abort 路径挂起 transport.close 仍按预算返回；V211-A4 redactSecrets 多编码变体/先脱敏后截断 | 安全评审 V211-A1/A2/A4 |
+| `test/unit/agent-loop.test.js` +1 项 | 新增：Agent provider key 从 `stream-error` 与 run JSONL 中脱敏 | V211-A4 Agent 链路覆盖 |
+| `test/unit/agent-v2.1.1-acceptance.test.js`（测试工程师并行更新，20 项） | 更新为安全修复后契约（apiKeyEnv 禁用、provider id 不可变、探活确认、cwd、abort 预算等），本轮全部通过 | 验收测试同步 |
+
+本轮后：**31 套件 / 363 项**（含 `agent-v2.1.1-acceptance.test.js` 20 项）；test:electron 60；test:agent main 48+3；test:stress 7+1；test:agent-only 27。
+
+### 13.1 独立验收补充与最终定稿（测试工程师 · 2026-12-16）
+
+- 审核客户端测试改动：无删除测试文件/用例、无 `test.skip`/`only`；删除行仅为 mock/期望随契约更新（`showSaveDialog` mock、`DEFAULT_AGENT_SETTINGS` 去 `mcpToolPolicy`、`getEndpointOrigin` 真实解析等）；断言总体变严（apiKeyEnv 拒绝、provider id 不可变、换 host 清空/省略 key 拒绝、探活必须确认），未发现放宽断言。
+- 新增独立验收 `test/unit/agent-v2.1.1-acceptance.test.js`（20 项；真实 SimpleStore + 真实 `ipc.js` 注册 + 回环 HTTP + 真实 stdio MCP 子进程）：provider 白名单/校验/端点规范化/掩码恢复/换 host/ id 不可变/apiKeyEnv 禁用/导出/错误脱敏（截断边界 + 明文/URL/表单/JSON 变体）；MCP schema/manager/CRUD/原生确认/探活（含超时预算与草稿不落盘）/受信任 IPC/跨服务器同名工具/per-server 失败隔离/cwd 透传/displayArgs 4000/structuredContent 2MB/mcpToolPolicy 清理/静态门禁。
+- `test/electron/agent-only.cjs` **24 → 27**：
+  - `v211:mcp-crud-confirm-probe-selector`（真实 preload+IPC：保存取消/确认、探活取消/确认、草稿不落盘、设置页列表与已保存服务器测试结果保留 M-02、表单 label/live region M-06、按对话选择器勾选/持久化/徽标/未知 id 过滤/旧对比隐藏/Esc 关闭 M-05/禁用清引用与空态/删除清引用）；
+  - `v211:mcp-loop-same-name-isolation-approval`（真实 Agent 循环：两台服务器同名 `search` 均保留、per-server `mcp_server_unavailable` notice 事件+run JSONL、审批 `source/risk/target` 与 run `permission:'ask'`/`allow_once`、5000 字符参数下审批/记录 args 截断 V211-S1）；
+  - `v211:provider-contract-export-and-error-redaction`（真实渲染层：get-settings 掩码+hasKey、save-settings 白名单、apiKeyEnv 拒绝、provider id 不可变、导出无 apiKey/`__MASKED__`/hasKey、Agent provider 401 回显 key 时 `stream-error` 与 run JSONL 脱敏 V211-A4）。
+- 最终五条（03:18:31 最终快照）：`npm test` 31 套件 / 363 项；test:electron 60；test:agent main 48 + crash 1 + verify 3；test:stress 7+1；test:agent-only 27。
+- 独立验收发现 3 个未修复低优先问题（旧数据 32 字符同名 `serverName` 去重失败、`validateMcpServerInput` 接受空白 id、编辑已保存 MCP 时表单「测试连接」探测已保存配置而非草稿），详见 `docs/agent-v2.1.1-acceptance-report.md` §4.2；不阻断发布。
+
+---
+
+## 14. v2.1.1 独立验收低优先缺陷修复（#W58，2026-12-16）
+
+| 文件:用例 | 处置 | 原因 |
+|---|---|---|
+| `test/unit/mcp-v2.1.1.test.js` +1 项 | 新增：32 字符同名旧条目 `normalizeMcpServers` 去重保留 `_2` 后缀且 ≤32；`validateMcpServerInput({id:'  '})` → `invalid_id`；新服务器非空 renderer id 被忽略并生成 `mcp-<hex>` | 验收报告 §4.2 #1/#2 |
+| `test/unit/agent-phase-b-security.test.js` +1 项 | 新增：`probe-mcp-server` 带已保存 id + 草稿字段时探测草稿配置（不落盘、确认框展示草稿 command/args），仅 `{id}` 仍探测已保存配置 | 验收报告 §4.2 #3 |
+
+本轮后：**31 套件 / 365 项**；test:electron 60；test:agent main 48+3；test:stress 7+1；test:agent-only 27。
+
+---
+
+## 15. v2.1.1 安全复评剩余项修复（#W59，2026-12-16）
+
+| 文件:用例 | 处置 | 原因 |
+|---|---|---|
+| `test/unit/mcp-v2.1.1.test.js` +1 项 | 新增 V211-A2-R：connect 失败且 `transport.close()` 永不 resolve 时，probe 在 close 预算内返回且 `activeMcpSessions` 清零 | 复评应修 V211-A2-R |
+| `test/unit/agent-phase-b-security.test.js` +1 项（+草稿 probe 断言） | 新增 V211-R2：同单删 p2 增 p3（无关）允许；草稿 probe 不调用 `setMcpServerStatus`（R1） | 复评建议 R1/R2 |
+| `test/unit/agent-mcp-bridge.test.js` +1 项 | 新增 V211-R3：`mcpToolResultToText` 超大 `structuredContent` 有界输出、小对象原样 | 复评建议 R3 |
+
+本轮后：**31 套件 / 368 项**；test:electron 60；test:agent main 48+3；test:stress 7+1；test:agent-only 27。
+
