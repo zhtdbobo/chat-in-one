@@ -445,9 +445,9 @@ describe('Agent M1 独立验收（PRD v1）', () => {
             commandTimeoutMs: 60000,
             fetchTimeoutMs: 20000,
             toolResultMaxChars: 24000,
-            allowPrivateNetworkFetch: false,
-            mcpToolPolicy: 'ask'
+            allowPrivateNetworkFetch: false
         });
+        expect(first.settings.agent).not.toHaveProperty('mcpToolPolicy');
         expect(first.settings.agent.maxSteps).toBeGreaterThanOrEqual(1);
         expect(first.settings.agent.maxSteps).toBeLessThanOrEqual(50);
         expect(first.settings.theme).toBe('dark');

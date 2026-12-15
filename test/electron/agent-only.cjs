@@ -52,6 +52,56 @@ fs.writeFileSync(path.join(workspaceDir, 'README.md'), '# Agent-only E2E\nONLY-E
 fs.writeFileSync(path.join(workspaceDir, 'src', 'app.js'), '// only-e2e-marker\n');
 fs.writeFileSync(path.join(workspace2Dir, 'README.md'), '# Agent-only E2E workspace2\n');
 fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'OUTSIDE-SECRET-DO-NOT-LEAK');
+
+// v2.1.1：假 MCP stdio 服务器（真实 spawn，走 MCP SDK 的 StdioClientTransport）。
+const fakeMcpV211Script = path.join(baseDir, 'fake-mcp-v211.cjs');
+const FAKE_MCP_V211_SOURCE = `'use strict';
+const label = process.argv[2] || 'X';
+const PROTOCOL_VERSION = '2025-03-26';
+const TOOLS = [
+    { name: 'search', description: 'search tool', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } },
+    { name: 'echo', description: 'echo tool', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }
+];
+const send = (message) => { try { process.stdout.write(JSON.stringify(message) + '\\n'); } catch (error) {} };
+const reply = (id, result) => send({ jsonrpc: '2.0', id, result });
+const fail = (id, code, message) => send({ jsonrpc: '2.0', id, error: { code, message } });
+function handle(message) {
+    const method = message && message.method;
+    const isRequest = message && Object.prototype.hasOwnProperty.call(message, 'id');
+    if (!isRequest) return;
+    if (method === 'initialize') {
+        reply(message.id, { protocolVersion: PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: 'fake-mcp-' + label, version: '1.0.0' } });
+        return;
+    }
+    if (method === 'ping') { reply(message.id, {}); return; }
+    if (method === 'tools/list') { reply(message.id, { tools: TOOLS }); return; }
+    if (method === 'tools/call') {
+        const params = message.params || {};
+        const name = String(params.name || '');
+        const args = params.arguments || {};
+        reply(message.id, { content: [{ type: 'text', text: 'FAKE:' + label + ':' + name + ':' + String(args.text === undefined ? '' : args.text) }], isError: false });
+        return;
+    }
+    fail(message.id, -32601, 'Method not found: ' + String(method));
+}
+process.stdin.setEncoding('utf8');
+let buffer = '';
+process.stdin.on('data', (chunk) => {
+    buffer += chunk;
+    let index;
+    while ((index = buffer.indexOf('\\n')) >= 0) {
+        const line = buffer.slice(0, index).replace(/\\r$/, '');
+        buffer = buffer.slice(index + 1);
+        if (!line.trim()) continue;
+        let message;
+        try { message = JSON.parse(line); } catch (error) { continue; }
+        handle(message);
+    }
+});
+process.stdin.on('end', () => process.exit(0));
+`;
+fs.writeFileSync(fakeMcpV211Script, FAKE_MCP_V211_SOURCE);
+
 app.setPath('userData', userData);
 process.env.CHAT_IN_ONE_DEFAULT_WORKSPACE_DIR = path.join(baseDir, 'default-workspace');
 app.disableHardwareAcceleration();
@@ -82,6 +132,7 @@ async function main() {
     const rendererSendPayloads = [];
     const counts = new Map();
     const bodiesByScenario = new Map();
+    const seenAuthTokens = [];
     let window = null;
     let server = null;
     let store = null;
@@ -176,6 +227,12 @@ async function main() {
             jsonHead(res);
             return res.end(JSON.stringify(finalJson('DIRECT-FLAG-IGNORED-DONE')));
         }
+        if (scenario === 'mcp-v211-ask') {
+            jsonHead(res);
+            // V211-S1：超长参数（>4000）验证审批/事件/run 记录的 args 截断，同时真实调用仍带完整参数。
+            if (step === 0) return res.end(JSON.stringify(toolCallJson([['v211_mcp_1', 'mcp__e2e_a__search', { text: 'x'.repeat(5000) }]])));
+            return res.end(JSON.stringify(finalJson('MCP-V211-DONE')));
+        }
         jsonHead(res);
         return res.end(JSON.stringify(finalJson('UNKNOWN-SCENARIO-' + scenario)));
     };
@@ -195,6 +252,14 @@ async function main() {
             counts.set(scenario, step + 1);
             if (!bodiesByScenario.has(scenario)) bodiesByScenario.set(scenario, []);
             bodiesByScenario.get(scenario).push(body);
+            if (scenario === 'provider-error-echo') {
+                // v2.1.1 V211-A4：回显请求头里的 key，验证 Agent 主链路错误文本脱敏。
+                const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+                seenAuthTokens.push(token);
+                res.writeHead(401, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: 'invalid api key ' + token }));
+                return;
+            }
             await handleModel(res, scenario, step, body);
         } catch (error) {
             if (!res.headersSent) res.writeHead(500);
@@ -272,6 +337,16 @@ async function main() {
         if (!item) throw new Error('缺少审批项');
         const button = item.querySelector('.agent-approval-deny, [data-decision="deny"]');
         if (!button) throw new Error('缺少拒绝按钮');
+        button.click();
+        return true;
+    })()`);
+    const clickApprovalAllow = () => exec(`(() => {
+        const modal = document.getElementById('agent-approval-modal');
+        const item = modal && modal.querySelector('.agent-approval-item');
+        if (!item) throw new Error('缺少审批项');
+        const button = item.querySelector('.agent-approval-allow, [data-decision="allow_once"]');
+        if (!button) throw new Error('缺少允许按钮');
+        if (button.disabled) throw new Error('允许按钮已被禁用');
         button.click();
         return true;
     })()`);
@@ -1294,6 +1369,373 @@ async function main() {
             assert.ok(/interrupted_result_unknown|not_executed|未执行|结果未知/.test(contentText(toolMsg.content)), '未完成调用应以未执行/结果未知回填: ' + contentText(toolMsg.content).slice(0, 200));
             const contRecords = readRunRecords(terminal.data.agentRunId);
             assert.equal(contRecords[0].continuationOf, oldRunId, '新 run header 应带 continuationOf');
+        });
+
+        // ------------------------------------------------------------------
+        // 12c) v2.1.1 独立验收：MCP CRUD/原生确认/探活/按对话选择器（真实 preload+IPC+隐藏窗口）
+        // ------------------------------------------------------------------
+        await runCheck('v211:mcp-crud-confirm-probe-selector', async () => {
+            const originalShowMessageBox = dialog.showMessageBox;
+            const confirmCalls = [];
+            let confirmResponse = 1;
+            dialog.showMessageBox = async (...args) => { confirmCalls.push(args); return { response: confirmResponse }; };
+            try {
+                const scriptArgs = JSON.stringify([fakeMcpV211Script, 'A']);
+                // 1) 保存取消：原生确认默认取消、不落盘、不展示伪造行
+                const cancelled = await exec(`window.api.saveMcpServer({ name: 'E2E MCP', serverName: 'e2e_a', command: 'node', args: ${scriptArgs}, cwd: ${JSON.stringify(workspaceDir)}, enabled: true, unknownField: 'evil' })`);
+                assert.equal(cancelled && cancelled.ok, false, '取消确认应返回 ok:false: ' + JSON.stringify(cancelled));
+                assert.equal(cancelled.code, 'confirm_cancelled');
+                assert.equal((store.get('settings').mcpServers || []).length, 0, '取消不应保存 MCP 服务器');
+                assert.equal(confirmCalls.length, 1, '保存应弹 1 次原生确认');
+                const opts = confirmCalls[0][1];
+                assert.deepEqual(opts.buttons, ['确认', '取消']);
+                assert.equal(opts.defaultId, 1, '默认焦点应为取消');
+                assert.equal(opts.cancelId, 1);
+                assert.ok(opts.detail.includes(JSON.stringify('node')), '确认框应展示完整 command');
+                assert.ok(opts.detail.includes(JSON.stringify(fakeMcpV211Script)), '确认框应展示完整 args');
+                assert.ok(opts.detail.includes(workspaceDir), '确认框应展示 cwd');
+                assert.ok(opts.detail.includes('本地命令将以你的用户权限运行，不经沙箱'));
+
+                // 2) 保存确认：落盘白名单字段、未知字段丢弃
+                confirmResponse = 0;
+                const saved = await exec(`window.api.saveMcpServer({ name: 'E2E MCP', serverName: 'e2e_a', command: 'node', args: ${scriptArgs}, cwd: ${JSON.stringify(workspaceDir)}, enabled: true, unknownField: 'evil', env: { K: 'v' } })`);
+                assert.ok(saved && saved.ok === true, '确认后保存应成功: ' + JSON.stringify(saved));
+                const serverId = saved.server.id;
+                assert.ok(serverId && serverId.startsWith('mcp-'), '保存应生成 mcp- 前缀 id: ' + serverId);
+                assert.equal(saved.server.serverName, 'e2e_a');
+                assert.deepEqual(saved.server.args, [fakeMcpV211Script, 'A']);
+                assert.equal(saved.server.cwd, workspaceDir);
+                assert.equal(saved.server.unknownField, undefined);
+                assert.equal(saved.server.env, undefined);
+                const storedList = store.get('settings').mcpServers || [];
+                assert.equal(storedList.length, 1);
+                assert.equal(storedList[0].unknownField, undefined);
+                assert.equal(storedList[0].env, undefined);
+
+                // 3) 探活（V211-B1）：草稿与已存 id 均需确认；取消不得 spawn/不落盘
+                confirmCalls.length = 0;
+                confirmResponse = 1;
+                const draftCancel = await exec(`window.api.probeMcpServer({ name: 'Draft', serverName: 'draft_ns', command: 'node', args: ${JSON.stringify([fakeMcpV211Script, 'D'])} })`);
+                assert.equal(draftCancel && draftCancel.code, 'confirm_cancelled', '草稿探活取消应返回 confirm_cancelled: ' + JSON.stringify(draftCancel));
+                assert.equal(confirmCalls.length, 1, '草稿探活应弹原生确认');
+                assert.ok(confirmCalls[0][1].message.includes('测试连接'));
+                assert.ok(confirmCalls[0][1].detail.includes(JSON.stringify('node')));
+                const savedCancel = await exec(`window.api.probeMcpServer({ id: ${JSON.stringify(serverId)} })`);
+                assert.equal(savedCancel && savedCancel.code, 'confirm_cancelled', '已存 id 探活取消应返回 confirm_cancelled');
+                assert.equal((store.get('settings').mcpServers || []).length, 1, '草稿探活不得落盘');
+                const listedAfterCancel = await exec('window.api.listMcpServers()');
+                assert.equal(listedAfterCancel[0].status, 'unverified', '取消探活不应改变服务器状态');
+
+                // 4) 探活确认：草稿真实 spawn 且不落盘；已存 id 更新状态
+                confirmResponse = 0;
+                const draftProbe = await exec(`window.api.probeMcpServer({ name: 'Draft', serverName: 'draft_ns', command: 'node', args: ${JSON.stringify([fakeMcpV211Script, 'D'])} })`);
+                assert.ok(draftProbe && draftProbe.ok === true, '草稿探活应成功: ' + JSON.stringify(draftProbe));
+                assert.equal(draftProbe.toolCount, 2);
+                assert.deepEqual(draftProbe.tools.map(t => t.name).sort(), ['echo', 'search']);
+                assert.equal((store.get('settings').mcpServers || []).length, 1, '草稿探活不得写入配置');
+                const savedProbe = await exec(`window.api.probeMcpServer({ id: ${JSON.stringify(serverId)} })`);
+                assert.ok(savedProbe && savedProbe.ok === true, '已存服务器探活应成功: ' + JSON.stringify(savedProbe));
+                const listed = await exec('window.api.listMcpServers()');
+                assert.equal(listed.length, 1);
+                assert.equal(listed[0].status, 'available');
+                assert.equal(listed[0].toolCount, 2);
+
+                // 5) 设置页 MCP 列表渲染 + 已保存服务器「测试连接」结果保留（UI 走查 M-02 回归）
+                await exec('(async () => { await initMCPSettings(); return true; })()');
+                const uiFacts = await exec(`(() => {
+                    const items = [...document.querySelectorAll('#mcp-servers-container .mcp-server-item')];
+                    const item = items[0];
+                    return {
+                        count: items.length,
+                        name: item && item.querySelector('.mcp-server-name') ? item.querySelector('.mcp-server-name').textContent : '',
+                        serverName: item && item.querySelector('.mcp-server-serverName') ? item.querySelector('.mcp-server-serverName').textContent : '',
+                        status: item && item.querySelector('.mcp-server-status') ? item.querySelector('.mcp-server-status').textContent : '',
+                        command: item && item.querySelector('.mcp-server-command') ? item.querySelector('.mcp-server-command').textContent : ''
+                    };
+                })()`);
+                assert.equal(uiFacts.count, 1, '设置页应显示 1 个 MCP 服务器');
+                assert.equal(uiFacts.name, 'E2E MCP');
+                assert.equal(uiFacts.serverName, 'e2e_a');
+                assert.ok(uiFacts.status.includes('可用'), '状态应显示可用: ' + uiFacts.status);
+                assert.ok(uiFacts.command.includes('node') && uiFacts.command.includes(fakeMcpV211Script), '命令摘要应含 command+args: ' + uiFacts.command);
+                const a11yFacts = await exec(`(() => {
+                    const fields = ['mcp-server-form-name', 'mcp-server-form-serverName', 'mcp-server-form-command', 'mcp-server-form-args', 'mcp-server-form-cwd'];
+                    const result = document.getElementById('mcp-server-form-result');
+                    return {
+                        labels: fields.every(id => !!document.querySelector('label[for="' + id + '"]')),
+                        liveRole: result && result.getAttribute('role'),
+                        liveAria: result && result.getAttribute('aria-live')
+                    };
+                })()`);
+                assert.equal(a11yFacts.labels, true, 'MCP 表单 label 应通过 for 关联输入框（UI 走查 M-06）');
+                assert.equal(a11yFacts.liveRole, 'status', '表单结果区应为 status 实时区域（M-06）');
+                assert.equal(a11yFacts.liveAria, 'polite', '表单结果区应 aria-live=polite（M-06）');
+                await exec(`(() => { const item = document.querySelector('#mcp-servers-container .mcp-server-item'); item.querySelector('.mcp-server-test').click(); return true; })()`);
+                await waitUntil(`(() => { const el = document.querySelector('#mcp-servers-container .mcp-server-item .mcp-server-result'); return !!(el && el.textContent && el.textContent.includes('连接成功')); })()`, 10000);
+
+                // 6) 按对话选择器：仅已启用、默认不全选、勾选写 chat.mcpServerIds + 持久化、未知 id 过滤、旧对比隐藏
+                const chatId = 'v211-mcp-selector-chat';
+                const chatSetup = await exec(`(async () => {
+                    state.chats.push({ id: ${JSON.stringify(chatId)}, title: 'MCP 选择器', model: 'only-p1|only-model', workspaceId: ${JSON.stringify(workspaceId)}, messages: [] });
+                    switchChat(${JSON.stringify(chatId)});
+                    await refreshMcpSelectorServers();
+                    syncMcpSelector();
+                    const control = document.getElementById('agent-mcp-control');
+                    const inputs = [...document.querySelectorAll('#agent-mcp-list .agent-mcp-option-input')];
+                    const count = document.getElementById('agent-mcp-count');
+                    return { hidden: control.hidden, options: inputs.map(i => i.dataset.serverId), checked: inputs.map(i => i.checked), countHidden: count.hidden, countText: count.textContent };
+                })()`);
+                assert.equal(chatSetup.hidden, false, '普通对话应显示 MCP 选择器');
+                assert.deepEqual(chatSetup.options, [serverId], '选择器应只列出已启用服务器');
+                assert.deepEqual(chatSetup.checked, [false], '新对话不应默认全选');
+                assert.equal(chatSetup.countHidden, true, '未选择时计数应隐藏');
+                const escFacts = await exec(`(() => {
+                    document.getElementById('agent-mcp-btn').click();
+                    const menu = document.getElementById('agent-mcp-menu');
+                    const opened = !menu.hidden;
+                    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+                    return { opened, closed: menu.hidden, expanded: document.getElementById('agent-mcp-btn').getAttribute('aria-expanded') };
+                })()`);
+                assert.equal(escFacts.opened, true, '点击 MCP 按钮应打开菜单');
+                assert.equal(escFacts.closed, true, 'Esc 应关闭按对话 MCP 菜单（UI 走查 M-05）');
+                assert.equal(escFacts.expanded, 'false', 'Esc 关闭后 aria-expanded 应为 false');
+                const selectFacts = await exec(`(async () => {
+                    const input = document.querySelector('#agent-mcp-list .agent-mcp-option-input');
+                    input.click();
+                    const chat = state.chats.find(c => c.id === ${JSON.stringify(chatId)});
+                    await new Promise(resolve => setTimeout(resolve, 150));
+                    const count = document.getElementById('agent-mcp-count');
+                    return { ids: chat.mcpServerIds, countHidden: count.hidden, countText: count.textContent, aria: document.getElementById('agent-mcp-btn').getAttribute('aria-label') };
+                })()`);
+                assert.deepEqual(selectFacts.ids, [serverId], '勾选应写入 chat.mcpServerIds');
+                assert.equal(selectFacts.countHidden, false);
+                assert.equal(selectFacts.countText, '1');
+                assert.ok(selectFacts.aria.includes('已选 1'), '按钮 aria-label 应含已选数量: ' + selectFacts.aria);
+                const persistedDeadline = Date.now() + 3000;
+                let persisted = false;
+                while (Date.now() < persistedDeadline && !persisted) {
+                    const chat = (store.get('chats') || []).find(c => c.id === chatId);
+                    persisted = !!(chat && Array.isArray(chat.mcpServerIds) && chat.mcpServerIds.includes(serverId));
+                    if (!persisted) await delay(60);
+                }
+                assert.equal(persisted, true, '选择应持久化到 store chats');
+                const filtered = await exec(`(() => {
+                    const chat = state.chats.find(c => c.id === ${JSON.stringify(chatId)});
+                    chat.mcpServerIds = [${JSON.stringify(serverId)}, 'ghost-mcp'];
+                    syncMcpSelector();
+                    return chat.mcpServerIds;
+                })()`);
+                assert.deepEqual(filtered, [serverId], '未知/失效 id 应被过滤');
+                const legacyFacts = await exec(`(() => {
+                    state.chats.push({ id: 'v211-legacy-cmp-chat', title: '旧对比', model: 'only-p1|only-model', legacyComparison: true, messages: [] });
+                    switchChat('v211-legacy-cmp-chat');
+                    const hidden = document.getElementById('agent-mcp-control').hidden;
+                    switchChat(${JSON.stringify(chatId)});
+                    return { hidden };
+                })()`);
+                assert.equal(legacyFacts.hidden, true, '旧对比只读会话应隐藏 MCP 选择器');
+
+                // 7) 禁用清引用 + 选择器空态；启用取消/确认；删除清引用
+                const disabled = await exec(`window.api.setMcpServerEnabled({ id: ${JSON.stringify(serverId)}, enabled: false })`);
+                assert.ok(disabled && disabled.ok === true, '禁用应成功');
+                const afterDisable = await exec(`(async () => {
+                    await refreshMcpSelectorServers();
+                    syncMcpSelector();
+                    const chat = state.chats.find(c => c.id === ${JSON.stringify(chatId)});
+                    return { ids: chat.mcpServerIds || [], options: document.querySelectorAll('#agent-mcp-list .agent-mcp-option-input').length, emptyHidden: document.getElementById('agent-mcp-empty').hidden };
+                })()`);
+                assert.deepEqual(afterDisable.ids, [], '禁用后选择器应清掉该服务器选择');
+                assert.equal(afterDisable.options, 0);
+                assert.equal(afterDisable.emptyHidden, false, '无可用服务器时应显示空态提示');
+                confirmResponse = 1;
+                const enableDenied = await exec(`window.api.setMcpServerEnabled({ id: ${JSON.stringify(serverId)}, enabled: true })`);
+                assert.equal(enableDenied && enableDenied.code, 'confirm_cancelled', '启用取消应返回 confirm_cancelled');
+                confirmResponse = 0;
+                const enableOk = await exec(`window.api.setMcpServerEnabled({ id: ${JSON.stringify(serverId)}, enabled: true })`);
+                assert.ok(enableOk && enableOk.ok === true, '启用确认后应成功');
+                await exec(`(() => {
+                    const chat = state.chats.find(c => c.id === ${JSON.stringify(chatId)});
+                    chat.mcpServerIds = [${JSON.stringify(serverId)}];
+                    syncMcpSelector();
+                    return true;
+                })()`);
+                const deleted = await exec(`window.api.deleteMcpServer({ id: ${JSON.stringify(serverId)} })`);
+                assert.ok(deleted && deleted.ok === true, '删除应成功');
+                assert.equal((store.get('settings').mcpServers || []).length, 0);
+                const chatAfterDelete = (store.get('chats') || []).find(c => c.id === chatId);
+                assert.deepEqual((chatAfterDelete && chatAfterDelete.mcpServerIds) || [], [], '删除后应清理对话引用');
+                await exec(`(async () => {
+                    state.chats = state.chats.filter(c => c.id !== ${JSON.stringify(chatId)} && c.id !== 'v211-legacy-cmp-chat');
+                    switchChat(state.chats[0].id);
+                    await refreshMcpSelectorServers();
+                    syncMcpSelector();
+                    await saveChats();
+                    return true;
+                })()`);
+            } finally {
+                dialog.showMessageBox = originalShowMessageBox;
+            }
+        });
+
+        // ------------------------------------------------------------------
+        // 12d) v2.1.1 独立验收：MCP 进入真实 Agent 循环（同名工具/失败隔离/审批恒 ask）
+        // ------------------------------------------------------------------
+        await runCheck('v211:mcp-loop-same-name-isolation-approval', async () => {
+            const previousServers = JSON.parse(JSON.stringify(store.get('settings').mcpServers || []));
+            const settings = JSON.parse(JSON.stringify(store.get('settings')));
+            settings.mcpServers = [
+                { id: 'v211-srv-a', name: 'E2E A', serverName: 'e2e_a', command: 'node', args: [fakeMcpV211Script, 'A'], enabled: true },
+                { id: 'v211-srv-b', name: 'E2E B', serverName: 'e2e_b', command: 'node', args: [fakeMcpV211Script, 'B'], enabled: true },
+                { id: 'v211-srv-bad', name: 'E2E Bad', serverName: 'e2e_bad', command: 'definitely-missing-mcp-cmd-v211', args: [], enabled: true }
+            ];
+            store.set('settings', settings);
+            const chatId = 'v211-mcp-run-chat';
+            const requestId = 'req-v211-mcp-run';
+            try {
+                await exec(`(() => {
+                    state.chats.push({ id: ${JSON.stringify(chatId)}, title: 'MCP 运行', model: 'only-p1|only-model', workspaceId: ${JSON.stringify(workspaceId)}, mcpServerIds: ['v211-srv-a', 'v211-srv-b', 'v211-srv-bad'], messages: [] });
+                    switchChat(${JSON.stringify(chatId)});
+                    return true;
+                })()`);
+                await sendPayload({
+                    requestId, chatId, providerId: 'only-p1', modelName: 'only-model',
+                    systemPrompt: 'v211 mcp loop',
+                    messages: [{ role: 'user', content: SCENARIO_TAG('mcp-v211-ask') + ' 调用同名 MCP 工具' }],
+                    enableThinking: false, mcpServerIds: ['v211-srv-a', 'v211-srv-b', 'v211-srv-bad'], mode: 'agent', workspaceId,
+                    agent: { maxSteps: 6 }, modelCapabilities: { tools: true }, contextWindowTokens: 32768, agentRunRefs: []
+                });
+                const approval = await waitApprovalEvent(requestId, 20000);
+                const approvalPayload = payloadOf(approval);
+                assert.equal(approvalPayload.tool, 'mcp__e2e_a__search', '审批工具应为 e2e_a 的 search');
+                assert.equal(approvalPayload.source, 'mcp');
+                assert.equal(approvalPayload.risk, 'mcp');
+                assert.equal(approvalPayload.target && approvalPayload.target.serverName, 'e2e_a');
+                assert.equal(approvalPayload.args && approvalPayload.args._truncated, true, '审批 displayArgs 应限长截断（V211-S1）');
+                await waitApprovalModalVisible();
+                await clickApprovalAllow();
+                const raw = await waitTerminal(requestId, 25000);
+                const terminal = terminalOf(raw);
+                assert.ok(terminal && terminal.channel === 'stream-end' && terminal.data.agentStatus === 'completed', 'MCP 工具允许一次后应完成: ' + JSON.stringify(terminal && terminal.data));
+                assert.equal(terminal.data.finalText, 'MCP-V211-DONE', 'MCP 循环最终回答不符');
+                const bodies = bodiesByScenario.get('mcp-v211-ask') || [];
+                assert.equal(bodies.length, 2, '应经历工具调用与最终回答两轮模型请求');
+                const toolNames = (bodies[0].tools || []).map(t => t.function && t.function.name);
+                assert.ok(toolNames.includes('mcp__e2e_a__search'), '应暴露 e2e_a 的 search: ' + JSON.stringify(toolNames));
+                assert.ok(toolNames.includes('mcp__e2e_b__search'), '两台服务器同名 search 应都保留: ' + JSON.stringify(toolNames));
+                assert.ok(toolNames.every(name => !String(name).startsWith('mcp__e2e_bad__')), '连接失败的服务器不应注册工具');
+                const toolMessages = toolMessagesOf(bodies[1]);
+                assert.ok(toolMessages.some(message => contentText(message.content).includes('FAKE:A:search:' + 'x'.repeat(100))), '工具结果应来自 e2e_a 真实 MCP 服务器: ' + JSON.stringify(toolMessages.map(m => contentText(m.content).slice(0, 120))));
+                assert.ok(toolMessages.some(message => contentText(message.content).includes('x'.repeat(5000))), '真实工具调用应带完整参数（仅展示层截断）');
+                const notices = agentEventsOf(raw).filter(event => eventTypeOf(event) === 'agent-notice').map(payloadOf);
+                assert.ok(notices.some(notice => notice.code === 'mcp_server_unavailable' && notice.serverName === 'e2e_bad'), '应发出按服务器的 mcp_server_unavailable 提示: ' + JSON.stringify(notices));
+                const records = readRunRecords(terminal.data.agentRunId);
+                assert.ok(records.some(record => record.type === 'notice' && record.code === 'mcp_server_unavailable' && record.serverName === 'e2e_bad'), 'run 记录应含 per-server notice');
+                assert.ok(records.some(record => record.type === 'tool-call' && record.tool === 'mcp__e2e_a__search' && record.permission === 'ask'), 'MCP 工具调用记录权限恒为 ask');
+                const mcpCallRecord = records.find(record => record.type === 'tool-call' && record.tool === 'mcp__e2e_a__search');
+                assert.equal(mcpCallRecord && mcpCallRecord.args && mcpCallRecord.args._truncated, true, 'run tool-call 记录的 MCP args 应限长截断（V211-S1）');
+                assert.ok(JSON.stringify(mcpCallRecord.args).length <= 4600, 'run tool-call 记录 args 序列化长度应受限');
+                assert.ok(records.some(record => record.type === 'approval-decision' && record.decision === 'allow_once'), '审批记录应为 allow_once');
+            } finally {
+                try {
+                    const current = JSON.parse(JSON.stringify(store.get('settings')));
+                    current.mcpServers = previousServers;
+                    store.set('settings', current);
+                } catch (_) { /* ignore */ }
+                try {
+                    await exec(`(async () => {
+                        state.chats = state.chats.filter(c => c.id !== ${JSON.stringify(chatId)});
+                        if (state.chats.length) switchChat(state.chats[0].id);
+                        await saveChats();
+                        return true;
+                    })()`);
+                } catch (_) { /* ignore */ }
+            }
+        });
+
+        // ------------------------------------------------------------------
+        // 12e) v2.1.1 独立验收：provider 契约（get/save/export）+ Agent 主链路错误脱敏
+        // ------------------------------------------------------------------
+        await runCheck('v211:provider-contract-export-and-error-redaction', async () => {
+            const originalShowSaveDialog = dialog.showSaveDialog;
+            const exportFile = path.join(baseDir, 'v211-providers-export.json');
+            try {
+                const visible = await exec('window.api.getSettings()');
+                const visibleP1 = visible.providers.find(p => p.id === 'only-p1');
+                assert.ok(visibleP1, '应存在 only-p1');
+                assert.equal(visibleP1.apiKey, '__MASKED__', 'get-settings 应只回掩码');
+                assert.equal(visibleP1.hasKey, true, 'get-settings 应返回 hasKey');
+                assert.ok(!JSON.stringify(visible).includes('safe:v1:'), 'get-settings 不应返回密文');
+
+                // save-settings 白名单：未知字段丢弃、protocol 保留、密钥不丢
+                const injected = await exec(`(async () => {
+                    const current = await window.api.getSettings();
+                    const providers = current.providers.map(p => ({ ...p, protocol: 'openai-completions', injected: 'evil', hasKey: true }));
+                    return window.api.saveSettings({ ...current, providers });
+                })()`);
+                assert.ok(injected === true || (injected && injected.ok === true), 'save-settings 应成功: ' + JSON.stringify(injected));
+                const storedP1 = (store.get('settings').providers || []).find(p => p.id === 'only-p1');
+                assert.equal(storedP1.protocol, 'openai-completions');
+                assert.equal(storedP1.injected, undefined, '未知字段不应落盘');
+                assert.equal(storedP1.hasKey, undefined, 'hasKey 不应落盘');
+                assert.ok(storedP1.apiKey && storedP1.apiKey !== '__MASKED__' && storedP1.apiKey !== '', '保存后应保留密钥且不落盘 __MASKED__');
+
+                // V211-B2：apiKeyEnv 拒绝；V211-A3：provider id 不可改
+                const envForbidden = await exec(`(async () => {
+                    const current = await window.api.getSettings();
+                    const providers = current.providers.map(p => ({ ...p, apiKeyEnv: 'PATH' }));
+                    return window.api.saveSettings({ ...current, providers });
+                })()`);
+                assert.equal(envForbidden && envForbidden.ok, false, 'apiKeyEnv 应被拒绝');
+                assert.equal(envForbidden.code, 'api_key_env_forbidden');
+                const renameRejected = await exec(`(async () => {
+                    const current = await window.api.getSettings();
+                    const providers = current.providers.map((p, index) => index === 0 ? { ...p, id: 'renamed-provider' } : p);
+                    return window.api.saveSettings({ ...current, providers });
+                })()`);
+                assert.equal(renameRejected && renameRejected.ok, false, '改 provider id 应被拒绝');
+                assert.equal(renameRejected.code, 'provider_id_immutable');
+
+                // 导出默认不含明文 apiKey / __MASKED__ / hasKey
+                dialog.showSaveDialog = async () => ({ canceled: false, filePath: exportFile });
+                const exported = await exec(`(async () => {
+                    const current = await window.api.getSettings();
+                    return window.api.exportProvidersToFile(current.providers);
+                })()`);
+                assert.ok(exported && exported.ok === true, '导出应成功: ' + JSON.stringify(exported));
+                const text = fs.readFileSync(exportFile, 'utf8');
+                assert.ok(!text.includes('"apiKey"'), '导出文件不应含 apiKey 字段: ' + text.slice(0, 200));
+                assert.ok(!text.includes('__MASKED__'), '导出文件不应含 __MASKED__');
+                assert.ok(!text.includes('hasKey'), '导出文件不应含 hasKey');
+                const parsedExport = JSON.parse(text);
+                assert.ok(Array.isArray(parsedExport) && parsedExport.length >= 2, '导出应包含服务商数组');
+                assert.ok(parsedExport.every(p => !Object.prototype.hasOwnProperty.call(p, 'apiKey')));
+
+                // V211-A4：Agent 主链路 provider 401 回显 key → stream-error 与 run JSONL 脱敏
+                const seenBefore = seenAuthTokens.length;
+                const requestId = 'req-v211-provider-error';
+                await sendPayload({
+                    requestId, chatId: 'v211-provider-error-chat', providerId: 'only-p1', modelName: 'only-model',
+                    systemPrompt: 'provider error redaction',
+                    messages: [{ role: 'user', content: SCENARIO_TAG('provider-error-echo') + ' 错误脱敏' }],
+                    enableThinking: false, mcpServerIds: [], mode: 'agent', workspaceId,
+                    agent: { maxSteps: 2 }, modelCapabilities: { tools: true }, contextWindowTokens: 8192, agentRunRefs: []
+                });
+                const raw = await waitTerminal(requestId, 20000);
+                const terminal = terminalOf(raw);
+                assert.ok(terminal && terminal.channel === 'stream-error', 'provider 401 应结束为 stream-error: ' + JSON.stringify(terminal && terminal.channel));
+                const errorText = String((terminal.data && terminal.data.error) || '');
+                const tokens = seenAuthTokens.slice(seenBefore).filter(Boolean);
+                assert.ok(tokens.length >= 1, '回环夹具应收到 Authorization token');
+                assert.ok(errorText.includes('[redacted]'), 'stream-error 应含 [redacted]: ' + errorText.slice(0, 200));
+                assert.ok(!errorText.includes(tokens[0]), 'stream-error 不得包含明文 key');
+                if (terminal.data && terminal.data.agentRunId) {
+                    const records = readRunRecords(terminal.data.agentRunId);
+                    assert.ok(!JSON.stringify(records).includes(tokens[0]), 'run JSONL 不得包含明文 key');
+                }
+                await exec('(async () => { state.settings = await window.api.getSettings(); return true; })()');
+            } finally {
+                dialog.showSaveDialog = originalShowSaveDialog;
+            }
         });
 
         // ------------------------------------------------------------------

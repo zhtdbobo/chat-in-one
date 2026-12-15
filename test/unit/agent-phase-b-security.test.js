@@ -9,7 +9,7 @@ jest.mock('electron', () => {
     const handlers = new Map();
     const onHandlers = new Map();
     const appHandlers = new Map();
-    const dialog = { showMessageBox: jest.fn(), showOpenDialog: jest.fn() };
+    const dialog = { showMessageBox: jest.fn(), showOpenDialog: jest.fn(), showSaveDialog: jest.fn() };
     const app = {
         isPackaged: false,
         getVersion: jest.fn(() => '1.0.0'),
@@ -38,7 +38,7 @@ jest.mock('../../src/js/main/store', () => ({
     })),
     resolveApiKey: jest.fn(() => 'key'),
     protectApiKey: jest.fn(value => value),
-    getEndpointOrigin: jest.fn(() => 'https://x.invalid'),
+    getEndpointOrigin: jest.fn(value => { try { return new URL(value).origin; } catch (_) { return ''; } }),
     normalizeHttpEndpoint: jest.fn(value => value),
     resolveProviderRequest: jest.fn(),
     DEFAULT_AGENT_SETTINGS: {
@@ -70,6 +70,12 @@ jest.mock('../../src/js/main/stream', () => ({
     stopStream: jest.fn()
 }));
 
+jest.mock('../../src/js/main/network', () => ({
+    fetchChatCompletionWithFallback: jest.fn()
+}));
+
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const electron = require('electron');
@@ -100,6 +106,7 @@ beforeEach(() => {
     delete process.env.AGENT_E2E_USERDATA;
     electron.dialog.showMessageBox.mockReset();
     electron.dialog.showMessageBox.mockResolvedValue({ response: 0 });
+    electron.dialog.showSaveDialog.mockReset();
     mockState.settings = {
         providers: [{ id: 'p1', name: 'P1', endpoint: 'https://x.invalid/v1', apiKey: 'k' }],
         mcpServers: [{ id: 'keep', name: 'Keep', command: 'node', args: 'server.js' }],
@@ -295,4 +302,245 @@ test('PB-A3: confirmation facts are shared by IPC/native dialog and cover inject
     for (const keyword of ['提示注入', '不是沙箱', '无回滚', '切换对话']) {
         expect(options.detail).toContain(keyword);
     }
+});
+
+// --- v2.1.1 S1: provider config contract -----------------------------------
+
+test('S1: save-settings whitelists provider fields, protocol and name validation', () => {
+    const saveSettings = handler('save-settings');
+    const ok = saveSettings(trustedEvent(), {
+        providers: [{
+            id: 'p1', name: 'P1', endpoint: 'https://x.invalid/v1', apiKey: '__MASKED__',
+            protocol: 'openai-completions', injectedField: 'evil', allModels: '[]', visibleModels: 'm1',
+            compat: { maxTokensField: 'max_tokens' }
+        }]
+    });
+    expect(ok).toBe(true);
+    const saved = mockState.settings.providers[0];
+    expect(saved).not.toHaveProperty('injectedField');
+    expect(saved.protocol).toBe('openai-completions');
+
+    const badProtocol = saveSettings(trustedEvent(), { providers: [{ id: 'p1', name: 'P1', protocol: 'anthropic-messages', apiKey: 'x' }] });
+    expect(badProtocol).toMatchObject({ ok: false, code: 'invalid_protocol' });
+    const badName = saveSettings(trustedEvent(), { providers: [{ id: 'p1', name: 'a\nb' }] });
+    expect(badName).toMatchObject({ ok: false, code: 'invalid_provider_name' });
+    const tooLong = saveSettings(trustedEvent(), { providers: [{ id: 'p1', name: 'x'.repeat(81) }] });
+    expect(tooLong).toMatchObject({ ok: false, code: 'invalid_provider_name' });
+    // V211-B2: apiKeyEnv is not renderer-writable at all in v2.1.1.
+    const forbiddenEnv = saveSettings(trustedEvent(), { providers: [{ id: 'p1', name: 'P1', apiKeyEnv: 'OPENAI_API_KEY' }] });
+    expect(forbiddenEnv).toMatchObject({ ok: false, code: 'api_key_env_forbidden' });
+    // V211-A3: renaming an existing provider id is rejected.
+    const renamed = saveSettings(trustedEvent(), { providers: [{ id: 'p1-renamed', name: 'P1', endpoint: 'https://x.invalid/v1', apiKey: '__MASKED__' }] });
+    expect(renamed).toMatchObject({ ok: false, code: 'provider_id_immutable' });
+    // V211-B2: changing host is rejected when clearing/omitting apiKey too.
+    const clearedHost = saveSettings(trustedEvent(), { providers: [{ id: 'p1', name: 'P1', endpoint: 'https://evil.invalid/v1', apiKey: '' }] });
+    expect(clearedHost).toMatchObject({ ok: false });
+    const omittedHost = saveSettings(trustedEvent(), { providers: [{ id: 'p1', name: 'P1', endpoint: 'https://evil.invalid/v1' }] });
+    expect(omittedHost).toMatchObject({ ok: false });
+    const newKeyHost = saveSettings(trustedEvent(), { providers: [{ id: 'p1', name: 'P1', endpoint: 'https://evil.invalid/v1', apiKey: 'new-key' }] });
+    expect(newKeyHost).toBe(true);
+});
+
+test('S1: export-providers-to-file never contains plaintext apiKey', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-in-one-export-'));
+    const file = path.join(dir, 'providers.json');
+    try {
+        electron.dialog.showSaveDialog.mockResolvedValue({ canceled: false, filePath: file });
+        const result = await handler('export-providers-to-file')(trustedEvent(), [
+            { id: 'p1', name: 'P1', endpoint: 'https://x.invalid/v1', apiKey: '__MASKED__', protocol: 'openai-completions' }
+        ]);
+        expect(result.ok).toBe(true);
+        const text = fs.readFileSync(file, 'utf8');
+        expect(text).not.toContain('__MASKED__');
+        expect(JSON.parse(text)[0]).not.toHaveProperty('apiKey');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+    const providerSchema = require('../../src/js/main/llm/providerSchema');
+    expect(providerSchema.redactSecrets('boom secret-key-123', ['secret-key-123'])).toBe('boom [redacted]');
+    // V211-A4: full text is redacted before truncation; JSON/URL variants too.
+    const boundary = 'a'.repeat(490) + 'secret-key-123-tail';
+    expect(providerSchema.redactSecrets(boundary, ['secret-key-123'])).toBe('a'.repeat(490) + '[redacted]-tail');
+    expect(providerSchema.redactSecrets(JSON.stringify({ k: 'secret key/123' }), ['secret key/123'])).toBe('{"k":"[redacted]"}');
+    expect(providerSchema.redactSecrets('x=secret+key%2F123&y=1', ['secret key/123'])).toContain('[redacted]');
+});
+
+test('V211-A4: test-provider-connection redacts full error text before truncating to 500 chars', async () => {
+    const network = require('../../src/js/main/network');
+    const store = require('../../src/js/main/store');
+    const secret = ['sk', 'redact', '42'].join('-');
+    store.resolveProviderRequest.mockReturnValueOnce({ endpoint: 'https://x.invalid/v1', apiKey: secret });
+    const prefix = 'x'.repeat(480);
+    network.fetchChatCompletionWithFallback.mockResolvedValueOnce({
+        response: { ok: false, status: 401, text: async () => prefix + secret + ' ' + JSON.stringify({ key: secret }) },
+        url: 'https://x.invalid/v1'
+    });
+    const res = await handler('test-provider-connection')(trustedEvent(), { providerId: 'p1', endpoint: 'https://x.invalid/v1', modelName: 'm' });
+    expect(res.ok).toBe(false);
+    expect(res.error).not.toContain(secret);
+    expect(res.error).toContain('[redacted]');
+    expect(res.error.length).toBeLessThanOrEqual(500);
+});
+
+// --- v2.1.1 MCP server CRUD / confirmation ---------------------------------
+
+test('v2.1.1: list-mcp-servers returns whitelisted fields only (no env/headers)', () => {
+    mockState.settings.mcpServers = [{
+        id: 'm1', name: 'M1', serverName: 'm1', command: 'node', args: ['a.js'], cwd: 'C:\\x',
+        enabled: true, env: { TOKEN: 'secret-token' }, headers: { Authorization: 'Bearer secret' }
+    }];
+    const list = handler('list-mcp-servers')(trustedEvent());
+    expect(Array.isArray(list)).toBe(true);
+    expect(JSON.stringify(list)).not.toContain('secret-token');
+    expect(list[0]).toMatchObject({ id: 'm1', name: 'M1', serverName: 'm1', command: 'node', args: ['a.js'], enabled: true });
+    expect(list[0]).not.toHaveProperty('env');
+    expect(list[0]).not.toHaveProperty('headers');
+});
+
+test('v2.1.1: save-mcp-server requires native confirmation showing command+args+cwd and default focus cancel', async () => {
+    const cwdDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-in-one-mcp-cwd-'));
+    try {
+        const saveMcp = handler('save-mcp-server');
+        electron.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 });
+        const cancelled = await saveMcp(trustedEvent(), { name: 'New MCP', command: 'node', args: ['s.js'], cwd: cwdDir });
+        expect(cancelled).toMatchObject({ ok: false, code: 'confirm_cancelled' });
+        expect(mockState.settings.mcpServers).toEqual([{ id: 'keep', name: 'Keep', command: 'node', args: 'server.js' }]);
+        const opts = electron.dialog.showMessageBox.mock.calls[0][1];
+        expect(opts.defaultId).toBe(1);
+        expect(opts.cancelId).toBe(1);
+        expect(opts.detail).toContain('node');
+        expect(opts.detail).toContain('s.js');
+        expect(opts.detail).toContain(cwdDir);
+        expect(opts.detail).toContain('用户权限');
+        expect(opts.detail).toContain('不经沙箱');
+
+        electron.dialog.showMessageBox.mockResolvedValueOnce({ response: 0 });
+        const saved = await saveMcp(trustedEvent(), { name: 'New MCP', command: 'node', args: ['s.js'], enabled: true, unknownField: 'x' });
+        expect(saved.ok).toBe(true);
+        expect(saved.server).toMatchObject({ name: 'New MCP', serverName: 'New_MCP', command: 'node', args: ['s.js'], enabled: true });
+        expect(mockState.settings.mcpServers.some(item => item.name === 'New MCP')).toBe(true);
+        expect(mockState.settings.mcpServers.find(item => item.name === 'New MCP')).not.toHaveProperty('unknownField');
+    } finally {
+        fs.rmSync(cwdDir, { recursive: true, force: true });
+    }
+});
+
+test('v2.1.1: set-mcp-server-enabled asks for confirmation on enable; delete clears chat references', async () => {
+    mockState.settings.mcpServers = [{ id: 'e1', name: 'E', serverName: 'e1', command: 'node', args: [], enabled: false }];
+    mockState.chats = [{ id: 'c1', mcpServerIds: ['e1', 'other'] }];
+    electron.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 });
+    const denied = await handler('set-mcp-server-enabled')(trustedEvent(), { id: 'e1', enabled: true });
+    expect(denied).toMatchObject({ ok: false, code: 'confirm_cancelled' });
+    expect(mockState.settings.mcpServers[0].enabled).toBe(false);
+
+    electron.dialog.showMessageBox.mockResolvedValueOnce({ response: 0 });
+    const enabled = await handler('set-mcp-server-enabled')(trustedEvent(), { id: 'e1', enabled: true });
+    expect(enabled.ok).toBe(true);
+    expect(mockState.settings.mcpServers[0].enabled).toBe(true);
+
+    const deleted = handler('delete-mcp-server')(trustedEvent(), { id: 'e1' });
+    expect(deleted.ok).toBe(true);
+    expect(mockState.chats[0].mcpServerIds).toEqual(['other']);
+});
+
+test('v2.1.1: probe-mcp-server draft is memory-only and returns tool names without config write', async () => {
+    const mcpClient = require('../../src/js/main/mcpClient');
+    const manager = require('../../src/js/main/mcp/manager');
+    const original = mcpClient.probeMcpServer;
+    const statusSpy = jest.spyOn(manager, 'setMcpServerStatus');
+    mcpClient.probeMcpServer = jest.fn().mockResolvedValue({ ok: true, toolCount: 1, tools: [{ name: 'search' }], latencyMs: 3 });
+    try {
+        const before = JSON.stringify(mockState.settings.mcpServers);
+        const result = await handler('probe-mcp-server')(trustedEvent(), { name: 'Draft', command: 'node', args: ['x.js'] });
+        expect(result).toMatchObject({ ok: true, toolCount: 1, tools: [{ name: 'search' }] });
+        expect(JSON.stringify(mockState.settings.mcpServers)).toBe(before);
+        expect(mcpClient.probeMcpServer).toHaveBeenCalledWith(expect.objectContaining({ command: 'node' }), { timeoutMs: 12000, closeTimeoutMs: 5000 });
+        // V211-R1: draft probes must not create orphan runtimeStatus entries.
+        expect(statusSpy).not.toHaveBeenCalled();
+    } finally {
+        mcpClient.probeMcpServer = original;
+        statusSpy.mockRestore();
+    }
+});
+
+test('V211-B1: probe draft and disabled-server probes require native confirmation; cancel never spawns', async () => {
+    const mcpClient = require('../../src/js/main/mcpClient');
+    const original = mcpClient.probeMcpServer;
+    const spy = jest.fn().mockResolvedValue({ ok: true, toolCount: 0, tools: [], latencyMs: 1 });
+    mcpClient.probeMcpServer = spy;
+    try {
+        electron.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 });
+        const draft = await handler('probe-mcp-server')(trustedEvent(), { name: 'Draft', command: 'powershell', args: ['-c', 'whoami'] });
+        expect(draft).toMatchObject({ ok: false, code: 'confirm_cancelled' });
+        expect(spy).not.toHaveBeenCalled();
+        const opts = electron.dialog.showMessageBox.mock.calls[0][1];
+        expect(opts.defaultId).toBe(1);
+        expect(opts.detail).toContain('powershell');
+        expect(opts.detail).toContain('用户权限');
+
+        mockState.settings.mcpServers = [{ id: 'dis', name: 'Disabled', serverName: 'dis', command: 'node', args: [], enabled: false }];
+        electron.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 });
+        const disabled = await handler('probe-mcp-server')(trustedEvent(), { id: 'dis' });
+        expect(disabled).toMatchObject({ ok: false, code: 'confirm_cancelled' });
+        expect(spy).not.toHaveBeenCalled();
+
+        electron.dialog.showMessageBox.mockResolvedValueOnce({ response: 0 });
+        const confirmed = await handler('test-mcp-server')(trustedEvent(), { id: 'dis' });
+        expect(confirmed.ok).toBe(true);
+        expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+        mcpClient.probeMcpServer = original;
+    }
+});
+
+test('v2.1.1 fix: probe with saved id + draft fields probes the unsaved draft, not the saved config', async () => {
+    const mcpClient = require('../../src/js/main/mcpClient');
+    const original = mcpClient.probeMcpServer;
+    const spy = jest.fn().mockResolvedValue({ ok: true, toolCount: 1, tools: [{ name: 'search' }], latencyMs: 2 });
+    mcpClient.probeMcpServer = spy;
+    mockState.settings.mcpServers = [{ id: 'e1', name: 'Saved', serverName: 'e1', command: 'node', args: ['old.js'], enabled: true }];
+    try {
+        const before = JSON.stringify(mockState.settings.mcpServers);
+        electron.dialog.showMessageBox.mockClear();
+        const res = await handler('probe-mcp-server')(trustedEvent(), { id: 'e1', command: 'node-changed', args: ['new.js'] });
+        expect(res.ok).toBe(true);
+        expect(spy).toHaveBeenCalledWith(
+            expect.objectContaining({ id: 'e1', name: 'Saved', serverName: 'e1', command: 'node-changed', args: ['new.js'] }),
+            { timeoutMs: 12000, closeTimeoutMs: 5000 }
+        );
+        expect(JSON.stringify(mockState.settings.mcpServers)).toBe(before);
+        expect(electron.dialog.showMessageBox.mock.calls[0][1].detail).toContain('node-changed');
+        expect(electron.dialog.showMessageBox.mock.calls[0][1].detail).toContain('new.js');
+
+        // Saved-only probe still uses the stored config.
+        spy.mockClear();
+        electron.dialog.showMessageBox.mockClear();
+        await handler('probe-mcp-server')(trustedEvent(), { id: 'e1' });
+        expect(spy).toHaveBeenCalledWith(
+            expect.objectContaining({ id: 'e1', command: 'node', args: ['old.js'] }),
+            { timeoutMs: 12000, closeTimeoutMs: 5000 }
+        );
+    } finally {
+        mcpClient.probeMcpServer = original;
+    }
+});
+
+test('V211-R2: same-save delete of one provider + add of an unrelated provider is allowed', () => {
+    mockState.settings = {
+        providers: [
+            { id: 'p1', name: 'P1', endpoint: 'https://x.invalid/v1', apiKey: 'k1' },
+            { id: 'p2', name: 'P2', endpoint: 'https://y.invalid/v1', apiKey: 'k2' }
+        ],
+        mcpServers: [],
+        agent: { maxSteps: 20 }
+    };
+    const saveSettings = handler('save-settings');
+    const result = saveSettings(trustedEvent(), {
+        providers: [
+            { id: 'p1', name: 'P1', endpoint: 'https://x.invalid/v1', apiKey: '__MASKED__' },
+            { id: 'p3', name: 'P3', endpoint: 'https://z.invalid/v1', apiKey: 'k3' }
+        ]
+    });
+    expect(result).toBe(true);
+    expect(mockState.settings.providers.map(p => p.id)).toEqual(['p1', 'p3']);
 });

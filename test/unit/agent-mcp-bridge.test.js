@@ -121,4 +121,25 @@ describe('MCP bridge definitions', () => {
         controller.abort();
         await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     });
+
+    test('v2.1.1: serverName is the stable namespace and displayArgs is length-bounded', async () => {
+        const defs = mcpBridge.buildMcpToolDefinitions(tools, {
+            servers: [{ id: 'alpha', name: '显示名', serverName: 'alpha_ns' }], session: { clients: [] }
+        });
+        expect(defs[0].name).toBe('mcp__alpha_ns__echo');
+        expect(defs[0].title).toContain('alpha_ns');
+        const huge = { blob: 'x'.repeat(20000) };
+        const prepared = await defs[0].prepare(huge);
+        expect(JSON.stringify(prepared.displayArgs).length).toBeLessThanOrEqual(mcpBridge.MAX_MCP_DISPLAY_ARGS_CHARS + 200);
+        expect(prepared.displayArgs._truncated).toBe(true);
+    });
+
+    test('V211-R3: structuredContent text fallback is bounded without unbounded stringify', () => {
+        const max = mcpBridge.MAX_MCP_RESULT_TEXT_CHARS;
+        const big = { blob: 'x'.repeat(max + 5000) };
+        const text = mcpBridge.mcpToolResultToText({ content: [], structuredContent: big });
+        expect(text.length).toBeLessThanOrEqual(max + 64);
+        expect(text).toContain('MCP 结果超过 2MB，已截断');
+        expect(mcpBridge.mcpToolResultToText({ content: [], structuredContent: { a: 1 } })).toBe('{"a":1}');
+    });
 });

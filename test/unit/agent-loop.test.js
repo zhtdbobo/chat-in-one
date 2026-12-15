@@ -1176,3 +1176,22 @@ describe('PA-B1..B3 permission-grade hard guards', () => {
         expect(terminalOf(events).data.agentStatus).toBe('completed');
     });
 });
+
+test('V211-A4: provider key is redacted from stream-error and run JSONL', async () => {
+    const secret = resolveStoredProvider().apiKey;
+    expect(typeof secret).toBe('string');
+    expect(secret.length).toBeGreaterThan(3);
+    fetchRoundWithFallback.mockRejectedValueOnce(new Error('API Error: 500 - echo ' + secret + ' and ' + JSON.stringify({ key: secret })));
+    const events = [];
+    await send(makePayload(), collected => events.push(...collected));
+    const terminal = terminalOf(events);
+    expect(terminal.channel).toBe('stream-error');
+    expect(terminal.data.error).not.toContain(secret);
+    expect(terminal.data.error).toContain('[redacted]');
+    const runId = terminal.data.agentRunId;
+    expect(runId).toBeTruthy();
+    const raw = fs.readFileSync(path.join(runsDir, runId + '.jsonl'), 'utf8');
+    expect(raw).not.toContain(secret);
+    expect(raw).toContain('[redacted]');
+});
+
