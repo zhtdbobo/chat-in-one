@@ -1,6 +1,6 @@
 {
   "name": "chat-in-one",
-  "version": "1.2.5",
+  "version": "2.0.0",
   "description": "chat-in-one",
   "main": "main.js",
   "scripts": {
@@ -18,9 +18,11 @@
     "test:electron": "electron test/electron/renderer-smoke.cjs",
     "test:stress": "electron test/electron/long-text-stress.cjs && electron test/electron/agent-stress.cjs",
     "test:agent-stress": "electron test/electron/agent-stress.cjs",
+    "test:agent-only": "electron test/electron/agent-only.cjs",
     "pretest:agent": "npm run build:assets",
     "pretest:stress": "npm run build:assets",
-    "pretest:electron": "npm run build:assets"
+    "pretest:electron": "npm run build:assets",
+    "pretest:agent-only": "npm run build:assets"
   },
   "keywords": [
     "ai",
