@@ -1,0 +1,233 @@
+/* Input Area */
+.input-area {
+    padding: 12px 24px 16px 24px;
+    background-color: var(--bg-base);
+    position: relative;
+    z-index: 100;
+    -webkit-app-region: no-drag;
+}
+
+
+.input-wrapper {
+    max-width: 800px;
+    margin: 0 auto;
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-lg);
+    display: flex;
+    flex-direction: column;
+    padding: 8px 14px;
+    transition: border-color var(--transition), box-shadow var(--transition);
+    position: relative;
+    -webkit-app-region: no-drag;
+}
+
+.ai-disclaimer {
+    max-width: 800px;
+    margin: 8px auto 0 auto;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 12px;
+    user-select: none;
+    -webkit-app-region: no-drag;
+}
+
+.input-wrapper:focus-within {
+    border-color: var(--border-focus);
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2);
+}
+
+.input-row-main {
+    display: flex;
+    align-items: flex-end;
+    gap: 12px;
+    width: 100%;
+    margin-bottom: 8px;
+}
+
+.send-stop-container {
+    position: relative;
+    width: 32px;
+    height: 32px;
+}
+
+.send-stop-container button {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+}
+
+#message-input {
+    flex: 1;
+    background: transparent;
+    border: none;
+    color: var(--text-primary);
+    font-size: 14px;
+    resize: none;
+    max-height: 200px;
+    min-height: 24px;
+    padding: 4px 0;
+    outline: none;
+    -webkit-app-region: no-drag;
+}
+
+
+.input-row-tools {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-subtle);
+}
+
+.tools-left {
+    display: flex;
+    gap: 4px;
+}
+
+.context-compress-wrapper {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.context-usage-tooltip {
+    position: absolute;
+    bottom: calc(100% + 10px);
+    left: 0;
+    min-width: 220px;
+    max-width: 320px;
+    padding: 10px 12px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface-elevated);
+    box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.4);
+    color: var(--text-primary);
+    font-size: 12px;
+    line-height: 1.35;
+    display: none;
+    z-index: 1010;
+    pointer-events: none;
+}
+
+.context-usage-tooltip .muted {
+    color: var(--text-muted);
+}
+
+.context-usage-tooltip .warn {
+    color: #f59e0b;
+}
+
+.context-usage-tooltip .bad {
+    color: #ef4444;
+}
+
+.tool-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-secondary);
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all var(--transition);
+}
+
+.tool-btn i {
+    font-size: 16px;
+}
+
+.tool-btn:hover {
+    background: var(--bg-surface-elevated);
+    color: var(--bg-primary);
+}
+
+.tool-btn.active {
+    color: var(--bg-primary);
+    background: rgba(59, 130, 246, 0.1);
+}
+
+#current-model-select {
+    padding: 4px 10px;
+    border-radius: var(--radius-sm);
+    background-color: var(--bg-surface-elevated);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    outline: none;
+    font-size: 14px;
+    /* 从 12px 调大 */
+    cursor: pointer;
+    transition: border-color var(--transition);
+}
+
+#current-model-select:hover {
+    border-color: var(--border-focus);
+}
+
+.btn-send {
+    background-color: var(--bg-primary);
+    color: white;
+    border-radius: var(--radius-sm);
+    flex-shrink: 0;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all var(--transition);
+}
+
+.btn-send:hover {
+    background-color: var(--bg-primary-hover);
+    transform: scale(1.05);
+}
+
+.btn-send:disabled {
+    background-color: var(--bg-surface-elevated);
+    color: var(--text-muted);
+    cursor: not-allowed;
+    transform: none;
+}
+
+/* Fix Input interactivity */
+.input-area {
+    position: relative;
+    background-color: var(--bg-base);
+    -webkit-app-region: no-drag;
+}
+
+.input-wrapper {
+    position: relative;
+    -webkit-app-region: no-drag;
+}
+
+#message-input {
+    position: relative;
+    -webkit-app-region: no-drag;
+}
+
+.btn-stop {
+    background-color: #ef4444;
+    color: white;
+    border-radius: var(--radius-sm);
+    flex-shrink: 0;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all var(--transition);
+}
+
+.btn-stop:hover {
+    background-color: #dc2626;
+    transform: scale(1.05);
+}

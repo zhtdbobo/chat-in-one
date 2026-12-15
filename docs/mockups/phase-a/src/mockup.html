@@ -1,0 +1,1374 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <title>chat-in-one · Agent v2 Phase A 界面样图</title>
+    <!-- Same assets as index.html, copied verbatim into this mockup folder. -->
+    <link rel="stylesheet" href="vendor/phosphor/regular/style.css">
+    <link rel="stylesheet" href="vendor/phosphor/fill/style.css">
+    <link rel="stylesheet" href="fonts/inter.css">
+    <link rel="stylesheet" href="css/index.css">
+    <link rel="stylesheet" href="mockup.css">
+</head>
+
+<body class="dark-theme">
+
+    <!-- Shared borderless-window drag strip (same as index.html) -->
+    <div class="titlebar-drag-region">
+        <span class="app-title">chat-in-one</span>
+    </div>
+
+    <!-- =====================================================================
+         SCENE 01 — 新对话工作区第一屏
+         ===================================================================== -->
+    <div class="mockup-scene" data-scene="01">
+        <div class="app-container">
+
+            <aside class="sidebar" id="sidebar" style="width: 220px; min-width: 220px;">
+                <div class="sidebar-header">
+                    <button id="new-chat-btn" class="btn btn-primary btn-block" title="新对话 (Ctrl+N)" style="margin-bottom: 8px;">
+                        <i class="ph ph-plus-circle"></i> 新对话
+                    </button>
+                    <div id="sidebar-actions-default" style="display: flex; gap: 8px;">
+                        <button id="export-chats-btn" class="btn btn-ghost" style="flex: 1; font-size: 13px; padding: 8px 6px;" title="导出对话记录">
+                            <i class="ph ph-file-arrow-up" style="color: #10b981; font-size: 16px;"></i> 导出
+                        </button>
+                        <button id="import-chats-btn" class="btn btn-ghost" style="flex: 1; font-size: 13px; padding: 8px 6px;" title="导入对话记录">
+                            <i class="ph ph-file-arrow-down" style="color: #3b82f6; font-size: 16px;"></i> 导入
+                        </button>
+                    </div>
+                </div>
+                <div class="chat-list" id="chat-list">
+                    <div class="chat-item active"><i class="ph ph-chat-circle"></i><span class="chat-item-title">新对话</span></div>
+                    <div class="chat-item"><i class="ph ph-chat-circle"></i><span class="chat-item-title">重构登录模块</span></div>
+                    <div class="chat-item"><i class="ph ph-chat-circle"></i><span class="chat-item-title">解释这段 SQL</span></div>
+                    <div class="chat-item"><i class="ph ph-chat-circle"></i><span class="chat-item-title">整理发布说明</span></div>
+                </div>
+                <div class="sidebar-footer">
+                    <button id="companions-btn" class="btn btn-ghost btn-block"><i class="ph ph-users"></i> 我的搭档</button>
+                    <button id="settings-btn" class="btn btn-ghost btn-block"><i class="ph ph-gear"></i> 设置</button>
+                    <button id="about-btn" class="btn btn-ghost btn-block"><i class="ph ph-info"></i> 关于</button>
+                </div>
+            </aside>
+            <div class="sidebar-resizer"></div>
+
+            <main class="chat-area" data-mode="agent" data-permission-mode="standard">
+                <header class="chat-header">
+                    <div class="chat-title" id="current-chat-title" style="flex: 1;">新对话</div>
+                    <div class="agent-header-controls" id="agent-header-controls">
+                        <button type="button" class="agent-workspace-chip" id="agent-workspace-chip" title="选择 Agent 工作区" data-workspace-state="empty">
+                            <i class="ph ph-folder"></i>
+                            <span id="agent-workspace-name">选择工作区</span>
+                        </button>
+                        <label class="agent-permission-control" id="agent-permission-control" for="agent-permission-mode">
+                            <i class="ph ph-shield-check" aria-hidden="true"></i>
+                            <span class="agent-permission-label">权限</span>
+                            <select id="agent-permission-mode" class="agent-permission-select" aria-label="Agent 权限档位：标准（默认）" title="未选择工作区时不能使用全自动">
+                                <option value="readonly">只读</option>
+                                <option value="standard" selected>标准（默认）</option>
+                                <option value="full-auto" disabled>全自动（需先选工作区）</option>
+                            </select>
+                        </label>
+                    </div>
+                </header>
+
+                <div class="agent-full-auto-banner" id="agent-full-auto-banner" role="alert" hidden>
+                    <i class="ph ph-warning agent-full-auto-banner-icon" aria-hidden="true"></i>
+                    <span class="agent-full-auto-banner-text" id="agent-full-auto-banner-text">全自动 · 本会话 · 写文件/改文件/执行命令不再确认（非沙箱，可访问工作区外与网络，无回滚）</span>
+                    <button type="button" class="agent-link-btn" id="agent-full-auto-banner-revert">切回标准</button>
+                </div>
+
+                <!-- Phase A3: workspace first-run card -->
+                <section class="agent-workspace-firstrun" id="agent-workspace-firstrun" data-state="new" aria-labelledby="agent-workspace-firstrun-title">
+                    <div class="agent-workspace-firstrun-card">
+                        <div class="agent-workspace-firstrun-icon" aria-hidden="true"><i class="ph ph-folder-open"></i></div>
+                        <h2 class="agent-workspace-firstrun-title" id="agent-workspace-firstrun-title">先选择工作区</h2>
+                        <p class="agent-workspace-firstrun-desc" id="agent-workspace-firstrun-desc">Agent 只能访问所选文件夹内的文件。选择要处理的文件夹，或先不选工作区、只用对话。</p>
+                        <div class="agent-workspace-firstrun-actions">
+                            <button type="button" class="btn btn-primary" id="agent-workspace-firstrun-choose">选择目录…</button>
+                            <button type="button" class="btn btn-ghost" id="agent-workspace-firstrun-skip">不选工作区 · 仅对话（不用工具）</button>
+                        </div>
+                        <p class="agent-workspace-firstrun-note" id="agent-workspace-firstrun-note">不选工作区时模型不会获得工具：文件与命令类工具不可用。</p>
+                    </div>
+                </section>
+
+                <div class="message-container" id="message-container">
+                    <div id="messages-list"></div>
+                    <div class="welcome-screen" id="welcome-screen">
+                        <div class="logo-circle"><i class="ph ph-robot"></i></div>
+                        <h1>准备就绪</h1>
+                        <p>开启您的 AI 之旅，发送第一条消息吧！</p>
+                    </div>
+                </div>
+
+                <div class="input-area" id="input-area">
+                    <div class="input-wrapper">
+                        <div class="agent-first-guide" id="agent-first-guide" role="status" hidden>
+                            <i class="ph ph-robot agent-first-guide-icon" aria-hidden="true"></i>
+                            <div class="agent-first-guide-content">
+                                <p class="agent-first-guide-title" id="agent-first-guide-title">首次使用 Agent</p>
+                                <p class="agent-first-guide-text" id="agent-first-guide-text">先在顶部「选择工作区」选好文件夹（也可先不选直接聊）；读文件和搜索会自动执行，写文件、执行命令会先问你。</p>
+                            </div>
+                            <button type="button" class="agent-link-btn" id="agent-first-guide-dismiss">知道了</button>
+                        </div>
+                        <div class="agent-permission-hint" id="agent-permission-hint">读文件和搜索自动执行，写文件、执行命令必先问你</div>
+                        <div class="agent-input-hint" id="agent-input-hint" hidden>
+                            <i class="ph ph-warning-circle agent-input-hint-icon" aria-hidden="true"></i>
+                            <span class="agent-input-hint-text" id="agent-input-hint-text" role="status" aria-live="polite"></span>
+                            <button type="button" class="agent-link-btn" id="agent-input-choose-btn">选择工作区…</button>
+                            <button type="button" class="agent-link-btn" id="agent-input-skip-btn">仅对话（不用工具）</button>
+                        </div>
+                        <div class="input-row-main" style="position: relative;">
+                            <div style="position: relative; flex: 1;">
+                                <div id="attachments-preview" class="attachments-preview" style="display: none; padding: 8px; margin-bottom: 8px;">
+                                    <div class="attachments-list" id="attachments-list" style="display: flex; gap: 6px; flex-wrap: wrap;"></div>
+                                </div>
+                                <textarea id="message-input" placeholder="描述你要做的事…（读文件和搜索自动执行，写文件、执行命令必先问你）" rows="1" style="width: 100%; padding-right: 80px;"></textarea>
+                            </div>
+                            <div class="send-stop-container">
+                                <button id="send-btn" class="btn btn-icon btn-send" title="发送 (Enter)"><i class="ph-fill ph-paper-plane-right"></i></button>
+                                <button id="stop-btn" class="btn btn-icon btn-stop" title="停止" style="display: none;"><i class="ph-fill ph-stop-circle"></i></button>
+                            </div>
+                            <button type="button" id="send-options-btn" class="btn btn-icon send-options-btn" title="发送选项" aria-haspopup="menu" aria-expanded="false" aria-controls="send-options-menu">
+                                <i class="ph ph-caret-down" aria-hidden="true"></i>
+                            </button>
+                            <div class="send-options-menu" id="send-options-menu" role="menu" aria-label="发送选项" hidden>
+                                <button type="button" class="send-option" id="send-option-normal" role="menuitem">
+                                    <span class="send-option-label">发送</span><span class="send-option-hint">Enter</span>
+                                </button>
+                                <button type="button" class="send-option" id="send-option-direct" role="menuitem">
+                                    <span class="send-option-label">直答（不用工具）</span><span class="send-option-hint">Alt+Enter</span>
+                                </button>
+                            </div>
+                        </div>
+                        <div class="input-row-tools">
+                            <div class="tools-left">
+                                <button id="add-btn" class="tool-btn" title="添加内容"><i class="ph ph-plus"></i></button>
+                                <button id="context-compress-btn" class="tool-btn" title="上下文压缩 / 查看占用"><i class="ph ph-arrows-in"></i></button>
+                                <button class="tool-btn" title="集成知识库"><i class="ph ph-books"></i></button>
+                                <button id="conversation-settings-btn" class="tool-btn" title="对话设置"><i class="ph ph-sliders"></i></button>
+                            </div>
+                            <div class="tools-right">
+                                <div class="model-select-wrapper" id="model-select-wrapper" style="display: flex; align-items: center; gap: 6px;">
+                                    <div class="searchable-select" id="model-searchable-select">
+                                        <div class="select-trigger">
+                                            <i class="ph ph-cpu"></i>
+                                            <span class="selected-value">DeepSeek-V3.2</span>
+                                            <i class="ph ph-caret-down"></i>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="ai-disclaimer">内容由 AI 生成，可能存在不准确或错误，请仔细甄别和核实重要信息。</div>
+                </div>
+            </main>
+        </div>
+    </div>
+
+    <!-- =====================================================================
+         SCENE 02 — Agent 主界面：工作区 chip + 权限档位 + 发送下拉
+         ===================================================================== -->
+    <div class="mockup-scene" data-scene="02" hidden>
+        <div class="app-container">
+
+            <aside class="sidebar" id="sidebar" style="width: 220px; min-width: 220px;">
+                <div class="sidebar-header">
+                    <button id="new-chat-btn" class="btn btn-primary btn-block" title="新对话 (Ctrl+N)" style="margin-bottom: 8px;">
+                        <i class="ph ph-plus-circle"></i> 新对话
+                    </button>
+                    <div id="sidebar-actions-default" style="display: flex; gap: 8px;">
+                        <button id="export-chats-btn" class="btn btn-ghost" style="flex: 1; font-size: 13px; padding: 8px 6px;" title="导出对话记录">
+                            <i class="ph ph-file-arrow-up" style="color: #10b981; font-size: 16px;"></i> 导出
+                        </button>
+                        <button id="import-chats-btn" class="btn btn-ghost" style="flex: 1; font-size: 13px; padding: 8px 6px;" title="导入对话记录">
+                            <i class="ph ph-file-arrow-down" style="color: #3b82f6; font-size: 16px;"></i> 导入
+                        </button>
+                    </div>
+                </div>
+                <div class="chat-list" id="chat-list">
+                    <div class="chat-item"><i class="ph ph-chat-circle"></i><span class="chat-item-title">新对话</span></div>
+                    <div class="chat-item active"><i class="ph ph-chat-circle"></i><span class="chat-item-title">重构登录模块</span></div>
+                    <div class="chat-item"><i class="ph ph-chat-circle"></i><span class="chat-item-title">解释这段 SQL</span></div>
+                    <div class="chat-item"><i class="ph ph-chat-circle"></i><span class="chat-item-title">整理发布说明</span></div>
+                </div>
+                <div class="sidebar-footer">
+                    <button id="companions-btn" class="btn btn-ghost btn-block"><i class="ph ph-users"></i> 我的搭档</button>
+                    <button id="settings-btn" class="btn btn-ghost btn-block"><i class="ph ph-gear"></i> 设置</button>
+                    <button id="about-btn" class="btn btn-ghost btn-block"><i class="ph ph-info"></i> 关于</button>
+                </div>
+            </aside>
+            <div class="sidebar-resizer"></div>
+
+            <main class="chat-area" data-mode="agent" data-permission-mode="standard">
+                <header class="chat-header">
+                    <div class="chat-title" id="current-chat-title" style="flex: 1;">重构登录模块</div>
+                    <div class="agent-header-controls" id="agent-header-controls">
+                        <button type="button" class="agent-workspace-chip" id="agent-workspace-chip" title="工作区：D:\Program\Compiler\GitFile\chat-in-one（点击更换）" data-workspace-state="selected">
+                            <i class="ph ph-folder"></i>
+                            <span id="agent-workspace-name">chat-in-one</span>
+                        </button>
+                        <label class="agent-permission-control" id="agent-permission-control" for="agent-permission-mode">
+                            <i class="ph ph-shield-check" aria-hidden="true"></i>
+                            <span class="agent-permission-label">权限</span>
+                            <select id="agent-permission-mode" class="agent-permission-select" aria-label="Agent 权限档位：标准（默认）">
+                                <option value="readonly">只读</option>
+                                <option value="standard" selected>标准（默认）</option>
+                                <option value="full-auto">全自动</option>
+                            </select>
+                        </label>
+                    </div>
+                </header>
+
+                <div class="agent-full-auto-banner" id="agent-full-auto-banner" role="alert" hidden>
+                    <i class="ph ph-warning agent-full-auto-banner-icon" aria-hidden="true"></i>
+                    <span class="agent-full-auto-banner-text" id="agent-full-auto-banner-text">全自动 · 本会话 · 写文件/改文件/执行命令不再确认（非沙箱，可访问工作区外与网络，无回滚）</span>
+                    <button type="button" class="agent-link-btn" id="agent-full-auto-banner-revert">切回标准</button>
+                </div>
+
+                <div class="message-container" id="message-container">
+                    <div id="messages-list">
+                        <!-- user -->
+                        <div class="message user">
+                            <div class="avatar"><i class="ph ph-user"></i></div>
+                            <div class="message-content">
+                                <div class="message-scroll">
+                                    <div class="markdown-body"><p>帮我检查 src/login.js 的登录逻辑，把密码为空时的校验补上。</p></div>
+                                </div>
+                                <div class="message-meta" style="text-align: right;">18 words · 10:42</div>
+                            </div>
+                        </div>
+
+                        <!-- assistant (history, completed): answer first, then the collapsed process block + run record -->
+                        <div class="message assistant agent-message" data-run-status="completed" data-run-id="run-8f3a1c2e">
+                            <div class="avatar"><i class="ph ph-robot"></i></div>
+                            <div class="message-content">
+                                <div class="message-scroll">
+                                    <div class="agent-answer markdown-body">
+                                        <p>已补上密码为空的校验：<code>src/login.js</code> 中空密码现在会返回 400（<code>Password required</code>），与缺少用户名时的行为一致。</p>
+                                        <ul>
+                                            <li>修改了 <code>src/login.js</code>：新增 2 行、删除 1 行</li>
+                                            <li>未改动其他文件</li>
+                                        </ul>
+                                    </div>
+                                    <details class="agent-process agent-steps-block" data-state="completed">
+                                        <summary class="agent-process-head agent-steps-summary">
+                                            <i class="ph ph-caret-right agent-process-caret"></i>
+                                            <span class="agent-process-title">执行过程</span>
+                                            <span class="agent-process-stats">2 步 · 2 次工具调用</span>
+                                            <span class="agent-process-permission" hidden></span>
+                                            <span class="agent-process-state" data-state="completed"><i class="ph ph-check-circle agent-process-state-icon"></i><span class="agent-process-state-text">已完成</span></span>
+                                            <button type="button" class="agent-link-btn agent-process-collapse-all" title="收起本消息内的全部步骤和工具卡片">收起全部</button>
+                                        </summary>
+                                        <div class="agent-process-body agent-steps-history">
+                                            <div class="agent-step" data-step="1">
+                                                <div class="agent-step-head agent-step-header">
+                                                    <span class="agent-step-title agent-step-label">第 1 步</span>
+                                                    <span class="agent-step-meta">耗时 1.2s · 1,204 tokens</span>
+                                                </div>
+                                                <div class="agent-step-text" hidden></div>
+                                                <div class="agent-step-cards agent-step-tools">
+                                                    <details class="agent-tool-card agent-tool-details" data-call-id="call-read-1" data-tool="read_file" data-source="builtin" data-status="ok" data-permission="auto">
+                                                        <summary class="agent-tool-summary agent-tool-head">
+                                                            <i class="ph ph-file-text agent-tool-icon"></i>
+                                                            <span class="agent-tool-title agent-tool-name" title="read_file">读取文件</span>
+                                                            <span class="agent-tool-target" title="D:\Program\Compiler\GitFile\chat-in-one\src\login.js">src/login.js</span>
+                                                            <span class="agent-tool-auto-badge" title="自动执行：读文件和搜索无需确认">自动执行</span>
+                                                            <span class="agent-tool-status" data-status="ok"><i class="ph ph-check-circle agent-tool-status-icon"></i><span class="agent-tool-status-text">成功</span></span>
+                                                            <span class="agent-tool-duration">120ms</span>
+                                                            <i class="ph ph-caret-right agent-tool-caret"></i>
+                                                        </summary>
+                                                        <div class="agent-tool-body"></div>
+                                                    </details>
+                                                </div>
+                                            </div>
+                                            <div class="agent-step" data-step="2">
+                                                <div class="agent-step-head agent-step-header">
+                                                    <span class="agent-step-title agent-step-label">第 2 步</span>
+                                                    <span class="agent-step-meta">耗时 1.6s · 1,560 tokens</span>
+                                                </div>
+                                                <div class="agent-step-text" hidden></div>
+                                                <div class="agent-step-cards agent-step-tools">
+                                                    <details class="agent-tool-card agent-tool-details" data-call-id="call-edit-1" data-tool="edit_file" data-source="builtin" data-status="ok" data-permission="ask">
+                                                        <summary class="agent-tool-summary agent-tool-head">
+                                                            <i class="ph ph-pencil-simple agent-tool-icon"></i>
+                                                            <span class="agent-tool-title agent-tool-name" title="edit_file">编辑文件</span>
+                                                            <span class="agent-tool-target" title="D:\Program\Compiler\GitFile\chat-in-one\src\login.js">src/login.js</span>
+                                                            <span class="agent-tool-auto-badge" hidden></span>
+                                                            <span class="agent-tool-status" data-status="ok"><i class="ph ph-check-circle agent-tool-status-icon"></i><span class="agent-tool-status-text">成功</span></span>
+                                                            <span class="agent-tool-duration">85ms</span>
+                                                            <i class="ph ph-caret-right agent-tool-caret"></i>
+                                                        </summary>
+                                                        <div class="agent-tool-body"></div>
+                                                    </details>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </details>
+                                    <details class="agent-run-record" data-run-id="run-8f3a1c2e" data-status="completed">
+                                        <summary class="agent-run-record-head">
+                                            <i class="ph ph-caret-right agent-process-caret agent-run-record-caret"></i>
+                                            <span class="agent-run-record-title">运行记录</span>
+                                            <span class="agent-run-record-meta">已完成 · 2 步 · 2 次工具调用</span>
+                                        </summary>
+                                        <div class="agent-run-record-body"></div>
+                                    </details>
+                                </div>
+                                <div class="message-meta">DeepSeek-V3.2 · 2,341 tokens · 68 words · 首个回复片段 0.8s · 总耗时 3.2s · 10:42</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="input-area" id="input-area">
+                    <div class="input-wrapper">
+                        <div class="agent-first-guide" id="agent-first-guide" role="status" hidden>
+                            <i class="ph ph-robot agent-first-guide-icon" aria-hidden="true"></i>
+                            <div class="agent-first-guide-content">
+                                <p class="agent-first-guide-title" id="agent-first-guide-title">首次使用 Agent</p>
+                                <p class="agent-first-guide-text" id="agent-first-guide-text">先在顶部「选择工作区」选好文件夹（也可先不选直接聊）；读文件和搜索会自动执行，写文件、执行命令会先问你。</p>
+                            </div>
+                            <button type="button" class="agent-link-btn" id="agent-first-guide-dismiss">知道了</button>
+                        </div>
+                        <div class="agent-permission-hint" id="agent-permission-hint">读文件和搜索自动执行，写文件、执行命令必先问你</div>
+                        <div class="agent-input-hint" id="agent-input-hint" hidden>
+                            <i class="ph ph-warning-circle agent-input-hint-icon" aria-hidden="true"></i>
+                            <span class="agent-input-hint-text" id="agent-input-hint-text" role="status" aria-live="polite"></span>
+                            <button type="button" class="agent-link-btn" id="agent-input-choose-btn">选择工作区…</button>
+                            <button type="button" class="agent-link-btn" id="agent-input-skip-btn">仅对话（不用工具）</button>
+                        </div>
+                        <div class="input-row-main" style="position: relative;">
+                            <div style="position: relative; flex: 1;">
+                                <div id="attachments-preview" class="attachments-preview" style="display: none; padding: 8px; margin-bottom: 8px;">
+                                    <div class="attachments-list" id="attachments-list" style="display: flex; gap: 6px; flex-wrap: wrap;"></div>
+                                </div>
+                                <textarea id="message-input" placeholder="描述你要做的事…（读文件和搜索自动执行，写文件、执行命令必先问你）" rows="1" style="width: 100%; padding-right: 80px;">再帮我补一个空密码的单元测试</textarea>
+                            </div>
+                            <div class="send-stop-container">
+                                <button id="send-btn" class="btn btn-icon btn-send" title="发送 (Enter)"><i class="ph-fill ph-paper-plane-right"></i></button>
+                                <button id="stop-btn" class="btn btn-icon btn-stop" title="停止" style="display: none;"><i class="ph-fill ph-stop-circle"></i></button>
+                            </div>
+                            <button type="button" id="send-options-btn" class="btn btn-icon send-options-btn" title="发送选项" aria-haspopup="menu" aria-expanded="true" aria-controls="send-options-menu">
+                                <i class="ph ph-caret-down" aria-hidden="true"></i>
+                            </button>
+                            <div class="send-options-menu" id="send-options-menu" role="menu" aria-label="发送选项">
+                                <button type="button" class="send-option" id="send-option-normal" role="menuitem">
+                                    <span class="send-option-label">发送</span><span class="send-option-hint">Enter</span>
+                                </button>
+                                <button type="button" class="send-option" id="send-option-direct" role="menuitem">
+                                    <span class="send-option-label">直答（不用工具）</span><span class="send-option-hint">Alt+Enter</span>
+                                </button>
+                            </div>
+                        </div>
+                        <div class="input-row-tools">
+                            <div class="tools-left">
+                                <button id="add-btn" class="tool-btn" title="添加内容"><i class="ph ph-plus"></i></button>
+                                <button id="context-compress-btn" class="tool-btn" title="上下文压缩 / 查看占用"><i class="ph ph-arrows-in"></i></button>
+                                <button class="tool-btn" title="集成知识库"><i class="ph ph-books"></i></button>
+                                <button id="conversation-settings-btn" class="tool-btn" title="对话设置"><i class="ph ph-sliders"></i></button>
+                            </div>
+                            <div class="tools-right">
+                                <div class="model-select-wrapper" id="model-select-wrapper" style="display: flex; align-items: center; gap: 6px;">
+                                    <div class="searchable-select" id="model-searchable-select">
+                                        <div class="select-trigger">
+                                            <i class="ph ph-cpu"></i>
+                                            <span class="selected-value">DeepSeek-V3.2</span>
+                                            <i class="ph ph-caret-down"></i>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="ai-disclaimer">内容由 AI 生成，可能存在不准确或错误，请仔细甄别和核实重要信息。</div>
+                </div>
+            </main>
+        </div>
+    </div>
+
+    <!-- =====================================================================
+         SCENE 03 — 按次直答消息（直答徽标，无步骤卡、无审批）
+         ===================================================================== -->
+    <div class="mockup-scene" data-scene="03" hidden>
+        <div class="app-container">
+
+            <aside class="sidebar" id="sidebar" style="width: 220px; min-width: 220px;">
+                <div class="sidebar-header">
+                    <button id="new-chat-btn" class="btn btn-primary btn-block" title="新对话 (Ctrl+N)" style="margin-bottom: 8px;">
+                        <i class="ph ph-plus-circle"></i> 新对话
+                    </button>
+                    <div id="sidebar-actions-default" style="display: flex; gap: 8px;">
+                        <button id="export-chats-btn" class="btn btn-ghost" style="flex: 1; font-size: 13px; padding: 8px 6px;" title="导出对话记录">
+                            <i class="ph ph-file-arrow-up" style="color: #10b981; font-size: 16px;"></i> 导出
+                        </button>
+                        <button id="import-chats-btn" class="btn btn-ghost" style="flex: 1; font-size: 13px; padding: 8px 6px;" title="导入对话记录">
+                            <i class="ph ph-file-arrow-down" style="color: #3b82f6; font-size: 16px;"></i> 导入
+                        </button>
+                    </div>
+                </div>
+                <div class="chat-list" id="chat-list">
+                    <div class="chat-item"><i class="ph ph-chat-circle"></i><span class="chat-item-title">新对话</span></div>
+                    <div class="chat-item"><i class="ph ph-chat-circle"></i><span class="chat-item-title">重构登录模块</span></div>
+                    <div class="chat-item active"><i class="ph ph-chat-circle"></i><span class="chat-item-title">Python 列表去重</span></div>
+                    <div class="chat-item"><i class="ph ph-chat-circle"></i><span class="chat-item-title">整理发布说明</span></div>
+                </div>
+                <div class="sidebar-footer">
+                    <button id="companions-btn" class="btn btn-ghost btn-block"><i class="ph ph-users"></i> 我的搭档</button>
+                    <button id="settings-btn" class="btn btn-ghost btn-block"><i class="ph ph-gear"></i> 设置</button>
+                    <button id="about-btn" class="btn btn-ghost btn-block"><i class="ph ph-info"></i> 关于</button>
+                </div>
+            </aside>
+            <div class="sidebar-resizer"></div>
+
+            <main class="chat-area" data-mode="agent" data-permission-mode="standard">
+                <header class="chat-header">
+                    <div class="chat-title" id="current-chat-title" style="flex: 1;">Python 列表去重</div>
+                    <div class="agent-header-controls" id="agent-header-controls">
+                        <button type="button" class="agent-workspace-chip" id="agent-workspace-chip" title="工作区：D:\Program\Compiler\GitFile\chat-in-one（点击更换）" data-workspace-state="selected">
+                            <i class="ph ph-folder"></i>
+                            <span id="agent-workspace-name">chat-in-one</span>
+                        </button>
+                        <label class="agent-permission-control" id="agent-permission-control" for="agent-permission-mode">
+                            <i class="ph ph-shield-check" aria-hidden="true"></i>
+                            <span class="agent-permission-label">权限</span>
+                            <select id="agent-permission-mode" class="agent-permission-select" aria-label="Agent 权限档位：标准（默认）">
+                                <option value="readonly">只读</option>
+                                <option value="standard" selected>标准（默认）</option>
+                                <option value="full-auto">全自动</option>
+                            </select>
+                        </label>
+                    </div>
+                </header>
+
+                <div class="agent-full-auto-banner" id="agent-full-auto-banner" role="alert" hidden>
+                    <i class="ph ph-warning agent-full-auto-banner-icon" aria-hidden="true"></i>
+                    <span class="agent-full-auto-banner-text" id="agent-full-auto-banner-text">全自动 · 本会话 · 写文件/改文件/执行命令不再确认（非沙箱，可访问工作区外与网络，无回滚）</span>
+                    <button type="button" class="agent-link-btn" id="agent-full-auto-banner-revert">切回标准</button>
+                </div>
+
+                <div class="message-container" id="message-container">
+                    <div id="messages-list">
+                        <div class="message user">
+                            <div class="avatar"><i class="ph ph-user"></i></div>
+                            <div class="message-content">
+                                <div class="message-scroll">
+                                    <div class="markdown-body"><p>Python 里怎么把列表去重又保持原来的顺序？</p></div>
+                                </div>
+                                <div class="message-meta" style="text-align: right;">16 words · 10:51</div>
+                            </div>
+                        </div>
+
+                        <!-- direct answer: plain assistant message, .agent-direct-message[data-direct="true"] + .agent-direct-badge -->
+                        <div class="message assistant agent-direct-message" data-direct="true">
+                            <div class="avatar"><i class="ph ph-robot"></i></div>
+                            <div class="message-content">
+                                <div class="message-scroll">
+                                    <span class="agent-direct-badge" data-direct="true" title="本次为直答：不使用工具，不进入 Agent 步骤循环">直答</span>
+                                    <div class="markdown-body">
+                                        <p>用 <code>dict.fromkeys()</code> 就能去重并保持原顺序（Python 3.7+ 的 dict 保序）：</p>
+                                        <pre><code>items = ['b', 'a', 'b', 'c', 'a']
+unique = list(dict.fromkeys(items))
+print(unique)  # ['b', 'a', 'c']</code></pre>
+                                        <p>如果不想修改原列表，把它包成一个函数返回新列表即可。</p>
+                                    </div>
+                                </div>
+                                <div class="message-meta">DeepSeek-V3.2 · 186 tokens · 47 words · 首个回复片段 0.4s · 总耗时 1.2s · 10:51</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="input-area" id="input-area">
+                    <div class="input-wrapper">
+                        <div class="agent-first-guide" id="agent-first-guide" role="status" hidden>
+                            <i class="ph ph-robot agent-first-guide-icon" aria-hidden="true"></i>
+                            <div class="agent-first-guide-content">
+                                <p class="agent-first-guide-title" id="agent-first-guide-title">首次使用 Agent</p>
+                                <p class="agent-first-guide-text" id="agent-first-guide-text">先在顶部「选择工作区」选好文件夹（也可先不选直接聊）；读文件和搜索会自动执行，写文件、执行命令会先问你。</p>
+                            </div>
+                            <button type="button" class="agent-link-btn" id="agent-first-guide-dismiss">知道了</button>
+                        </div>
+                        <div class="agent-permission-hint" id="agent-permission-hint">读文件和搜索自动执行，写文件、执行命令必先问你</div>
+                        <div class="agent-input-hint" id="agent-input-hint" hidden>
+                            <i class="ph ph-warning-circle agent-input-hint-icon" aria-hidden="true"></i>
+                            <span class="agent-input-hint-text" id="agent-input-hint-text" role="status" aria-live="polite"></span>
+                            <button type="button" class="agent-link-btn" id="agent-input-choose-btn">选择工作区…</button>
+                            <button type="button" class="agent-link-btn" id="agent-input-skip-btn">仅对话（不用工具）</button>
+                        </div>
+                        <div class="input-row-main" style="position: relative;">
+                            <div style="position: relative; flex: 1;">
+                                <div id="attachments-preview" class="attachments-preview" style="display: none; padding: 8px; margin-bottom: 8px;">
+                                    <div class="attachments-list" id="attachments-list" style="display: flex; gap: 6px; flex-wrap: wrap;"></div>
+                                </div>
+                                <textarea id="message-input" placeholder="描述你要做的事…（读文件和搜索自动执行，写文件、执行命令必先问你）" rows="1" style="width: 100%; padding-right: 80px;"></textarea>
+                            </div>
+                            <div class="send-stop-container">
+                                <button id="send-btn" class="btn btn-icon btn-send" title="发送 (Enter)"><i class="ph-fill ph-paper-plane-right"></i></button>
+                                <button id="stop-btn" class="btn btn-icon btn-stop" title="停止" style="display: none;"><i class="ph-fill ph-stop-circle"></i></button>
+                            </div>
+                            <button type="button" id="send-options-btn" class="btn btn-icon send-options-btn" title="发送选项" aria-haspopup="menu" aria-expanded="false" aria-controls="send-options-menu">
+                                <i class="ph ph-caret-down" aria-hidden="true"></i>
+                            </button>
+                            <div class="send-options-menu" id="send-options-menu" role="menu" aria-label="发送选项" hidden>
+                                <button type="button" class="send-option" id="send-option-normal" role="menuitem">
+                                    <span class="send-option-label">发送</span><span class="send-option-hint">Enter</span>
+                                </button>
+                                <button type="button" class="send-option" id="send-option-direct" role="menuitem">
+                                    <span class="send-option-label">直答（不用工具）</span><span class="send-option-hint">Alt+Enter</span>
+                                </button>
+                            </div>
+                        </div>
+                        <div class="input-row-tools">
+                            <div class="tools-left">
+                                <button id="add-btn" class="tool-btn" title="添加内容"><i class="ph ph-plus"></i></button>
+                                <button id="context-compress-btn" class="tool-btn" title="上下文压缩 / 查看占用"><i class="ph ph-arrows-in"></i></button>
+                                <button class="tool-btn" title="集成知识库"><i class="ph ph-books"></i></button>
+                                <button id="conversation-settings-btn" class="tool-btn" title="对话设置"><i class="ph ph-sliders"></i></button>
+                            </div>
+                            <div class="tools-right">
+                                <div class="model-select-wrapper" id="model-select-wrapper" style="display: flex; align-items: center; gap: 6px;">
+                                    <div class="searchable-select" id="model-searchable-select">
+                                        <div class="select-trigger">
+                                            <i class="ph ph-cpu"></i>
+                                            <span class="selected-value">DeepSeek-V3.2</span>
+                                            <i class="ph ph-caret-down"></i>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="ai-disclaimer">内容由 AI 生成，可能存在不准确或错误，请仔细甄别和核实重要信息。</div>
+                </div>
+            </main>
+        </div>
+    </div>
+
+    <!-- =====================================================================
+         SCENE 04 — 审批弹窗（编辑 src/login.js，第 2 次确认）
+         ===================================================================== -->
+    <div class="mockup-scene" data-scene="04" hidden>
+        <div class="app-container">
+
+            <aside class="sidebar" id="sidebar" style="width: 220px; min-width: 220px;">
+                <div class="sidebar-header">
+                    <button id="new-chat-btn" class="btn btn-primary btn-block" title="新对话 (Ctrl+N)" style="margin-bottom: 8px;">
+                        <i class="ph ph-plus-circle"></i> 新对话
+                    </button>
+                    <div id="sidebar-actions-default" style="display: flex; gap: 8px;">
+                        <button id="export-chats-btn" class="btn btn-ghost" style="flex: 1; font-size: 13px; padding: 8px 6px;" title="导出对话记录">
+                            <i class="ph ph-file-arrow-up" style="color: #10b981; font-size: 16px;"></i> 导出
+                        </button>
+                        <button id="import-chats-btn" class="btn btn-ghost" style="flex: 1; font-size: 13px; padding: 8px 6px;" title="导入对话记录">
+                            <i class="ph ph-file-arrow-down" style="color: #3b82f6; font-size: 16px;"></i> 导入
+                        </button>
+                    </div>
+                </div>
+                <div class="chat-list" id="chat-list">
+                    <div class="chat-item"><i class="ph ph-chat-circle"></i><span class="chat-item-title">新对话</span></div>
+                    <div class="chat-item active"><i class="ph ph-chat-circle"></i><span class="chat-item-title">重构登录模块</span></div>
+                    <div class="chat-item"><i class="ph ph-chat-circle"></i><span class="chat-item-title">解释这段 SQL</span></div>
+                    <div class="chat-item"><i class="ph ph-chat-circle"></i><span class="chat-item-title">整理发布说明</span></div>
+                </div>
+                <div class="sidebar-footer">
+                    <button id="companions-btn" class="btn btn-ghost btn-block"><i class="ph ph-users"></i> 我的搭档</button>
+                    <button id="settings-btn" class="btn btn-ghost btn-block"><i class="ph ph-gear"></i> 设置</button>
+                    <button id="about-btn" class="btn btn-ghost btn-block"><i class="ph ph-info"></i> 关于</button>
+                </div>
+            </aside>
+            <div class="sidebar-resizer"></div>
+
+            <main class="chat-area" data-mode="agent" data-permission-mode="standard">
+                <header class="chat-header">
+                    <div class="chat-title" id="current-chat-title" style="flex: 1;">重构登录模块</div>
+                    <div class="agent-header-controls" id="agent-header-controls">
+                        <button type="button" class="agent-workspace-chip" id="agent-workspace-chip" title="工作区：D:\Program\Compiler\GitFile\chat-in-one（点击更换）" data-workspace-state="selected">
+                            <i class="ph ph-folder"></i>
+                            <span id="agent-workspace-name">chat-in-one</span>
+                        </button>
+                        <label class="agent-permission-control" id="agent-permission-control" for="agent-permission-mode">
+                            <i class="ph ph-shield-check" aria-hidden="true"></i>
+                            <span class="agent-permission-label">权限</span>
+                            <select id="agent-permission-mode" class="agent-permission-select" aria-label="Agent 权限档位：标准（默认）">
+                                <option value="readonly">只读</option>
+                                <option value="standard" selected>标准（默认）</option>
+                                <option value="full-auto">全自动</option>
+                            </select>
+                        </label>
+                    </div>
+                </header>
+
+                <div class="agent-full-auto-banner" id="agent-full-auto-banner" role="alert" hidden>
+                    <i class="ph ph-warning agent-full-auto-banner-icon" aria-hidden="true"></i>
+                    <span class="agent-full-auto-banner-text" id="agent-full-auto-banner-text">全自动 · 本会话 · 写文件/改文件/执行命令不再确认（非沙箱，可访问工作区外与网络，无回滚）</span>
+                    <button type="button" class="agent-link-btn" id="agent-full-auto-banner-revert">切回标准</button>
+                </div>
+
+                <div class="message-container" id="message-container">
+                    <div id="messages-list">
+                        <div class="message user">
+                            <div class="avatar"><i class="ph ph-user"></i></div>
+                            <div class="message-content">
+                                <div class="message-scroll">
+                                    <div class="markdown-body"><p>给 src/login.js 的登录函数补上密码为空的校验。</p></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- live assistant message waiting for the edit approval -->
+                        <div class="message assistant agent-message" data-run-status="running" data-run-id="run-4c9d7e21">
+                            <div class="avatar"><i class="ph ph-robot"></i></div>
+                            <div class="message-content">
+                                <div class="message-scroll">
+                                    <div class="agent-timeline">
+                                        <details class="agent-process" data-state="running" open>
+                                            <summary class="agent-process-head">
+                                                <i class="ph ph-caret-right agent-process-caret"></i>
+                                                <span class="agent-process-title">执行过程</span>
+                                                <span class="agent-process-stats">2 步 · 2 次工具调用</span>
+                                                <span class="agent-process-permission" hidden></span>
+                                                <span class="agent-process-state" data-state="running"><i class="ph ph-spinner agent-process-state-icon agent-spin"></i><span class="agent-process-state-text">运行中</span></span>
+                                                <button type="button" class="agent-link-btn agent-process-collapse-all" title="收起本消息内的全部步骤和工具卡片">收起全部</button>
+                                            </summary>
+                                            <div class="agent-process-body">
+                                                <div class="agent-step" data-step="1">
+                                                    <div class="agent-step-head agent-step-header">
+                                                        <span class="agent-step-title agent-step-label">第 1 步</span>
+                                                        <span class="agent-step-meta">耗时 1.1s · 1,204 tokens</span>
+                                                    </div>
+                                                    <div class="agent-step-text" hidden></div>
+                                                    <div class="agent-step-cards agent-step-tools">
+                                                        <details class="agent-tool-card agent-tool-details" data-call-id="call-read-2" data-tool="read_file" data-source="builtin" data-status="ok" data-permission="auto">
+                                                            <summary class="agent-tool-summary agent-tool-head">
+                                                                <i class="ph ph-file-text agent-tool-icon"></i>
+                                                                <span class="agent-tool-title agent-tool-name" title="read_file">读取文件</span>
+                                                                <span class="agent-tool-target" title="D:\Program\Compiler\GitFile\chat-in-one\src\login.js">src/login.js</span>
+                                                                <span class="agent-tool-auto-badge" title="自动执行：读文件和搜索无需确认">自动执行</span>
+                                                                <span class="agent-tool-status" data-status="ok"><i class="ph ph-check-circle agent-tool-status-icon"></i><span class="agent-tool-status-text">成功</span></span>
+                                                                <span class="agent-tool-duration">96ms</span>
+                                                                <i class="ph ph-caret-right agent-tool-caret"></i>
+                                                            </summary>
+                                                            <div class="agent-tool-body"></div>
+                                                        </details>
+                                                    </div>
+                                                </div>
+                                                <div class="agent-step" data-step="2">
+                                                    <div class="agent-step-head agent-step-header">
+                                                        <span class="agent-step-title agent-step-label">第 2 步</span>
+                                                        <span class="agent-step-meta">耗时 0.7s · 980 tokens</span>
+                                                    </div>
+                                                    <div class="agent-step-text" hidden></div>
+                                                    <div class="agent-step-cards agent-step-tools">
+                                                        <details class="agent-tool-card agent-tool-details" data-call-id="call-edit-2" data-tool="edit_file" data-source="builtin" data-status="awaiting_approval" data-permission="ask" open>
+                                                            <summary class="agent-tool-summary agent-tool-head">
+                                                                <i class="ph ph-pencil-simple agent-tool-icon"></i>
+                                                                <span class="agent-tool-title agent-tool-name" title="edit_file">编辑文件</span>
+                                                                <span class="agent-tool-target" title="D:\Program\Compiler\GitFile\chat-in-one\src\login.js">src/login.js</span>
+                                                                <span class="agent-tool-auto-badge" hidden></span>
+                                                                <span class="agent-tool-status" data-status="awaiting_approval"><i class="ph ph-hand agent-tool-status-icon"></i><span class="agent-tool-status-text">待审批</span></span>
+                                                                <span class="agent-tool-duration" hidden></span>
+                                                                <i class="ph ph-caret-right agent-tool-caret"></i>
+                                                            </summary>
+                                                            <div class="agent-tool-body">
+                                                                <p class="agent-tool-purpose"><span class="agent-tool-purpose-label">用途：</span><span class="agent-tool-purpose-text">编辑文件：src/login.js</span></p>
+                                                                <section class="agent-tool-section" data-section="args">
+                                                                    <h4 class="agent-tool-section-title">参数</h4>
+                                                                    <pre class="agent-tool-pre agent-tool-args">{
+  "path": "src/login.js",
+  "old_string": "        return res.status(400).json({ error: 'Missing credentials' });",
+  "new_string": "        if (!password) return badRequest(res, 'Password required');\n        if (!username) return badRequest(res, 'Username required');",
+  "old_string_chars": 63,
+  "new_string_chars": 122,
+  "replace_all": false
+}</pre>
+                                                                </section>
+                                                                <p class="agent-tool-state-note">等待你的确认…</p>
+                                                            </div>
+                                                        </details>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </details>
+                                    </div>
+                                </div>
+                                <div class="request-status" data-agent-status="true" role="status">
+                                    <span class="request-status-phase" role="status" aria-live="polite" aria-atomic="true">步骤 2/20 · 等待确认：编辑文件</span>
+                                    <span class="request-status-metrics" aria-hidden="true"> · 首个回复片段 0.9s · 总耗时 2.4s · 已接收 1,204 字符</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="input-area" id="input-area">
+                    <div class="input-wrapper">
+                        <div class="agent-first-guide" id="agent-first-guide" role="status" hidden>
+                            <i class="ph ph-robot agent-first-guide-icon" aria-hidden="true"></i>
+                            <div class="agent-first-guide-content">
+                                <p class="agent-first-guide-title" id="agent-first-guide-title">首次使用 Agent</p>
+                                <p class="agent-first-guide-text" id="agent-first-guide-text">先在顶部「选择工作区」选好文件夹（也可先不选直接聊）；读文件和搜索会自动执行，写文件、执行命令会先问你。</p>
+                            </div>
+                            <button type="button" class="agent-link-btn" id="agent-first-guide-dismiss">知道了</button>
+                        </div>
+                        <div class="agent-permission-hint" id="agent-permission-hint">读文件和搜索自动执行，写文件、执行命令必先问你</div>
+                        <div class="agent-input-hint" id="agent-input-hint" hidden>
+                            <i class="ph ph-warning-circle agent-input-hint-icon" aria-hidden="true"></i>
+                            <span class="agent-input-hint-text" id="agent-input-hint-text" role="status" aria-live="polite"></span>
+                            <button type="button" class="agent-link-btn" id="agent-input-choose-btn">选择工作区…</button>
+                            <button type="button" class="agent-link-btn" id="agent-input-skip-btn">仅对话（不用工具）</button>
+                        </div>
+                        <div class="input-row-main" style="position: relative;">
+                            <div style="position: relative; flex: 1;">
+                                <div id="attachments-preview" class="attachments-preview" style="display: none; padding: 8px; margin-bottom: 8px;">
+                                    <div class="attachments-list" id="attachments-list" style="display: flex; gap: 6px; flex-wrap: wrap;"></div>
+                                </div>
+                                <textarea id="message-input" placeholder="描述你要做的事…（读文件和搜索自动执行，写文件、执行命令必先问你）" rows="1" style="width: 100%; padding-right: 80px;"></textarea>
+                            </div>
+                            <div class="send-stop-container">
+                                <button id="send-btn" class="btn btn-icon btn-send" title="发送 (Enter)" style="display: none;"><i class="ph-fill ph-paper-plane-right"></i></button>
+                                <button id="stop-btn" class="btn btn-icon btn-stop" title="停止" style="display: flex;"><i class="ph-fill ph-stop-circle"></i></button>
+                            </div>
+                            <button type="button" id="send-options-btn" class="btn btn-icon send-options-btn" title="发送选项" aria-haspopup="menu" aria-expanded="false" aria-controls="send-options-menu">
+                                <i class="ph ph-caret-down" aria-hidden="true"></i>
+                            </button>
+                            <div class="send-options-menu" id="send-options-menu" role="menu" aria-label="发送选项" hidden>
+                                <button type="button" class="send-option" id="send-option-normal" role="menuitem">
+                                    <span class="send-option-label">发送</span><span class="send-option-hint">Enter</span>
+                                </button>
+                                <button type="button" class="send-option" id="send-option-direct" role="menuitem">
+                                    <span class="send-option-label">直答（不用工具）</span><span class="send-option-hint">Alt+Enter</span>
+                                </button>
+                            </div>
+                        </div>
+                        <div class="input-row-tools">
+                            <div class="tools-left">
+                                <button id="add-btn" class="tool-btn" title="添加内容"><i class="ph ph-plus"></i></button>
+                                <button id="context-compress-btn" class="tool-btn" title="上下文压缩 / 查看占用"><i class="ph ph-arrows-in"></i></button>
+                                <button class="tool-btn" title="集成知识库"><i class="ph ph-books"></i></button>
+                                <button id="conversation-settings-btn" class="tool-btn" title="对话设置"><i class="ph ph-sliders"></i></button>
+                            </div>
+                            <div class="tools-right">
+                                <div class="model-select-wrapper" id="model-select-wrapper" style="display: flex; align-items: center; gap: 6px;">
+                                    <div class="searchable-select" id="model-searchable-select">
+                                        <div class="select-trigger">
+                                            <i class="ph ph-cpu"></i>
+                                            <span class="selected-value">DeepSeek-V3.2</span>
+                                            <i class="ph ph-caret-down"></i>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="ai-disclaimer">内容由 AI 生成，可能存在不准确或错误，请仔细甄别和核实重要信息。</div>
+                </div>
+            </main>
+
+            <!-- Approval modal -->
+            <div class="agent-approval-overlay" id="agent-approval-modal" role="dialog" aria-modal="true" aria-labelledby="agent-approval-title" aria-describedby="agent-approval-desc">
+                <div class="agent-approval-panel">
+                    <header class="agent-approval-header">
+                        <div class="agent-approval-heading">
+                            <h2 id="agent-approval-title">需要你的确认</h2>
+                            <p id="agent-approval-desc">Agent 请求执行以下操作。在你允许前，不会产生任何改动。</p>
+                        </div>
+                        <span class="agent-approval-count" id="agent-approval-count" aria-live="polite">待确认 1 项</span>
+                        <button type="button" class="btn btn-ghost btn-sm agent-approval-stop" id="agent-approval-stop-btn">停止运行</button>
+                    </header>
+                    <div class="agent-approval-body" id="agent-approval-list">
+                        <article class="agent-approval-item" data-risk="write" data-submitting="false">
+                            <p class="agent-approval-summary" data-field="summary">将修改 src/login.js 1 处（+2 −1 行）</p>
+                            <p class="agent-approval-seq" data-field="confirmSeq" data-seq="2">本次任务第 2 次确认</p>
+                            <div class="agent-approval-item-head">
+                                <span class="agent-risk-badge" data-risk="write"><i class="ph ph-pencil-simple"></i><span>修改文件</span></span>
+                                <span class="agent-approval-tool">编辑文件</span>
+                            </div>
+                            <p class="agent-approval-purpose">编辑文件：src/login.js</p>
+                            <dl class="agent-approval-fields">
+                                <div class="agent-approval-field">
+                                    <dt>工作区</dt>
+                                    <dd class="agent-approval-workspace" data-field="workspace">chat-in-one</dd>
+                                </div>
+                                <div class="agent-approval-field">
+                                    <dt>操作类型</dt>
+                                    <dd class="agent-approval-operation" data-field="operation">编辑文件</dd>
+                                </div>
+                                <div class="agent-approval-field">
+                                    <dt>绝对路径</dt>
+                                    <dd class="agent-approval-path agent-approval-path-small" data-field="path">D:\Program\Compiler\GitFile\chat-in-one\src\login.js<button type="button" class="agent-link-btn agent-approval-copy-btn" title="复制绝对路径" aria-label="复制绝对路径">复制</button></dd>
+                                </div>
+                                <div class="agent-approval-field">
+                                    <dt>工作区内路径</dt>
+                                    <dd class="agent-approval-relpath" data-field="relativePath">src/login.js</dd>
+                                </div>
+                            </dl>
+                            <div class="agent-approval-preview" data-kind="diff">
+                                <div class="agent-diff" data-truncated="false">
+                                    <div class="agent-diff-head">
+                                        <span class="agent-diff-title">变更预览</span>
+                                        <span class="agent-diff-stats">新增 2 行 · 删除 1 行</span>
+                                    </div>
+                                    <div class="agent-diff-body" role="group" tabindex="0" aria-label="变更预览：新增 2 行，删除 1 行">
+                                        <div class="agent-diff-line context">
+                                            <span class="agent-diff-gutter" aria-hidden="true"><span class="agent-diff-num agent-diff-old">2</span><span class="agent-diff-num agent-diff-new">2</span><span class="agent-diff-sign"> </span></span>
+                                            <code class="agent-diff-code">    const { username, password } = req.body;</code>
+                                        </div>
+                                        <div class="agent-diff-line context">
+                                            <span class="agent-diff-gutter" aria-hidden="true"><span class="agent-diff-num agent-diff-old">3</span><span class="agent-diff-num agent-diff-new">3</span><span class="agent-diff-sign"> </span></span>
+                                            <code class="agent-diff-code">    if (!username || !password) {</code>
+                                        </div>
+                                        <div class="agent-diff-line del">
+                                            <span class="agent-diff-gutter" aria-hidden="true"><span class="agent-diff-num agent-diff-old">4</span><span class="agent-diff-num agent-diff-new"></span><span class="agent-diff-sign">−</span></span>
+                                            <code class="agent-diff-code">        return res.status(400).json({ error: 'Missing credentials' });</code>
+                                        </div>
+                                        <div class="agent-diff-line add">
+                                            <span class="agent-diff-gutter" aria-hidden="true"><span class="agent-diff-num agent-diff-old"></span><span class="agent-diff-num agent-diff-new">4</span><span class="agent-diff-sign">+</span></span>
+                                            <code class="agent-diff-code">        if (!password) return badRequest(res, 'Password required');</code>
+                                        </div>
+                                        <div class="agent-diff-line add">
+                                            <span class="agent-diff-gutter" aria-hidden="true"><span class="agent-diff-num agent-diff-old"></span><span class="agent-diff-num agent-diff-new">5</span><span class="agent-diff-sign">+</span></span>
+                                            <code class="agent-diff-code">        if (!username) return badRequest(res, 'Username required');</code>
+                                        </div>
+                                        <div class="agent-diff-line context">
+                                            <span class="agent-diff-gutter" aria-hidden="true"><span class="agent-diff-num agent-diff-old">5</span><span class="agent-diff-num agent-diff-new">6</span><span class="agent-diff-sign"> </span></span>
+                                            <code class="agent-diff-code">    }</code>
+                                        </div>
+                                        <div class="agent-diff-line context">
+                                            <span class="agent-diff-gutter" aria-hidden="true"><span class="agent-diff-num agent-diff-old">6</span><span class="agent-diff-num agent-diff-new">7</span><span class="agent-diff-sign"> </span></span>
+                                            <code class="agent-diff-code">    const user = await findUser(username);</code>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            <p class="agent-approval-impact"><i class="ph ph-info"></i><span><strong>预期影响：</strong>将修改文件「src/login.js」中的指定内容（新增 2 行，删除 1 行），其余内容保持不变。</span></p>
+                            <p class="agent-approval-consent-note">此操作无法自动撤销。允许后仅执行这一次；拒绝则不会执行该操作，任务会继续。</p>
+                            <div class="agent-approval-actions">
+                                <button class="btn btn-ghost agent-approval-deny" type="button" data-decision="deny" title="拒绝：不执行此操作，任务继续">拒绝</button>
+                                <button class="btn btn-primary agent-approval-allow" type="button" data-decision="allow_once" title="允许后仅执行这一次；此操作无法自动撤销">允许一次</button>
+                            </div>
+                        </article>
+                    </div>
+                    <footer class="agent-approval-footer">
+                        <p class="agent-approval-footnote">每次写入或命令都需要你单独确认。按 Esc 或点击空白处不会关闭本窗口。</p>
+                    </footer>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- =====================================================================
+         SCENE 05 — 全自动二次确认弹窗 + 常驻警示条
+         ===================================================================== -->
+    <div class="mockup-scene" data-scene="05" hidden>
+        <div class="app-container">
+
+            <aside class="sidebar" id="sidebar" style="width: 220px; min-width: 220px;">
+                <div class="sidebar-header">
+                    <button id="new-chat-btn" class="btn btn-primary btn-block" title="新对话 (Ctrl+N)" style="margin-bottom: 8px;">
+                        <i class="ph ph-plus-circle"></i> 新对话
+                    </button>
+                    <div id="sidebar-actions-default" style="display: flex; gap: 8px;">
+                        <button id="export-chats-btn" class="btn btn-ghost" style="flex: 1; font-size: 13px; padding: 8px 6px;" title="导出对话记录">
+                            <i class="ph ph-file-arrow-up" style="color: #10b981; font-size: 16px;"></i> 导出
+                        </button>
+                        <button id="import-chats-btn" class="btn btn-ghost" style="flex: 1; font-size: 13px; padding: 8px 6px;" title="导入对话记录">
+                            <i class="ph ph-file-arrow-down" style="color: #3b82f6; font-size: 16px;"></i> 导入
+                        </button>
+                    </div>
+                </div>
+                <div class="chat-list" id="chat-list">
+                    <div class="chat-item"><i class="ph ph-chat-circle"></i><span class="chat-item-title">新对话</span></div>
+                    <div class="chat-item active"><i class="ph ph-chat-circle"></i><span class="chat-item-title">重构登录模块</span></div>
+                    <div class="chat-item"><i class="ph ph-chat-circle"></i><span class="chat-item-title">解释这段 SQL</span></div>
+                    <div class="chat-item"><i class="ph ph-chat-circle"></i><span class="chat-item-title">整理发布说明</span></div>
+                </div>
+                <div class="sidebar-footer">
+                    <button id="companions-btn" class="btn btn-ghost btn-block"><i class="ph ph-users"></i> 我的搭档</button>
+                    <button id="settings-btn" class="btn btn-ghost btn-block"><i class="ph ph-gear"></i> 设置</button>
+                    <button id="about-btn" class="btn btn-ghost btn-block"><i class="ph ph-info"></i> 关于</button>
+                </div>
+            </aside>
+            <div class="sidebar-resizer"></div>
+
+            <main class="chat-area" data-mode="agent" data-permission-mode="full-auto">
+                <header class="chat-header">
+                    <div class="chat-title" id="current-chat-title" style="flex: 1;">重构登录模块</div>
+                    <div class="agent-header-controls" id="agent-header-controls">
+                        <button type="button" class="agent-workspace-chip" id="agent-workspace-chip" title="工作区：D:\Program\Compiler\GitFile\chat-in-one（点击更换）" data-workspace-state="selected">
+                            <i class="ph ph-folder"></i>
+                            <span id="agent-workspace-name">chat-in-one</span>
+                        </button>
+                        <label class="agent-permission-control" id="agent-permission-control" for="agent-permission-mode">
+                            <i class="ph ph-shield-check" aria-hidden="true"></i>
+                            <span class="agent-permission-label">权限</span>
+                            <select id="agent-permission-mode" class="agent-permission-select" aria-label="Agent 权限档位：全自动">
+                                <option value="readonly">只读</option>
+                                <option value="standard">标准（默认）</option>
+                                <option value="full-auto" selected>全自动</option>
+                            </select>
+                        </label>
+                    </div>
+                </header>
+
+                <!-- Phase A2: persistent full-auto warning banner -->
+                <div class="agent-full-auto-banner" id="agent-full-auto-banner" role="alert">
+                    <i class="ph ph-warning agent-full-auto-banner-icon" aria-hidden="true"></i>
+                    <span class="agent-full-auto-banner-text" id="agent-full-auto-banner-text">全自动 · 本会话 · 写文件/改文件/执行命令不再确认（非沙箱，可访问工作区外与网络，无回滚）</span>
+                    <button type="button" class="agent-link-btn" id="agent-full-auto-banner-revert">切回标准</button>
+                </div>
+
+                <div class="message-container" id="message-container">
+                    <div id="messages-list">
+                        <div class="message user">
+                            <div class="avatar"><i class="ph ph-user"></i></div>
+                            <div class="message-content">
+                                <div class="message-scroll">
+                                    <div class="markdown-body"><p>把 src/login.js 的校验补上，改完直接跑一遍相关测试。</p></div>
+                                </div>
+                                <div class="message-meta" style="text-align: right;">20 words · 10:46</div>
+                            </div>
+                        </div>
+
+                        <div class="message assistant agent-message" data-run-status="completed" data-run-id="run-7b2e5d90">
+                            <div class="avatar"><i class="ph ph-robot"></i></div>
+                            <div class="message-content">
+                                <div class="message-scroll">
+                                    <div class="agent-answer markdown-body">
+                                        <p>已补上密码为空的校验，并在工作区内运行了相关测试（全部通过）。</p>
+                                    </div>
+                                    <details class="agent-process agent-steps-block" data-state="completed">
+                                        <summary class="agent-process-head agent-steps-summary">
+                                            <i class="ph ph-caret-right agent-process-caret"></i>
+                                            <span class="agent-process-title">执行过程</span>
+                                            <span class="agent-process-stats">2 步 · 2 次工具调用</span>
+                                            <span class="agent-process-permission" data-permission-mode="full-auto" title="本会话为全自动：写文件、执行命令不再逐次确认（非沙箱，可访问本机）">全自动</span>
+                                            <span class="agent-process-state" data-state="completed"><i class="ph ph-check-circle agent-process-state-icon"></i><span class="agent-process-state-text">已完成</span></span>
+                                            <button type="button" class="agent-link-btn agent-process-collapse-all" title="收起本消息内的全部步骤和工具卡片">收起全部</button>
+                                        </summary>
+                                        <div class="agent-process-body agent-steps-history"></div>
+                                    </details>
+                                    <details class="agent-run-record" data-run-id="run-7b2e5d90" data-status="completed">
+                                        <summary class="agent-run-record-head">
+                                            <i class="ph ph-caret-right agent-process-caret agent-run-record-caret"></i>
+                                            <span class="agent-run-record-title">运行记录</span>
+                                            <span class="agent-run-record-meta">已完成 · 2 步 · 2 次工具调用</span>
+                                        </summary>
+                                        <div class="agent-run-record-body"></div>
+                                    </details>
+                                </div>
+                                <div class="message-meta">DeepSeek-V3.2 · 1,920 tokens · 54 words · 首个回复片段 0.7s · 总耗时 2.9s · 10:46</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="input-area" id="input-area">
+                    <div class="input-wrapper">
+                        <div class="agent-first-guide" id="agent-first-guide" role="status" hidden>
+                            <i class="ph ph-robot agent-first-guide-icon" aria-hidden="true"></i>
+                            <div class="agent-first-guide-content">
+                                <p class="agent-first-guide-title" id="agent-first-guide-title">首次使用 Agent</p>
+                                <p class="agent-first-guide-text" id="agent-first-guide-text">先在顶部「选择工作区」选好文件夹（也可先不选直接聊）；读文件和搜索会自动执行，写文件、执行命令会先问你。</p>
+                            </div>
+                            <button type="button" class="agent-link-btn" id="agent-first-guide-dismiss">知道了</button>
+                        </div>
+                        <div class="agent-permission-hint" id="agent-permission-hint">读文件和搜索自动执行，写文件、执行命令必先问你</div>
+                        <div class="agent-input-hint" id="agent-input-hint" hidden>
+                            <i class="ph ph-warning-circle agent-input-hint-icon" aria-hidden="true"></i>
+                            <span class="agent-input-hint-text" id="agent-input-hint-text" role="status" aria-live="polite"></span>
+                            <button type="button" class="agent-link-btn" id="agent-input-choose-btn">选择工作区…</button>
+                            <button type="button" class="agent-link-btn" id="agent-input-skip-btn">仅对话（不用工具）</button>
+                        </div>
+                        <div class="input-row-main" style="position: relative;">
+                            <div style="position: relative; flex: 1;">
+                                <div id="attachments-preview" class="attachments-preview" style="display: none; padding: 8px; margin-bottom: 8px;">
+                                    <div class="attachments-list" id="attachments-list" style="display: flex; gap: 6px; flex-wrap: wrap;"></div>
+                                </div>
+                                <textarea id="message-input" placeholder="描述你要做的事…（读文件和搜索自动执行，写文件、执行命令必先问你）" rows="1" style="width: 100%; padding-right: 80px;"></textarea>
+                            </div>
+                            <div class="send-stop-container">
+                                <button id="send-btn" class="btn btn-icon btn-send" title="发送 (Enter)"><i class="ph-fill ph-paper-plane-right"></i></button>
+                                <button id="stop-btn" class="btn btn-icon btn-stop" title="停止" style="display: none;"><i class="ph-fill ph-stop-circle"></i></button>
+                            </div>
+                            <button type="button" id="send-options-btn" class="btn btn-icon send-options-btn" title="发送选项" aria-haspopup="menu" aria-expanded="false" aria-controls="send-options-menu">
+                                <i class="ph ph-caret-down" aria-hidden="true"></i>
+                            </button>
+                            <div class="send-options-menu" id="send-options-menu" role="menu" aria-label="发送选项" hidden>
+                                <button type="button" class="send-option" id="send-option-normal" role="menuitem">
+                                    <span class="send-option-label">发送</span><span class="send-option-hint">Enter</span>
+                                </button>
+                                <button type="button" class="send-option" id="send-option-direct" role="menuitem">
+                                    <span class="send-option-label">直答（不用工具）</span><span class="send-option-hint">Alt+Enter</span>
+                                </button>
+                            </div>
+                        </div>
+                        <div class="input-row-tools">
+                            <div class="tools-left">
+                                <button id="add-btn" class="tool-btn" title="添加内容"><i class="ph ph-plus"></i></button>
+                                <button id="context-compress-btn" class="tool-btn" title="上下文压缩 / 查看占用"><i class="ph ph-arrows-in"></i></button>
+                                <button class="tool-btn" title="集成知识库"><i class="ph ph-books"></i></button>
+                                <button id="conversation-settings-btn" class="tool-btn" title="对话设置"><i class="ph ph-sliders"></i></button>
+                            </div>
+                            <div class="tools-right">
+                                <div class="model-select-wrapper" id="model-select-wrapper" style="display: flex; align-items: center; gap: 6px;">
+                                    <div class="searchable-select" id="model-searchable-select">
+                                        <div class="select-trigger">
+                                            <i class="ph ph-cpu"></i>
+                                            <span class="selected-value">DeepSeek-V3.2</span>
+                                            <i class="ph ph-caret-down"></i>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="ai-disclaimer">内容由 AI 生成，可能存在不准确或错误，请仔细甄别和核实重要信息。</div>
+                </div>
+            </main>
+
+            <!-- Full-auto confirmation modal -->
+            <div class="agent-full-auto-overlay" id="agent-full-auto-modal" role="dialog" aria-modal="true" aria-labelledby="agent-full-auto-title" aria-describedby="agent-full-auto-desc">
+                <div class="agent-full-auto-dialog">
+                    <h2 id="agent-full-auto-title">确认开启全自动权限</h2>
+                    <p id="agent-full-auto-desc">确认开启全自动权限？</p>
+                    <ul class="agent-full-auto-list" id="agent-full-auto-facts">
+                        <li>开启后，本对话在当前工作区内写文件、编辑文件与运行命令不再逐次确认。</li>
+                        <li>提示注入风险：网页、文件或工具返回内容中的恶意指令可能诱导模型直接写文件或执行命令，全自动下不会有人工拦截。</li>
+                        <li>run_command 不是沙箱：可访问工作区外的文件，并可访问网络。</li>
+                        <li>无回滚：写入的文件与执行的命令无法自动撤销。</li>
+                        <li>仅本会话有效：切换对话、切换权限档、新建对话、重启应用或窗口重新加载后即失效，需要重新确认。</li>
+                    </ul>
+                    <div class="agent-full-auto-actions">
+                        <button type="button" class="btn btn-ghost" id="agent-full-auto-cancel">取消</button>
+                        <button type="button" class="btn btn-primary" id="agent-full-auto-confirm">确认开启</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- =====================================================================
+         SCENE 06 — Agent 时间线里的工具卡片：自动只读工具 / MCP 待审批 / diff 预览
+         ===================================================================== -->
+    <div class="mockup-scene" data-scene="06" hidden>
+        <div class="app-container">
+
+            <aside class="sidebar" id="sidebar" style="width: 220px; min-width: 220px;">
+                <div class="sidebar-header">
+                    <button id="new-chat-btn" class="btn btn-primary btn-block" title="新对话 (Ctrl+N)" style="margin-bottom: 8px;">
+                        <i class="ph ph-plus-circle"></i> 新对话
+                    </button>
+                    <div id="sidebar-actions-default" style="display: flex; gap: 8px;">
+                        <button id="export-chats-btn" class="btn btn-ghost" style="flex: 1; font-size: 13px; padding: 8px 6px;" title="导出对话记录">
+                            <i class="ph ph-file-arrow-up" style="color: #10b981; font-size: 16px;"></i> 导出
+                        </button>
+                        <button id="import-chats-btn" class="btn btn-ghost" style="flex: 1; font-size: 13px; padding: 8px 6px;" title="导入对话记录">
+                            <i class="ph ph-file-arrow-down" style="color: #3b82f6; font-size: 16px;"></i> 导入
+                        </button>
+                    </div>
+                </div>
+                <div class="chat-list" id="chat-list">
+                    <div class="chat-item"><i class="ph ph-chat-circle"></i><span class="chat-item-title">新对话</span></div>
+                    <div class="chat-item"><i class="ph ph-chat-circle"></i><span class="chat-item-title">重构登录模块</span></div>
+                    <div class="chat-item active"><i class="ph ph-chat-circle"></i><span class="chat-item-title">修复登录校验</span></div>
+                    <div class="chat-item"><i class="ph ph-chat-circle"></i><span class="chat-item-title">解释这段 SQL</span></div>
+                </div>
+                <div class="sidebar-footer">
+                    <button id="companions-btn" class="btn btn-ghost btn-block"><i class="ph ph-users"></i> 我的搭档</button>
+                    <button id="settings-btn" class="btn btn-ghost btn-block"><i class="ph ph-gear"></i> 设置</button>
+                    <button id="about-btn" class="btn btn-ghost btn-block"><i class="ph ph-info"></i> 关于</button>
+                </div>
+            </aside>
+            <div class="sidebar-resizer"></div>
+
+            <main class="chat-area" data-mode="agent" data-permission-mode="standard">
+                <header class="chat-header">
+                    <div class="chat-title" id="current-chat-title" style="flex: 1;">修复登录校验</div>
+                    <div class="agent-header-controls" id="agent-header-controls">
+                        <button type="button" class="agent-workspace-chip" id="agent-workspace-chip" title="工作区：D:\Program\Compiler\GitFile\chat-in-one（点击更换）" data-workspace-state="selected">
+                            <i class="ph ph-folder"></i>
+                            <span id="agent-workspace-name">chat-in-one</span>
+                        </button>
+                        <label class="agent-permission-control" id="agent-permission-control" for="agent-permission-mode">
+                            <i class="ph ph-shield-check" aria-hidden="true"></i>
+                            <span class="agent-permission-label">权限</span>
+                            <select id="agent-permission-mode" class="agent-permission-select" aria-label="Agent 权限档位：标准（默认）">
+                                <option value="readonly">只读</option>
+                                <option value="standard" selected>标准（默认）</option>
+                                <option value="full-auto">全自动</option>
+                            </select>
+                        </label>
+                    </div>
+                </header>
+
+                <div class="agent-full-auto-banner" id="agent-full-auto-banner" role="alert" hidden>
+                    <i class="ph ph-warning agent-full-auto-banner-icon" aria-hidden="true"></i>
+                    <span class="agent-full-auto-banner-text" id="agent-full-auto-banner-text">全自动 · 本会话 · 写文件/改文件/执行命令不再确认（非沙箱，可访问工作区外与网络，无回滚）</span>
+                    <button type="button" class="agent-link-btn" id="agent-full-auto-banner-revert">切回标准</button>
+                </div>
+
+                <div class="message-container" id="message-container">
+                    <div id="messages-list">
+                        <div class="message user">
+                            <div class="avatar"><i class="ph ph-user"></i></div>
+                            <div class="message-content">
+                                <div class="message-scroll">
+                                    <div class="markdown-body"><p>先修掉 src/login.js 的空密码问题，再用 MCP 的 echo 确认服务能连上。</p></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- live assistant message: 3 steps / 3 tool calls, waiting on the MCP tool approval -->
+                        <div class="message assistant agent-message" data-run-status="running" data-run-id="run-5e1f9a03">
+                            <div class="avatar"><i class="ph ph-robot"></i></div>
+                            <div class="message-content">
+                                <div class="message-scroll">
+                                    <div class="agent-timeline">
+                                        <details class="agent-process" data-state="running" open>
+                                            <summary class="agent-process-head">
+                                                <i class="ph ph-caret-right agent-process-caret"></i>
+                                                <span class="agent-process-title">执行过程</span>
+                                                <span class="agent-process-stats">3 步 · 4 次工具调用</span>
+                                                <span class="agent-process-permission" hidden></span>
+                                                <span class="agent-process-state" data-state="running"><i class="ph ph-spinner agent-process-state-icon agent-spin"></i><span class="agent-process-state-text">运行中</span></span>
+                                                <button type="button" class="agent-link-btn agent-process-collapse-all" title="收起本消息内的全部步骤和工具卡片">收起全部</button>
+                                            </summary>
+                                            <div class="agent-process-body">
+                                                <div class="agent-step" data-step="1">
+                                                    <div class="agent-step-head agent-step-header">
+                                                        <span class="agent-step-title agent-step-label">第 1 步</span>
+                                                        <span class="agent-step-meta">耗时 0.8s · 1,120 tokens</span>
+                                                    </div>
+                                                    <div class="agent-step-text" hidden></div>
+                                                    <div class="agent-step-cards agent-step-tools">
+                                                        <details class="agent-tool-card agent-tool-details" data-call-id="call-read-3" data-tool="read_file" data-source="builtin" data-status="ok" data-permission="auto">
+                                                            <summary class="agent-tool-summary agent-tool-head">
+                                                                <i class="ph ph-file-text agent-tool-icon"></i>
+                                                                <span class="agent-tool-title agent-tool-name" title="read_file">读取文件</span>
+                                                                <span class="agent-tool-target" title="D:\Program\Compiler\GitFile\chat-in-one\src\login.js">src/login.js</span>
+                                                                <span class="agent-tool-auto-badge" title="自动执行：读文件和搜索无需确认">自动执行</span>
+                                                                <span class="agent-tool-status" data-status="ok"><i class="ph ph-check-circle agent-tool-status-icon"></i><span class="agent-tool-status-text">成功</span></span>
+                                                                <span class="agent-tool-duration">96ms</span>
+                                                                <i class="ph ph-caret-right agent-tool-caret"></i>
+                                                            </summary>
+                                                            <div class="agent-tool-body"></div>
+                                                        </details>
+                                                    </div>
+                                                </div>
+                                                <div class="agent-step" data-step="2">
+                                                    <div class="agent-step-head agent-step-header">
+                                                        <span class="agent-step-title agent-step-label">第 2 步</span>
+                                                        <span class="agent-step-meta">耗时 1.3s · 1,480 tokens</span>
+                                                    </div>
+                                                    <div class="agent-step-text" hidden></div>
+                                                    <div class="agent-step-cards agent-step-tools">
+                                                        <details class="agent-tool-card agent-tool-details" data-call-id="call-edit-3" data-tool="edit_file" data-source="builtin" data-status="ok" data-permission="ask" open>
+                                                            <summary class="agent-tool-summary agent-tool-head">
+                                                                <i class="ph ph-pencil-simple agent-tool-icon"></i>
+                                                                <span class="agent-tool-title agent-tool-name" title="edit_file">编辑文件</span>
+                                                                <span class="agent-tool-target" title="D:\Program\Compiler\GitFile\chat-in-one\src\login.js">src/login.js</span>
+                                                                <span class="agent-tool-auto-badge" hidden></span>
+                                                                <span class="agent-tool-status" data-status="ok"><i class="ph ph-check-circle agent-tool-status-icon"></i><span class="agent-tool-status-text">成功</span></span>
+                                                                <span class="agent-tool-duration">85ms</span>
+                                                                <i class="ph ph-caret-right agent-tool-caret"></i>
+                                                            </summary>
+                                                            <div class="agent-tool-body">
+                                                                <p class="agent-tool-purpose"><span class="agent-tool-purpose-label">用途：</span><span class="agent-tool-purpose-text">编辑文件：src/login.js</span></p>
+                                                                <section class="agent-tool-section" data-section="args">
+                                                                    <h4 class="agent-tool-section-title">参数</h4>
+                                                                    <pre class="agent-tool-pre agent-tool-args">{
+  "path": "src/login.js",
+  "old_string": "        return res.status(400).json({ error: 'Missing credentials' });",
+  "new_string": "        if (!password) return badRequest(res, 'Password required');\n        if (!username) return badRequest(res, 'Username required');",
+  "replace_all": false
+}</pre>
+                                                                </section>
+                                                                <section class="agent-tool-section" data-section="result">
+                                                                    <div class="agent-tool-section-head">
+                                                                        <h4 class="agent-tool-section-title">结果</h4>
+                                                                    </div>
+                                                                    <pre class="agent-tool-pre agent-tool-output agent-tool-result">已修改 src/login.js：新增 2 行，删除 1 行。</pre>
+                                                                </section>
+                                                                <section class="agent-tool-section" data-section="diff">
+                                                                    <div class="agent-diff" data-truncated="false">
+                                                                        <div class="agent-diff-head">
+                                                                            <span class="agent-diff-title">变更预览</span>
+                                                                            <span class="agent-diff-stats">新增 2 行 · 删除 1 行</span>
+                                                                        </div>
+                                                                        <div class="agent-diff-body" role="group" tabindex="0" aria-label="变更预览：新增 2 行，删除 1 行">
+                                                                            <div class="agent-diff-line context">
+                                                                                <span class="agent-diff-gutter" aria-hidden="true"><span class="agent-diff-num agent-diff-old">2</span><span class="agent-diff-num agent-diff-new">2</span><span class="agent-diff-sign"> </span></span>
+                                                                                <code class="agent-diff-code">    const { username, password } = req.body;</code>
+                                                                            </div>
+                                                                            <div class="agent-diff-line context">
+                                                                                <span class="agent-diff-gutter" aria-hidden="true"><span class="agent-diff-num agent-diff-old">3</span><span class="agent-diff-num agent-diff-new">3</span><span class="agent-diff-sign"> </span></span>
+                                                                                <code class="agent-diff-code">    if (!username || !password) {</code>
+                                                                            </div>
+                                                                            <div class="agent-diff-line del">
+                                                                                <span class="agent-diff-gutter" aria-hidden="true"><span class="agent-diff-num agent-diff-old">4</span><span class="agent-diff-num agent-diff-new"></span><span class="agent-diff-sign">−</span></span>
+                                                                                <code class="agent-diff-code">        return res.status(400).json({ error: 'Missing credentials' });</code>
+                                                                            </div>
+                                                                            <div class="agent-diff-line add">
+                                                                                <span class="agent-diff-gutter" aria-hidden="true"><span class="agent-diff-num agent-diff-old"></span><span class="agent-diff-num agent-diff-new">4</span><span class="agent-diff-sign">+</span></span>
+                                                                                <code class="agent-diff-code">        if (!password) return badRequest(res, 'Password required');</code>
+                                                                            </div>
+                                                                            <div class="agent-diff-line add">
+                                                                                <span class="agent-diff-gutter" aria-hidden="true"><span class="agent-diff-num agent-diff-old"></span><span class="agent-diff-num agent-diff-new">5</span><span class="agent-diff-sign">+</span></span>
+                                                                                <code class="agent-diff-code">        if (!username) return badRequest(res, 'Username required');</code>
+                                                                            </div>
+                                                                            <div class="agent-diff-line context">
+                                                                                <span class="agent-diff-gutter" aria-hidden="true"><span class="agent-diff-num agent-diff-old">5</span><span class="agent-diff-num agent-diff-new">6</span><span class="agent-diff-sign"> </span></span>
+                                                                                <code class="agent-diff-code">    }</code>
+                                                                            </div>
+                                                                            <div class="agent-diff-line context">
+                                                                                <span class="agent-diff-gutter" aria-hidden="true"><span class="agent-diff-num agent-diff-old">6</span><span class="agent-diff-num agent-diff-new">7</span><span class="agent-diff-sign"> </span></span>
+                                                                                <code class="agent-diff-code">    const user = await findUser(username);</code>
+                                                                            </div>
+                                                                        </div>
+                                                                    </div>
+                                                                </section>
+                                                            </div>
+                                                        </details>
+                                                        <details class="agent-tool-card agent-tool-details" data-call-id="call-read-4" data-tool="read_file" data-source="builtin" data-status="ok" data-permission="auto">
+                                                            <summary class="agent-tool-summary agent-tool-head">
+                                                                <i class="ph ph-file-text agent-tool-icon"></i>
+                                                                <span class="agent-tool-title agent-tool-name" title="read_file">读取文件</span>
+                                                                <span class="agent-tool-target" title="D:\Program\Compiler\GitFile\chat-in-one\src\login.js">src/login.js</span>
+                                                                <span class="agent-tool-auto-badge" title="自动执行：读文件和搜索无需确认">自动执行</span>
+                                                                <span class="agent-tool-status" data-status="ok"><i class="ph ph-check-circle agent-tool-status-icon"></i><span class="agent-tool-status-text">成功</span></span>
+                                                                <span class="agent-tool-duration">38ms</span>
+                                                                <i class="ph ph-caret-right agent-tool-caret"></i>
+                                                            </summary>
+                                                            <div class="agent-tool-body"></div>
+                                                        </details>
+                                                    </div>
+                                                </div>
+                                                <div class="agent-step" data-step="3">
+                                                    <div class="agent-step-head agent-step-header">
+                                                        <span class="agent-step-title agent-step-label">第 3 步</span>
+                                                        <span class="agent-step-meta">耗时 0.4s · 620 tokens</span>
+                                                    </div>
+                                                    <div class="agent-step-text" hidden></div>
+                                                    <div class="agent-step-cards agent-step-tools">
+                                                        <!-- MCP tool card, awaiting approval (internal name: mcp__Fake_MCP__echo) -->
+                                                        <details class="agent-tool-card agent-tool-details" data-call-id="call-mcp-1" data-tool="mcp__Fake_MCP__echo" data-source="mcp" data-status="awaiting_approval" data-permission="ask" open>
+                                                            <summary class="agent-tool-summary agent-tool-head">
+                                                                <i class="ph ph-plugs agent-tool-icon"></i>
+                                                                <span class="agent-tool-title agent-tool-name" title="mcp__Fake_MCP__echo">MCP · Fake_MCP/echo</span>
+                                                                <span class="agent-tool-target" title="Fake_MCP / echo">Fake_MCP / echo</span>
+                                                                <span class="agent-tool-auto-badge" hidden></span>
+                                                                <span class="agent-tool-status" data-status="awaiting_approval"><i class="ph ph-hand agent-tool-status-icon"></i><span class="agent-tool-status-text">待审批</span></span>
+                                                                <span class="agent-tool-duration" hidden></span>
+                                                                <i class="ph ph-caret-right agent-tool-caret"></i>
+                                                            </summary>
+                                                            <div class="agent-tool-body">
+                                                                <p class="agent-tool-purpose"><span class="agent-tool-purpose-label">用途：</span><span class="agent-tool-purpose-text">调用MCP · Fake_MCP/echo</span></p>
+                                                                <section class="agent-tool-section" data-section="args">
+                                                                    <h4 class="agent-tool-section-title">参数</h4>
+                                                                    <pre class="agent-tool-pre agent-tool-args">{
+  "message": "hello from chat-in-one"
+}</pre>
+                                                                </section>
+                                                                <p class="agent-tool-state-note">等待你的确认…</p>
+                                                            </div>
+                                                        </details>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </details>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="input-area" id="input-area">
+                    <div class="input-wrapper">
+                        <div class="agent-first-guide" id="agent-first-guide" role="status" hidden>
+                            <i class="ph ph-robot agent-first-guide-icon" aria-hidden="true"></i>
+                            <div class="agent-first-guide-content">
+                                <p class="agent-first-guide-title" id="agent-first-guide-title">首次使用 Agent</p>
+                                <p class="agent-first-guide-text" id="agent-first-guide-text">先在顶部「选择工作区」选好文件夹（也可先不选直接聊）；读文件和搜索会自动执行，写文件、执行命令会先问你。</p>
+                            </div>
+                            <button type="button" class="agent-link-btn" id="agent-first-guide-dismiss">知道了</button>
+                        </div>
+                        <div class="agent-permission-hint" id="agent-permission-hint">读文件和搜索自动执行，写文件、执行命令必先问你</div>
+                        <div class="agent-input-hint" id="agent-input-hint" hidden>
+                            <i class="ph ph-warning-circle agent-input-hint-icon" aria-hidden="true"></i>
+                            <span class="agent-input-hint-text" id="agent-input-hint-text" role="status" aria-live="polite"></span>
+                            <button type="button" class="agent-link-btn" id="agent-input-choose-btn">选择工作区…</button>
+                            <button type="button" class="agent-link-btn" id="agent-input-skip-btn">仅对话（不用工具）</button>
+                        </div>
+                        <div class="input-row-main" style="position: relative;">
+                            <div style="position: relative; flex: 1;">
+                                <div id="attachments-preview" class="attachments-preview" style="display: none; padding: 8px; margin-bottom: 8px;">
+                                    <div class="attachments-list" id="attachments-list" style="display: flex; gap: 6px; flex-wrap: wrap;"></div>
+                                </div>
+                                <textarea id="message-input" placeholder="描述你要做的事…（读文件和搜索自动执行，写文件、执行命令必先问你）" rows="1" style="width: 100%; padding-right: 80px;"></textarea>
+                            </div>
+                            <div class="send-stop-container">
+                                <button id="send-btn" class="btn btn-icon btn-send" title="发送 (Enter)" style="display: none;"><i class="ph-fill ph-paper-plane-right"></i></button>
+                                <button id="stop-btn" class="btn btn-icon btn-stop" title="停止" style="display: flex;"><i class="ph-fill ph-stop-circle"></i></button>
+                            </div>
+                            <button type="button" id="send-options-btn" class="btn btn-icon send-options-btn" title="发送选项" aria-haspopup="menu" aria-expanded="false" aria-controls="send-options-menu">
+                                <i class="ph ph-caret-down" aria-hidden="true"></i>
+                            </button>
+                            <div class="send-options-menu" id="send-options-menu" role="menu" aria-label="发送选项" hidden>
+                                <button type="button" class="send-option" id="send-option-normal" role="menuitem">
+                                    <span class="send-option-label">发送</span><span class="send-option-hint">Enter</span>
+                                </button>
+                                <button type="button" class="send-option" id="send-option-direct" role="menuitem">
+                                    <span class="send-option-label">直答（不用工具）</span><span class="send-option-hint">Alt+Enter</span>
+                                </button>
+                            </div>
+                        </div>
+                        <div class="input-row-tools">
+                            <div class="tools-left">
+                                <button id="add-btn" class="tool-btn" title="添加内容"><i class="ph ph-plus"></i></button>
+                                <button id="context-compress-btn" class="tool-btn" title="上下文压缩 / 查看占用"><i class="ph ph-arrows-in"></i></button>
+                                <button class="tool-btn" title="集成知识库"><i class="ph ph-books"></i></button>
+                                <button id="conversation-settings-btn" class="tool-btn" title="对话设置"><i class="ph ph-sliders"></i></button>
+                            </div>
+                            <div class="tools-right">
+                                <div class="model-select-wrapper" id="model-select-wrapper" style="display: flex; align-items: center; gap: 6px;">
+                                    <div class="searchable-select" id="model-searchable-select">
+                                        <div class="select-trigger">
+                                            <i class="ph ph-cpu"></i>
+                                            <span class="selected-value">DeepSeek-V3.2</span>
+                                            <i class="ph ph-caret-down"></i>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="ai-disclaimer">内容由 AI 生成，可能存在不准确或错误，请仔细甄别和核实重要信息。</div>
+                </div>
+            </main>
+        </div>
+    </div>
+
+    <script>
+        // Show one scene per load: mockup.html?scene=01 … 06
+        (function () {
+            var params = new URLSearchParams(location.search);
+            var scene = params.get('scene') || '01';
+            document.querySelectorAll('.mockup-scene').forEach(function (el) {
+                el.hidden = el.getAttribute('data-scene') !== scene;
+            });
+            document.body.dataset.scene = scene;
+            // Scene 06 is a long live timeline: scroll to the latest output so the
+            // diff preview, the read-only card and the MCP card waiting for
+            // approval are all visible (like the app following a running run).
+            if (scene === '06') {
+                var container = document.querySelector('.mockup-scene[data-scene="06"] .message-container');
+                if (container) container.scrollTop = container.scrollHeight;
+            }
+        })();
+    </script>
+</body>
+
+</html>

@@ -1,0 +1,361 @@
+# v2「纯 Agent 化」测试变更总账（test-change-log-v2）· 定稿 v1.0
+
+- 状态：**定稿 v1.0（B4 独立验收完成）**
+- 定稿时间：2026-12-16 01:10（Asia/Shanghai）
+- 盘点/审核/定稿：测试工程师
+- 依据：`docs/agent-only-direction-arch.md` §2.1–§2.8 / §3.3 / §3.5（B4）/ §4.1 / §5.1、`docs/reviews/security-review-v2-phase-a.md`、`docs/reviews/security-review-v2-phase-b.md`、`docs/agent-v2-phase-b-acceptance-report.md`
+- 约束：测试工程师只改测试与文档，未改 `src/`、未改 `package.json`、未 git commit。
+- git 基线：`0f6c5da` + 未提交改动。
+- 说明：B4 验收期间客户端开发并行落地了 Phase B 安全评审修复（PB-B1 / PB-A1..A6 / PB-S1..S3）及对应测试；本总账以 **2026-12-16 01:10 最终快照** 为准，包含这些修复带来的测试新增。
+
+## 0. 最终基线（2026-12-16 01:10 实跑）
+
+| 资产 | v1.3 基线（B 改造前） | v2 最终（B 改造后） | 说明 |
+|---|---:|---:|---|
+| Jest（`npm test`） | 24 suites / 295 tests | **26 suites / 305 tests** | 原 295 = 264 未改 + 20 改写 + 11 删除；新增 21（客户端开发 16 + B4 独立验收 5） |
+| `test:electron`（renderer-smoke） | 61 checks（上报口径） | **60 checks（上报口径；实际断言 63 条）** | 删 10 项对比检查、新增 9 项、适配 3 项；外部断言 7 → 10 条但 `passed` 仍按 +7 上报（见 §6 观察 2） |
+| `test:agent`（agent-loop.cjs） | main 48 + crash 1 + verify 3 | **main 48 + crash 1 + verify 3** | 检查名不变；3 处断言适配去 mode；B4 补 2 条 run header grant 字段断言；`a2:reload-revokes-full-auto` 已通过（D1 修复） |
+| `test:stress` | long-text 8 + agent-stress 1 | **long-text 7 + agent-stress 1** | comparison case 删除；7 项改走 Agent 默认路径（noTools）；B4 补回输出上限 warning 断言 |
+| `test:agent-only`（B4 新增，`npx electron test/electron/agent-only.cjs`） | — | **15 checks** | 纯 Agent 默认路径 / 直答 / 工作区首屏 / readonly / PB-B1 授权作用域 / 旧数据兼容 5 类 / 导出导入 / 缺 run 文件降级 |
+
+## 1. 变更说明
+
+### 1.1 v2 契约变化（B1 / B2 / B3 + 安全评审修复）
+
+1. **B1 请求路径统一（去 mode）**：删除 `chat.mode` / `requestData.mode` / `isAgentChat` 分支与旧 `handleStreamRequest`；`sendMessage()` 只有一种请求 shape（`Agent.buildRequestFields`，不写 `mode`）；`send-message-stream` 默认走 `handleAgentRequest`，`direct === true` 走 `handleDirectAnswerRequest`；旧 `mode` 入参字段被忽略；直答凭据统一 `resolveStoredProvider(providerId)`；`stopChatRequests` 统一为 Agent 权威终态等待语义（保留 2s 兜底）。
+2. **B2 对比下线**：删除 `state.isComparisonMode` / `selectedComparisonModels` / 对比开关 / 对比选择弹窗 / 新分栏；旧对比会话标 `legacyComparison=true` 只读（复用旧分栏渲染、隐藏输入区、不可发送）；`permissions.canUseAgentMode` 删除。
+3. **B3 旧数据与导入导出**：`normalizeChatShape/normalizeChats`（`init.js` 加载时懒兼容、幂等、不删旧字段）；旧对比只读标记；`prepareChatsForExport` 加 `schemaVersion:2`；`importChats` 接受无 `schemaVersion` 的旧导出并 normalize。
+4. **Phase B 安全评审修复（验收期间并行落地）**：
+   - PB-B1（阻断）：full-auto 授权绑定 `(chatId, workspaceId)`（`permissionState.js` 记 `workspaceId`；`getEffectiveAuthoritativeState` 在 workspace 不匹配时降 `standard` 并 notice）；`request-agent-permission-mode` 校验对话/工作区一致性；grant 在 `set-agent-permission-mode` 消费一次性 token 时才写入；切换对话/删除对话清除 grant 与 token；去掉 `state.agentPermissionMode` 跨对话全局回退。
+   - PB-A1/A2/A3：测试环境跳过原生确认要求 `!app.isPackaged`；确认期间 reload/导航使确认失效；原生确认与渲染层文案共享关键事实（提示注入、非沙箱、无回滚、失效条件）。
+   - PB-A4：`save-settings` 无条件保留旧 `mcpServers`。
+   - PB-A5：导入剥离 `permissionMode`/`workspaceSkipped`/`mcpServerIds`，`workspaceId` 仅在已注册时保留；导出不再带 `permissionMode`。
+   - PB-A6：`noTools` continuation 不再重跑未完成的只读/网络工具。
+   - PB-S1/S3：任何旧 `isComparisonMode` 或含 `comparisonModelId/Name` 消息的会话都标只读；`save-chats` 落盘剥离 `permissionMode`。
+
+### 1.2 测试处置原则（依据 §4.1）
+
+- 旧 stream 基线由「直答通道」转生（断言保留/加强，入口改 `handleDirectAnswerRequest`）。
+- 只有两类专用条目退出：① comparison 对比专用；② 旧普通聊天 MCP 两轮专用（MCP 已迁入 Agent 循环，由 A4 测试覆盖）。
+- renderer 的请求状态 / 压缩 / 附件 / 上下文用例改到 Agent 默认路径后保留原断言；fixture 补 `workspaceId` 等 v2 前置。
+- agent-\* 测试全留；请求 `mode` 字段不再分发，断言改为 no-mode 新契约；run header / 消息内部 `mode:'agent'` 兼容标记保留。
+- 新增验收：`test/electron/agent-only.cjs`、`test/unit/agent-v2-phase-b-acceptance.test.js` 及客户端开发的 PB 安全测试。
+
+### 1.3 处置口径（图例）
+
+| 处置 | 含义 |
+|---|---|
+| 未改 | 测试/断言不变（含仅同步 import/mock 路径） |
+| 改写/适配 | 保留原核心断言，入口/字段/fixture/终态语义随 v2 契约调整（原断言见 §3 说明） |
+| 删除 | 随对比下线或旧普通聊天 MCP 两轮退出；必须登记「功能已删」+ 替代覆盖 |
+| 新增 | 新验收点（注明作者：客户端开发 / B4 独立验收） |
+
+## 2. 纪律（B4 审核结论：遵守）
+
+1. 未使用 `test.skip` / `test.todo`；无整文件删除；所有减少条目均在本表逐条登记（B4 审核确认）。
+2. 每条被删/被改测试在本表有行：`文件:测试名 → 原断言 → 处置 → 替代/说明 → 最终结果`。
+3. 改写仅适配契约字段，未放宽核心语义；B4 发现并修复 1 处放宽（long-text-stress 输出上限 warning 断言，见 §6）。
+4. 测试总数下降已由本表逐条对平（Jest 295 → 305：−11 删除 + 21 新增；Electron：smoke 61 → 60 上报、stress 8 → 7）。
+5. 发布口径：`npm test`、`test:electron`、`test:agent`、`test:stress`、`test:agent-only` 全绿（本快照全部通过）。
+
+## 3. 逐条登记表
+
+### 3.1 `test/unit/stream.test.js`（12 → 12；未改 10 / 改写 2）
+
+| 测试名 | 原断言（摘要） | 处置 | 替代 / 说明 | 最终结果 |
+|---|---|---|---|---|
+| `buildModelRequestConfig` 5 项（含 test.each×3） | 未知模型 `{}`、kimi-k2.6 `{thinking:{type:'enabled'}}`、默认采样省略、显式 temperature/top_p 保留、禁用 thinking 不发参数 | 未改 | 纯函数仍由 `stream.js` 导出 | 通过 |
+| `stopStream` 3 项 | 清空/abort 控制器、null/空数组返回 true | 未改 | — | 通过 |
+| `handleStreamRequest › parses non-streaming JSON responses` → `handleDirectAnswerRequest › parses non-streaming JSON responses with stored credentials and direct:true` | 原：直接调用旧 `handleStreamRequest`，回复 `stream-chunk`/`stream-end` 带 chatId/usage | 改写（入口改直答） | 断言增强：mock `resolveStoredProvider`，断言请求发往存储 endpoint、Authorization 为存储 key、`stream-end.direct===true`；覆盖「忽略 renderer endpoint/apiKey」 | 通过 |
+| `handleStreamRequest › ignores renderer-supplied MCP command objects` → `handleDirectAnswerRequest › ignores renderer-supplied MCP/tools fields and never spawns an MCP server` | 原：携带 `mcpServers` 命令对象不被使用 | 改写（入口改直答） | 额外注入 `mcpServerIds`/`tools`，断言请求体无 `tools`/`tool_choice` 且 `StdioClientTransport` 未构造 | 通过 |
+
+### 3.2 `test/unit/stream-regressions.test.js`（20 → 14；删除 7 / 改写 12 / 未改 1 / 新增 1）
+
+| # | 原测试名 | 原断言（摘要） | 处置 | 替代 / 说明 | 最终结果 |
+|---|---|---|---|---|---|
+| 1 | `MCP JSON second round preserves zero temperature and output limit without overriding response format` | 第 2 轮 MCP 请求保留采样/输出参数、assistant tool_calls 回填、callTool 调用、transport 关闭 | 删除 | 功能已删（旧普通聊天 MCP 两轮）；替代：新增 `direct answer uses stored credentials, one round, no tools/stream fields and preserves sampling/output limits` + A4 MCP 测试 | 已删（登记） |
+| 2 | `stop during a pending tool cancels it, closes transport and prevents the second round` | MCP 工具挂起时 stop → 1 次请求、transport 关闭、signal aborted、`stream-end{cancelled}` | 删除 | 功能已删；替代：`agent-v2-acceptance` A4 MCP 取消 + `agent-loop.cjs` `a4:mcp-cancel` | 已删（登记） |
+| 3 | `stop during MCP connect returns promptly and closes the pending transport` | MCP connect 挂起时 stop → 不请求模型、transport 关闭 | 删除 | 功能已删；`agent-mcp-bridge`/A4 覆盖 MCP 生命周期（见 §7 E5 缺口建议） | 已删（登记） |
+| 4 | `stop only aborts the captured IDs and retains a newer request` | 只 abort 指定 id、保留新请求 | 未改 | — | 通过 |
+| 5 | `stop before HTTP headers resolves without stream-start or stale content` | stop 前仅 `stream-end`、无 `stream-start`/旧内容 | 改写（直答入口） | 追加 `cancelled:true, direct:true` 断言 | 通过 |
+| 6 | `SSE fragmented tool calls, UTF-8 and a final line without newline work in both rounds` → `SSE fragmented UTF-8 and a final line without newline are parsed` | 两轮 SSE 分片工具调用/UTF-8/末行无换行 | 改写（直答单轮） | 工具两轮部分删除；保留 SSE 分片/UTF-8/无换行解析断言（单轮） | 通过 |
+| 7 | `API failure reports the request identity and never emits successful completion` | 500 → `stream-error` 带身份，无 `stream-end`，控制器清空 | 改写（直答入口） | 断言不变 | 通过 |
+| 8 | `shutdown cleanup waits for a transport already being closed by cancellation` | `cleanupMcpClients` 等待正在关闭的 transport，只 close 一次 | 删除 | 功能已删（旧 stream 与 MCP 清理耦合）；替代：`integration/main-lifecycle.test.js`（before-quit 调 cleanupMcpClients）+ A4 close 断言 | 已删（登记） |
+| 9 | `default sampling values stay omitted in both MCP rounds` → `default sampling values stay omitted` | 默认采样/输出/stream 字段全省略 | 改写（单轮直答） | 断言保留（两轮→单轮） | 通过 |
+| 10–11 | `explicit output limits use max_completion_tokens / max_output_tokens in both MCP rounds` → `explicit output limits use %s` | 指定输出参数名且不含 `max_tokens` | 改写（单轮直答） | 断言保留 | 通过 |
+| 12 | `DONE terminates a response whose HTTP connection remains open and retains final usage` | `[DONE]` 结束保持连接响应、保留 usage/两耗时 | 改写（直答入口） | 追加 `direct:true` 断言 | 通过 |
+| 13 | `JSON is detected from fragmented body bytes even when headers and a legacy stream flag disagree` | 分片字节检测 JSON、忽略旧 `stream:true`、回传 model/finishReason/usage | 改写（直答入口） | 追加 `direct:true` 断言 | 通过 |
+| 14–15 | `MCP independently detects each round when the service switches response format: sse-first / json-first`（test.each×2） | 两轮各自识别 SSE/JSON 切换 | 删除 | 功能已删（两轮）；单轮格式检测由 #13 覆盖（见 §7 A7 建议） | 已删（登记） |
+| 16 | `a prematurely closed JSON body reports a parsing error and never successful completion` | 截断 JSON → `stream-error`「无法解析的 JSON」，无 `stream-end` | 改写（直答入口） | 断言不变 | 通过 |
+| 17 | `finish_reason length completes after a short grace period even without DONE or EOF` | length 宽限完成并 `stream-end{finishReason:'length'}` | 改写（直答入口） | 追加 `direct:true` | 通过 |
+| 18 | `idle stream times out as an error while preserving buffered output` | 空闲超时保留已收片段并 `stream-error`「未返回数据」 | 改写（直答入口） | 断言不变 | 通过 |
+| 19 | `HTTP 200 SSE error frames are reported instead of silently treated as successful EOF` | 200 + `data:{"error":...}` → `stream-error` | 改写（直答入口） | 断言不变 | 通过 |
+| 20 | `total elapsed time includes tool execution while first fragment timing is preserved across rounds` | 两轮含工具耗时：firstTokenLatency=0、totalDurationMs≥1000 | 删除 | 功能已删（两轮）；Agent 步骤耗时由 agent-loop 测试/E2E 覆盖 | 已删（登记） |
+| 新 | `direct answer uses stored credentials, one round, no tools/stream fields and preserves sampling/output limits` | — | 新增（客户端开发） | 覆盖 B1 直答单轮、存储凭据、忽略 endpoint/apiKey/mcpServerIds/tools、采样/输出参数保留 | 通过 |
+
+### 3.3 `test/unit/renderer-regressions.test.js`（24 → 25；删除 3 / 改写 5 / 未改 16 / 新增 4）
+
+setup 变更：VM 加载真实 `agent.js`；chat 带 `workspaceId:'ws-test'`；捕获 `setTimeout` 回调验证 2s 取消兜底；`state.agentPermissionMode` 初始 standard。
+
+| # | 原测试名 | 原断言（摘要） | 处置 | 替代 / 说明 | 最终结果 |
+|---|---|---|---|---|---|
+| 1–2 | `legacy streamOutput=true/false does not override the server response format`（test.each×2） | 请求不含 `stream`/`stream_options` | 未改（fixture 补 workspace） | — | 通过 |
+| 3 | `pending requests lock sending and switching before stream-start` | 发送后 streaming、重复发送/切换被锁、stopBtn 显示 | 未改（fixture 补 workspace） | — | 通过 |
+| 4 | `same-named comparison models route independently; first completion keeps the pending peer locked` | 两列对比独立路由、先完成者锁定 | 删除 | 功能已删（对比下线）；替代：`legacy comparison chats are normalised to read-only and cannot send` + renderer-smoke 旧对比只读检查 | 已删（登记） |
+| 5 | `stop saves cancellation and ignores late chunks, completion and errors` → `stopChatRequests waits for the authoritative cancelled stream-end and keeps a 2s fallback` | 原：stop 立即把普通请求写 cancelled | 改写 | B1：stop 统一 Agent 等待语义——停止后不乐观落消息，2000ms 兜底回调后才写 cancelled，随后忽略迟到 chunk/错误 | 通过 |
+| 6 | `failed output retains error and partial text after completion arrives` | 错误后保留 error+部分文本；可发送消息 1 条 | 未改（fixture 补 workspace） | — | 通过 |
+| 7 | `comparison histories include shared messages and only the matching provider and model` | `prepareMessagesForModel(...,true)` 只取共享+当前模型 | 删除 | 功能已删（comparison 过滤分支删除） | 已删（登记） |
+| 8 | `normal and comparison paths preserve images and use metadata for custom vision models` → `image attachments preserve vision metadata and reject text-only models` | 普通+对比两路径图片/vision 元数据 | 改写（单路径） | 去掉 comparison 分支，保留图片转 `image_url` 与 text-only 抛错断言 | 通过 |
+| 9 | `PDF uses file input, UTF-8 text becomes text and unsupported binary is rejected` | PDF→file、txt→文本、zip 拒绝 | 未改 | — | 通过 |
+| 10 | `send retains temperature zero and does not commit unsupported attachments` | `temperature:0`；不支持附件不提交/不发送 | 未改（fixture 补 workspace） | — | 通过 |
+| 11–13 | 压缩 3 项（previous summary / refuse overwrite / failure keeps history） | 压缩锁控件、带旧摘要、失败保留原历史 | 未改 | — | 通过 |
+| 14 | `comparison history retains the summary and all matching messages without a count limit` | 对比历史按模型过滤 | 删除 | 功能已删 | 已删（登记） |
+| 15 | `PDF base64 is not tokenized as plain text in context estimates` | 1MB PDF base64 token < 2000 | 未改 | — | 通过 |
+| 16 | `all comparison providers are validated before committing or dispatching any request` → `invalid provider is rejected before committing the user message or dispatching` | 对比多 provider 校验不通过则不提交 | 改写（单请求） | 当前模型 provider 无效时不提交/不发送/输入保留 | 通过 |
+| 17 | `compression keeps text from legacy multimodal content arrays` | 压缩保留旧多模态数组文本 | 未改 | — | 通过 |
+| 18 | `send omits unspecified sampling and output limits instead of substituting local defaults` | 未指定时不含 temperature/top_p/max_tokens | 未改（fixture 补 workspace） | — | 通过 |
+| 19 | `removed history count is ignored and both request and context preview retain the full history` | `maxMessageCount` 被忽略、请求 messages 32 条含 system | 未改（fixture 补 workspace） | Agent 路径仍发送全量历史（B4 复跑通过） | 通过 |
+| 20 | `removed output overrides are ignored even after JSON reload with a published output cap` | 旧输出上限覆盖被忽略 | 未改（fixture 补 workspace） | — | 通过 |
+| 21 | `output-limit termination saves a warning and both timings instead of silently completing` → `output-limit termination retains a warning and both timings on the Agent message` | 原：普通聊天 `status:'truncated'` | 改写（Agent 终态语义） | Agent 消息 `status:'complete'` + `warning` 含输出长度上限 + `agent.status:'completed'` + 两耗时保留；**行为变化见 §6 观察 1** | 通过 |
+| 22 | `approximate context estimates warn but do not truncate or block a million-character input` | 百万字符不截断、提示「完整输入仍会发送」 | 未改（fixture 补 workspace） | — | 通过 |
+| 23 | `high-frequency chunks are buffered for one scheduled render and stop preserves all unpainted content` → `... and stop fallback preserves all unpainted content` | 原：1000 chunk 只调度 1 次渲染；stop 立即完成 | 改写 | 仅 100ms 渲染定时器 1 次；stop 后 2s 兜底完成并保留全部字符 | 通过 |
+| 24 | `attachment validation uses the same refreshed input modalities as model capability cards` | 附件校验用同一刷新后 modalities | 未改 | — | 通过 |
+| 新 1 | `sendMessage builds a single Agent request shape (no mode / comparison fields)` | — | 新增（客户端开发） | 验收单一请求 shape、无 mode/isComparisonStream、直答字段独立 | 通过 |
+| 新 2 | `legacy comparison chats are normalised to read-only and cannot send` | — | 新增（客户端开发） | B3 normalize 幂等、旧字段保留、禁止发送；v1.2.5 不误标 | 通过 |
+| 新 3 | `PB-B1: permission grade is per-chat only (no global fallback) and switching chats clears the old grant` | — | 新增（客户端开发，PB-B1） | 每对话权限档、无全局回退、切换对话清除旧 grant | 通过 |
+| 新 4 | `PB-A5: importChats strips session/MCP/workspace fields, validates workspaceId, marks legacy comparison and export drops permissionMode` | — | 新增（客户端开发，PB-A5/S3） | 导入剥离 permissionMode/workspaceSkipped/mcpServerIds、校验 workspaceId、导出不带 permissionMode | 通过 |
+
+### 3.4 `test/unit/agent-permissions.test.js`（14 → 13；删除 1）
+
+| 测试名 | 原断言 | 处置 | 替代 / 说明 | 最终结果 |
+|---|---|---|---|---|
+| `Agent and comparison mode are mutually exclusive` | `canUseAgentMode({mode:'agent'},false)===true` 等 3 条 | 删除 | 功能已删：`canUseAgentMode` 随模式开关/对比互斥下线；替代：B4 静态门禁（`agent-v2-phase-b-acceptance`）断言该符号 0 残留 + `agent-only.cjs` 无模式开关/对比入口 DOM 检查 | 已删（登记） |
+| 其余 13 项（权限分类、审批目标、三档权限、白名单、授权状态、stricter 等） | — | 未改 | — | 通过 |
+
+### 3.5 `test/unit/agent-m1-acceptance.test.js`（7 → 7；改写 1 / 未改 6）
+
+| 测试名 | 原断言（摘要） | 处置 | 替代 / 说明 | 最终结果 |
+|---|---|---|---|---|
+| `PRD AC1：未携带 mode 的普通聊天请求仍走原有路径，请求体不带 Agent tools 且无 agent 事件` → `v2 Phase B1：未携带 mode 的请求默认走 Agent 路径（旧 mode 字段被忽略），请求体带 tools 且有 agent 事件` | 原：无 mode → 旧普通聊天（agentStatus undefined、无 tools、无 agent 事件） | 改写（契约反转） | v2 断言：`agentStatus==='completed'`、`finalText`、请求体含 tools/`tool_choice:'auto'`、存在 `agent-run-start`；B4 在 `agent-only.cjs` 另用真实 IPC 验证旧 `mode:'chat'` 字段被忽略 | 通过 |
+| 其余 6 项（initStore 兼容、AC2 无工作区、AC3 越界、AC5 多步、信任边界、IPC 安全） | — | 未改 | 请求 payload 仍带 `mode:'agent'`（已被忽略，无断言依赖） | 通过 |
+
+### 3.6 `test/unit/ipc.test.js`（14 → 15；未改 14 / 新增 1）
+
+| 测试名 | 原断言 | 处置 | 替代 / 说明 | 最终结果 |
+|---|---|---|---|---|
+| 原 14 项 | handlers 注册、settings、来源校验、provider models 等 | 未改 | mock `stream` 改为提供 `handleDirectAnswerRequest` 并 mock `agent/loop` | 通过 |
+| 新 `send-message-stream defaults to the Agent loop, routes direct:true to direct answer and ignores legacy mode` | — | 新增（客户端开发） | 无 mode/`mode:'chat'` → `handleAgentRequest`；`direct:true` → `handleDirectAnswerRequest` | 通过 |
+
+### 3.7 `test/unit/agent-loop.test.js`（33 → 35；未改 33 / 新增 2）
+
+| 测试名 | 处置 | 说明 | 最终结果 |
+|---|---|---|---|
+| 原 33 项 | 未改 | — | 通过 |
+| 新 `PB-B1: a full-auto grant bound to ws-1 is tightened to standard for another workspace and emits a notice` | 新增（客户端开发，PB-B1） | 跨工作区授权收紧为 standard + notice | 通过 |
+| 新 `PB-A6: noTools continuation never reruns unfinished read-only/network tools` | 新增（客户端开发，PB-A6） | noTools 续跑不重跑任何工具 | 通过 |
+
+### 3.8 `test/unit/agent-phase-b-security.test.js`（新文件 8 项，客户端开发）
+
+| 测试名 | 说明 | 最终结果 |
+|---|---|---|
+| `PB-A1: confirmation can be skipped only in a non-packaged test harness` | 打包版不可跳过原生确认 | 通过 |
+| `PB-A2: a reload/navigation while the native dialog is open discards the stale confirmation` | 确认期间 reload/导航 → confirm_stale | 通过 |
+| `PB-A2: grant is written only when the one-time token is consumed` | grant 在 token 消费时写入 | 通过 |
+| `PB-B1: chat/workspace consistency and grant workspace binding` | 对话/工作区一致性 + grant 绑 workspace | 通过 |
+| `PB-B1: standard/readonly downgrade invalidates pending full-auto tokens` | 降档使待用 token 失效 | 通过 |
+| `PB-B1: deleting a chat revokes its grant/tokens and save-chats never persists permissionMode` | 删除对话撤销 grant/token；save-chats 不落 permissionMode | 通过 |
+| `PB-A4: save-settings always preserves the stored mcpServers list (omitted or forged)` | 省略/伪造 mcpServers 均保留旧值 | 通过 |
+| `PB-A3: confirmation facts are shared by IPC/native dialog and cover injection/sandbox/no-rollback/lifetime` | 确认文案关键事实 | 通过 |
+
+### 3.9 `test/unit/agent-v2-phase-b-acceptance.test.js`（B4 新增 5 项）
+
+| 测试名 | 说明 | 最终结果 |
+|---|---|---|
+| `静态门禁：src/ 无 chat.mode / request.mode / isAgentChat / handleStreamRequest / canUseAgentMode 等分支残留` | 扫描 `src/**/*.js|html|css` + `index.html`：10 类禁用符号 0 命中；允许的兼容读（legacyComparison/comparisonModelId）与内部 `mode:'agent'` 标记仍在；DOM 无模式开关/对比入口/保留直答下拉 | 通过 |
+| `normalizeChatShape / normalizeChats：旧对比会话幂等标 legacyComparison、旧字段不删；v1.2.5 / v1.3.0 普通会话不误标、不写 mode` | 含 PB-S1：仅 `isComparisonMode:true`（comparisonModels 不完整）或消息带 comparisonModelId 也标只读；幂等；v1.2.5/v1.3.0 不误标 | 通过 |
+| `prepareChatsForExport：schemaVersion:2、保留旧对比/旧字段、不伪造 permissionMode` | 导出不携带 permissionMode（PB-A5/S3）；旧对比字段保留；`schemaVersion:2` | 通过 |
+| `sanitizeImportedChat（PB-A5）：导入剥离 permissionMode / workspaceSkipped / mcpServerIds；仅保留已注册 workspaceId；旧对比标只读` | 导入安全清理 | 通过 |
+| `权限模块：canUseAgentMode 已移除（功能已删），三档权限仍按设计工作` | `canUseAgentMode === undefined`；readonly 白名单拒绝、full-auto 仅 3 个内置写工具、MCP 不自动放行 | 通过 |
+
+### 3.10 未改动的既有测试文件（原样保留，全部通过）
+
+| 文件 | 数量 | 说明 |
+|---|---:|---|
+| `test/unit/agent-compat.test.js` | 22 | 无 mode/comparison 依赖 |
+| `test/unit/agent-context.test.js` | 9 | 无 |
+| `test/unit/agent-session.test.js` | 11 | run header `mode:'agent'` 为内部字段 |
+| `test/unit/agent-tools.test.js` | 24 | 无 |
+| `test/unit/agent-mcp-bridge.test.js` | 9 | 无 |
+| `test/unit/agent-m2-acceptance.test.js` | 2 | 无 |
+| `test/unit/agent-m3-acceptance.test.js` | 5 | 1 处 payload 仍带 `mode:'agent'`（被忽略，无断言依赖） |
+| `test/unit/agent-m4-acceptance.test.js` | 10 | 1 处 payload 仍带 `mode:'agent'`（被忽略） |
+| `test/unit/agent-v2-acceptance.test.js` | 18 | Phase A 独立验收；`openAgentSession` 仍带 `mode:'agent'`（被忽略，断言不依赖 mode）；全部通过 |
+| `test/unit/model-parameters.test.js` | 24 | 无 |
+| `test/unit/store.test.js` | 12 | 无 |
+| `test/unit/network.test.js` | 11 | 无 |
+| `test/unit/updater.test.js` | 4 | 无 |
+| `test/unit/window.test.js` | 6 | 无 |
+| `test/unit/long-text.test.js` | 2 | 无 |
+| `test/integration/app.test.js` | 1 | 可加载 main.js |
+| `test/integration/main-lifecycle.test.js` | 1 | before-quit 清理（mock stream.cleanupMcpClients 仍有效） |
+
+### 3.11 `test/electron/agent-loop.cjs`（main 48 + crash 1 + verify 3；名称不变）
+
+| 检查 / 位置 | 原断言（摘要） | 处置 | 说明 | 最终结果 |
+|---|---|---|---|---|
+| `ui-real-renderer` | `uiPayload.mode==='agent'`；`uiFacts.mode==='agent'` | 改写 | 改为断言请求无 `mode` 字段、新对话 `chat.mode` 为 undefined；其余断言不变（消息 `mode:'agent'` 兼容字段保留） | 通过 |
+| `m3:recovery-banner-expired-continue` | `continuePayload.mode==='agent'` | 改写 | 改为断言续跑请求无 `mode` 字段 | 通过 |
+| `a4:full-auto-still-asks-mcp` | 授权后验证 MCP 仍 ask、审计字段 | 适配 + B4 补强 | 客户端开发补 `await saveChats()` 以配合 PB-B1 的对话/工作区校验；B4 新增断言：run header `permissionModeGrantId`、`permissionModeConfirmedAt` 非空（PA-A2 修复验证） | 通过 |
+| `a2:reload-revokes-full-auto` | reload 后授权清空、自报 full-auto 仍弹审批 | 未改（Phase A 失败项） | 客户端开发修复 D1（`clearAllPermissionStates` 接入生命周期）后通过 | 通过 |
+| 其余 45 项（M1–M4、A1–A4、安全回归等） | 名称与断言未改 | 未改 | 夹具仍部分带 `chat.mode='agent'`/`mode:'agent'`（兼容字段，被忽略，无断言依赖） | 通过 |
+
+### 3.12 `test/electron/renderer-smoke.cjs`（61 → 60 上报口径；删 10 / 改写 4 / 未改 47）
+
+| 类别 | 条目 | 处置 | 替代 / 说明 | 最终结果 |
+|---|---|---|---|---|
+| 对比删除（10 项内部检查） | `comparison echoes per-provider defaults`；`comparison creates all pending columns`；`first completion keeps pending peer locked`；`comparison unlocks after all finish`；`comparison error is retained`；`same-named provider histories isolated`；`error status survives comparison reload`；`error survives normal history layout`；`switch synchronously replaces comparison history with normal layout`；`switch synchronously restores comparison layout before the next send` | 删除 | 功能已删（对比入口下线）；替代新增：`old comparison chat is normalised to legacyComparison`、`legacy comparison renders read-only columns`、`legacy column A keeps its own history`、`legacy column error status is retained`、`legacy comparison chat hides the input area`、`legacy comparison chat cannot send`、`normal chat input area is restored` | 已删（登记） |
+| 发送路径适配（3 项内部检查） | `pending send is locked and stoppable`；`duplicate sends and switching blocked`；`stop ignores stale chunks` | 改写/适配 | 对话补 `workspaceId='ws-smoke'`；stop 先断言等待权威终态，再 `finishChatRequest(cancelled)` 模拟终态并忽略迟到 chunk | 通过 |
+| 新增内部检查（9 项） | `Agent stop waits for the authoritative stream-end`；`mode switch and comparison entry are removed`；+ 上述 7 项旧对比只读检查 | 新增（客户端开发） | 覆盖 B1 stop 语义、B1/B2 入口移除、B2/B3 旧对比只读 | 通过 |
+| 外部断言（7 → 10 条） | 原 `sent.length===3`（1 regular + 2 comparison）改为 `sent.length===1`（1 个 Agent 请求）；新增：无 `mode`/`isComparisonStream`、`workspaceId==='ws-smoke'`、`permissionMode==='standard'`；保留：omit stream、temperature 0、无 max_tokens、stopped.length===1、stopped[0] 等于请求 id、无渲染错误 | 改写 + 新增 | 对比请求删除；`passed` 仍按 53+7=60 上报（实际 53+10=63 条断言），见 §6 观察 2 | 通过 |
+
+### 3.13 `test/electron/long-text-stress.cjs`（8 → 7）
+
+| case / 断言 | 原断言（摘要） | 处置 | 替代 / 说明 | 最终结果 |
+|---|---|---|---|---|
+| `comparison` | 对比双模型各 1 条助手消息 | 删除 | 功能已删（对比下线） | 已删（登记） |
+| `million`、`five-million`、`json`、`terminal-only`、`eof`、`idle`、`cancel`（7 项） | 旧普通聊天路径；非 JSON/terminal-only 状态 `truncated`；eof 状态 `interrupted` | 改写（Agent 默认路径） | `chat.workspaceSkipped=true`（noTools）走默认 Agent 路径；终态断言改为 Agent 语义：正常/输出上限 `complete` + warning（B4 补回「输出长度上限」warning 断言）、eof `complete` + 「未提供完成标记」、idle `error`、cancel `cancelled`；长文本分页/复制/落盘/事件循环/取消断言保留 | 通过 |
+
+### 3.14 `test/electron/agent-stress.cjs`（1）
+
+| case | 处置 | 说明 | 最终结果 |
+|---|---|---|---|
+| `agent-stress`（50 步 / 50 请求 / 10 万字符） | 未改 | payload 仍带 `mode:'agent'`（被忽略，无断言依赖）；断言全部通过 | 通过 |
+
+### 3.15 `test/electron/agent-only.cjs`（B4 新增 15 项检查）
+
+运行：`npx electron test/electron/agent-only.cjs`（脚本自动处理 `ELECTRON_RUN_AS_NODE` 并重启自身；**未加 npm script**，因 B4 约束不改 `package.json`；建议 B5/客户端开发补 `"test:agent-only": "electron test/electron/agent-only.cjs"`）。
+
+| # | 检查名 | 覆盖点 | 最终结果 |
+|---|---|---|---|
+| 1 | `ui:no-mode-switch-no-comparison-entry` | DOM 无模式开关/对比入口/对比弹窗，保留直答发送下拉 | 通过 |
+| 2 | `legacy:comparison-readonly-no-send` | 旧对比会话 normalize 为只读、旧字段保留、2 列只读渲染、输入区隐藏、不可发送 | 通过 |
+| 3 | `legacy:plain-v125-continue` | v1.2.5 普通会话可读、未选工作区拦截、选工作区后继续走 Agent 默认路径（无 mode、带 tools、新 run） | 通过 |
+| 4 | `legacy:chat-mode-v130-continue` | v1.3.0 `chat.mode:'chat'` 忽略 mode、继续走 Agent 默认路径、旧字段保留 | 通过 |
+| 5 | `default:ui-send-no-mode` | 新对话 UI 发送：请求无 `mode`、带 workspaceId/permissionMode/modelCapabilities/agentRunRefs；2 次请求、tools、tool 回填 | 通过 |
+| 6 | `default:run-steps-and-no-mode-chat` | run JSONL（header 含 permissionMode 与 grant 字段、tool-call/result、run-end completed）；新对话不写 `chat.mode`；UI 步骤/卡片；assistant agent 摘要 | 通过 |
+| 7 | `legacy:agent-v130-history-continue` | 重载后旧 Agent 会话（`chat.mode:'agent'` + agent 摘要 + run 文件）重建步骤/卡片；续发请求带 `agentRunRefs`，请求体含上一 run 的 assistant tool_calls 与 role:tool 结果 | 通过 |
+| 8 | `direct:ui-entry-and-badge` | 发送下拉直答：`direct:true`、无 mode/workspaceId/agentRunRefs、单轮无 tools/stream 字段、无 run 文件、无 agent-event、直答徽标、无步骤卡 | 通过 |
+| 9 | `default:legacy-mode-field-ignored` | 真实 IPC 发送 `mode:'chat'` 字段仍走 Agent 默认路径（带 tools、run、agent-run-start） | 通过 |
+| 10 | `workspace:first-screen-and-no-tools` | 未选工作区不能发；「仅对话」`workspaceSkipped` → `noTools:true` → 模型请求无 tools/tool_choice/Agent 指引；`agent-run-start.noTools` | 通过 |
+| 11 | `permission:readonly-write-denied` | UI 切 readonly → 主进程生效；write_file 直接 `permission_mode_denied`（无审批、无 approval-request 记录、不落盘、回填模型） | 通过 |
+| 12 | `permission:full-auto-workspace-scoped-and-switch-clears` | PB-B1：真实 UI 确认授权 full-auto 绑定 workspace1；同一 chatId 用 workspace2 请求 full-auto → 收紧 standard + notice、写文件仍需审批、不落盘、无 auto_full；切换对话后旧对话 grant 清除（主进程 + 本地） | 通过 |
+| 13 | `legacy:export-import-roundtrip` | 导出 `schemaVersion:2`、不导出 permissionMode、保留旧对比字段；导入旧 JSON（含恶意字段）剥离 permissionMode/workspaceSkipped/mcpServerIds 与未注册 workspaceId、保留已注册 workspaceId、旧对比标只读、agent 摘要保留、持久化到 store | 通过 |
+| 14 | `legacy:imported-agent-run-ref-missing` | 导入的 Agent 会话缺 run 文件 → `run_ref_missing` notice、退化为旧最终文本历史、仍可继续 | 通过 |
+| 15 | `no-leaks` | 无渲染器脚本错误、无残留 activeStreamControllers | 通过 |
+
+## 4. 处置汇总
+
+### 4.1 Jest（295 → 305）
+
+| 处置 | 数量 | 构成 |
+|---|---:|---|
+| 未改（原样保留） | 264 | 见 §3.10 与各文件「未改」行 |
+| 改写/适配（保留核心断言） | 20 | stream.test.js 2 + stream-regressions 12 + renderer-regressions 5 + agent-m1 1 |
+| 删除（功能已删，已登记） | 11 | stream-regressions 7 + renderer-regressions 3 + agent-permissions 1 |
+| 新增（客户端开发） | 16 | stream-regressions 1 + renderer-regressions 4 + ipc 1 + agent-loop 2 + agent-phase-b-security 8 |
+| 新增（B4 独立验收） | 5 | agent-v2-phase-b-acceptance.test.js 5 |
+| **合计** | **305** | 264 + 20 + 16 + 5 = 305（原 295 − 11 删除 = 284 保留 + 21 新增） |
+
+### 4.2 Electron 测试
+
+| 资产 | 原数量 | 最终 | 处置 |
+|---|---:|---:|---|
+| renderer-smoke.cjs | 61（上报） | 60（上报；实际断言 63） | 删 10 对比检查、新增 9、适配 3、外部断言 7→10（上报仍 +7） |
+| long-text-stress.cjs | 8 cases | 7 cases | 删除 1（comparison）、7 项改 Agent 默认路径（B4 补回 warning 断言） |
+| agent-loop.cjs | main 48 + crash 1 + verify 3 | 48 + 1 + 3 | 3 处断言适配 + B4 补 2 条 header grant 断言；D1/D2 修复验证通过 |
+| agent-stress.cjs | 1 | 1 | 未改 |
+| agent-only.cjs（B4 新增） | — | 15 checks | 新文件（真实链路独立验收） |
+
+## 5. 验收命令与结果（2026-12-16 01:10 快照）
+
+| 命令 | 退出码 | 结果 |
+|---|---|---|
+| `npm test -- --ci` | 0 | 26 suites / 305 tests 全通过 |
+| `npm run test:electron` | 0 | 60 checks（上报口径）全通过 |
+| `npm run test:agent` | 0 | main 48 + crash 1 + verify 3 全通过 |
+| `npm run test:stress` | 0 | long-text 7 + agent-stress 1 全通过 |
+| `npx electron test/electron/agent-only.cjs` | 0 | 15 checks 全通过（B4 新增） |
+| 静态门禁（B4 单测 + grep） | — | `src/` 中 `chat.mode` / `request.mode` / `requestData.mode` / `isAgentChat` / `handleStreamRequest` / `canUseAgentMode` / `isComparisonStream` / `enabledMcpServerIds` / `selectedComparisonModels` 均 0 命中；允许的兼容读（`legacyComparison`、`comparisonModelId`）与内部 `mode:'agent'` 标记保留 |
+
+（Electron 系命令均先清除 `ELECTRON_RUN_AS_NODE`。）
+
+## 6. B4 审核结论（客户端开发测试改动是否合理）
+
+**结论：合理，未发现「删测试不登记」；发现 1 处断言放宽（已由 B4 补回）与 2 处口径/表述问题（已登记/更正）。**
+
+1. **观察 1（已修复）**：`long-text-stress.cjs` 的 5 个 length case 改为 Agent 终态 `status:'complete'` 后，原 `truncated` 状态断言被去掉且未断言截断 warning（仅由 renderer-regressions 单测覆盖）。B4 已补 `facts.warnings` 含「输出长度上限」断言并通过（test:stress 7/7）。
+2. **观察 2（口径）**：`renderer-smoke.cjs` 外部断言由 7 条增至 10 条，但 `passed = Object.keys(facts).length + 7` 仍按 +7 上报（53+7=60，实际 63 条断言）。断言本身未削弱；建议后续改为实际计数。
+3. **观察 3（表述）**：客户端开发台账原稿写「其余 48 项检查名称与断言未改」，实际是 3 处断言已适配、45 项未改；已在本表更正。
+4. **观察 4（补登记）**：`agent-stress.cjs` 未改（payload 仍带 `mode:'agent'`，被忽略、无断言依赖）；客户端开发台账原稿未提，本表补登记。
+5. **合理项**：11 条删除均有原因与替代覆盖；20 条改写均保留原核心断言（直答入口、单轮/两轮删减、Agent 终态语义、PB-S1/PB-A5 收紧均为新契约要求）；客户端开发新增 16 条（含 PB 安全测试）均对应新契约/安全修复。
+6. **行为变化提示（非缺陷）**：v2 统一 Agent 终态后，Agent 消息 `status` 仅 `complete/error/cancelled`；输出长度上限与未提供完成标记通过 `warning` 表达（直答通道仍保留 `truncated`/`interrupted` 状态）。`renderer-regressions` #21 与 `long-text-stress` 已按此断言，用户仍会看到警告提示。
+7. **验收期间并行落地的安全修复**：Phase B 安全评审（`docs/reviews/security-review-v2-phase-b.md`）的 PB-B1 阻断项与 PB-A1..A6/PB-S1/S3 修复在 B4 窗口内落地，客户端开发新增 `agent-phase-b-security.test.js`（8）、`agent-loop.test.js`（+2）、`renderer-regressions.test.js`（+2）并在 `agent-loop.cjs` 的 full-auto 流程补 `saveChats()`；B4 独立测试亦补充 PB-B1 真实链路（agent-only #12）、PB-A5 导出/导入（unit + agent-only #13）与 D1/D2 回归断言。
+
+## 7. B4 验收点清单与最终覆盖状态
+
+| 编号 | 验收点 | 状态 | 证据 |
+|---|---|---|---|
+| A1 | `send-message-stream` 默认→Agent、`direct:true`→直答、旧 mode 字段忽略 | ✅ | `ipc.test.js` 新测试；`agent-only` #9；`agent-m1` AC1 |
+| A2 | 渲染层单一请求 shape（无 mode、带 workspaceId/permissionMode/modelCapabilities/agentRunRefs） | ✅ | `renderer-regressions` 新测试；`agent-only` #5 |
+| A3 | 真实链路默认 Agent 多步循环、run/步骤/卡片、新对话不写 mode | ✅ | `agent-only` #5/#6；`agent-loop.cjs` 全量 |
+| A4 | 静态门禁：旧 mode 分支/旧入口/旧互斥函数 0 残留 | ✅ | `agent-v2-phase-b-acceptance` 静态门禁；grep |
+| A5 | UI 无模式开关/对比入口，默认即 Agent，旧 `mode:'chat'` 可继续 | ✅ | `agent-only` #1/#4；`renderer-smoke` 新检查 |
+| A6 | 直答凭据口径 `resolveStoredProvider`、忽略 endpoint/apiKey | ✅ | `stream.test.js` 改写；`agent-v2-acceptance` A1 |
+| A7 | Agent 每步独立识别 SSE/JSON（格式切换） | ⚠️ 未单独新增 | 旧两轮用例已删；单轮格式检测由 `stream-regressions` #13 覆盖；`agent-compat`/`agent-loop` 覆盖 Agent 请求解析（建议后续补两步格式切换 E2E） |
+| B1 | `direct:true` 单轮无 tools/stream 字段、无 run/步骤/审批/agent-event、徽标 | ✅ | `agent-direct` 用例（stream/ipc/agent-v2 A1）；`agent-only` #8；`agent-loop.cjs` a1 |
+| B2 | 发送下拉/Alt+Enter 只发一次直答；直答消息可作普通历史 | ✅ | `agent-loop.cjs` a1；`agent-only` #8 |
+| B3 | 旧 stream 回归改直答后全绿；long-text 7 项全绿 | ✅ | `stream.test.js`、`stream-regressions`、`long-text-stress` |
+| B4 | 直答输出参数名等价断言 | ✅ | `stream-regressions` #10–11 |
+| B5 | 直答携带 mcpServerIds/tools/agent/permissionMode 被忽略 | ✅ | `stream.test.js`；`agent-loop.cjs` `a1:direct-ignores-mcp-and-endpoint` |
+| B6 | 直答长文本/上下文提示 | ⚠️ 部分 | 直答单测覆盖长文本解析机制；E2E 长文本压力改走 Agent 默认路径（观察项，未单列直答长文本 stress） |
+| C1 | 默认 standard：写/命令弹审批、只读自动 | ✅ | `agent-v2-acceptance` A2；`agent-loop.cjs` M2/A2 |
+| C2 | readonly：写/命令/MCP 直接 `permission_mode_denied`，白名单 | ✅ | `agent-v2-acceptance`；`agent-permissions`；`agent-only` #11 |
+| C3 | full-auto：主进程授权（原生确认+一次性 token）、仅 3 内置写工具、MCP 仍 ask、无 workspace 不可选、切回 standard 立即生效、reload/重启回 standard、PB-B1 工作区绑定/切对话失效 | ✅ | `agent-v2-acceptance` A2；`agent-phase-b-security`；`agent-loop.cjs` a2/a4/`a2:reload-revokes-full-auto`；`agent-only` #12 |
+| C4 | run header/permission-mode 记录/summary/get/list 可读 permissionMode + 过滤 + grant 字段（D2） | ✅ | `agent-v2-acceptance`；`agent-loop.cjs` a4 header 断言；`agent-only` #6 |
+| C5 | 无 mode 请求仍携带 permissionMode | ✅ | `agent-only` #5（permissionMode standard）；#12（full-auto） |
+| D1 | 新对话未选工作区不能发；第一屏选择/仅对话 | ✅ | `agent-loop.cjs` a3；`agent-only` #10；`renderer-smoke` |
+| D2 | 「仅对话」→ noTools → 无 tools/无 Agent 指引；幻觉 tool_calls 硬 guard | ✅ | `agent-loop.cjs` `a3:no-tools-guard`；`agent-only` #10；`agent-v2-acceptance` A3 |
+| D3 | 旧对话无 workspace 提示；workspace_required 不变 | ✅ | `agent-loop.cjs` a3；`agent-v2-acceptance` A3；`agent-only` #3 |
+| D4 | 无工作区发送兜底路径 | ✅ | `agent-loop.cjs` `no-workspace` |
+| E1 | MCP 命名空间/ask/allow/close/复用/拒绝/超时/取消 | ✅ | `agent-v2-acceptance` A4；`agent-loop.cjs` a4×6 |
+| E2 | 按对话 mcpServerIds 选择；旧全局不生效；未知 id 不 spawn | ✅ | `agent-loop.cjs` `a4:mcp-chat-selection`；`agent-v2-acceptance` |
+| E3 | save-settings 不可改 mcpServers；PB-A4 省略/伪造也保留 | ✅ | `agent-loop.cjs` `a2:save-settings-mcp-servers-ignored`；`agent-phase-b-security` PB-A4 |
+| E4 | MCP 命名冲突/超长/描述与结果不可信（PA-A5/A6） | ✅ | `agent-mcp-bridge.test.js` |
+| E5 | MCP 连接中取消、两步间格式切换 | ⚠️ 未新增 | 旧 stream 两轮用例已删；`agent-mcp-bridge`/A4 覆盖生命周期与取消；建议后续补（同 A7） |
+| E6 | full-auto 下 MCP 仍 ask、readonly 直接拒 | ✅ | `agent-loop.cjs` a4 full-auto；`agent-permissions` |
+| F1 | v1.2.5 普通会话可读可续 | ✅ | `agent-only` #3；`agent-m1` initStore 兼容 |
+| F2 | v1.3.0 `chat.mode:'chat'` 忽略 mode 可续 | ✅ | `agent-only` #4 |
+| F3 | v1.3.0 Agent 会话历史重建、续发 transcript、缺 run 文件降级 | ✅ | `agent-only` #7/#14；`agent-loop.cjs` M3 用例 |
+| F4 | 旧对比只读不可发送、旧字段保留、导出原样 | ✅ | `agent-only` #2/#13；`renderer-smoke` 新检查；`renderer-regressions` |
+| F5 | 旧导出/导入（无 schemaVersion）接受 + normalize + PB-A5 剥离 | ✅ | `agent-only` #13；`agent-v2-phase-b-acceptance`；`renderer-regressions` 新测试 |
+| F6 | 导入带 full-auto 只作展示、主进程无授权 → standard | ✅ | `agent-v2-acceptance`「重启/重新加载回 standard」；`agent-only` #13（permissionMode 被剥离） |
+| G1 | 五条命令全绿 | ✅ | §5 |
+| G2 | 基线数字回填并同步 AGENTS/README | ⚠️ 待 B5 | 本表已填；AGENTS.md/README 更新属 B5（本轮未改） |
+| G3 | 无新增 test.skip；旧符号 0 分支；comparison 仅 legacy；canUseAgentMode 已删 | ✅ | 静态门禁单测；grep |
+| G4 | 真实启动冒烟 | ⚠️ 部分 | `agent-only.cjs` 覆盖真实 preload/IPC 隐藏窗口链路；未做人工可见窗口/打包版走查 |
+
+## 8. v2 基线数字（最终）
+
+| 指标 | v1.3 基线 | v2 定稿 | 差异 |
+|---|---:|---:|---|
+| Jest suites | 24 | **26** | +2（`agent-phase-b-security.test.js`、`agent-v2-phase-b-acceptance.test.js`） |
+| Jest tests | 295 | **305** | −11 删除 +16 客户端新增 +5 B4 新增 |
+| `test:electron`（renderer-smoke） | 61（上报） | **60（上报）/ 63（实际断言）** | −10 对比检查 +9 新增（口径未更新，见 §6 观察 2） |
+| `test:agent` main | 48 | **48** | 名称不变；3 处断言适配 + 2 条 header 断言 |
+| `test:agent` crash + verify | 3 | **3** | — |
+| `test:stress` long-text | 8 | **7** | −1 comparison |
+| `test:stress` agent-stress | 1 | **1** | — |
+| `test:agent-only`（新） | — | **15** | B4 新增（`npx electron test/electron/agent-only.cjs`） |
+| 删除并登记条目 | — | **22** | Jest 11 + renderer-smoke 10 + long-text-stress 1 |
+
+> 口径：发布时 `AGENTS.md` / `README.md` 中的测试数字必须与本表一致（B5 待更新）；任何减少均能由 §3 逐条解释。
