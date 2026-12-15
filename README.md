@@ -2,7 +2,20 @@
 
 一个以 Agent 为核心的本地桌面客户端：支持多家大模型服务商、OpenAI 兼容协议、内置本地工具、MCP 工具和技能系统，基于 Electron + 原生 JS 实现。
 
-当前版本：`v2.1.0`（Windows x64）；变更说明见 [docs/release-notes-agent-v2.1.0.md](docs/release-notes-agent-v2.1.0.md)。
+当前版本：`v2.1.1`（Windows x64）；变更说明见 [docs/release-notes-agent-v2.1.1.md](docs/release-notes-agent-v2.1.1.md)。
+
+### v2.1.1 更新
+
+- **凭据与 provider 配置契约加固**：provider 保存/读取按字段白名单（`id`、`name`、`endpoint`、`apiKey`、`protocol`、`allModels`、`visibleModels`、`models`、`compat`、`defaults`），未知字段丢弃；`protocol` 仅接受 `openai-completions`；`name` 1–80 字无控制字符；重复 id 拒绝；已有 provider id 不可改名（`provider_id_immutable`）。
+- **`apiKeyEnv` 移除**：渲染层提交 `apiKeyEnv` 一律拒绝（`api_key_env_forbidden`），主进程环境变量密钥后备已移除；`get-settings` 不返回 `apiKeyEnv` 且 `hasKey` 只看已存 key；导入忽略/删除 `apiKeyEnv`。曾用 `apiKeyEnv` 的服务商需在设置页重新填写 API Key。
+- **端点与密钥**：改 endpoint host 必须重新输入明文 key（`__MASKED__`/空串/省略 key 不能绕过）；同源 `__MASKED__` 恢复 key 保持；导出服务商配置默认**不含明文 `apiKey`**（白名单输出）；导入忽略 `apiKey`/`apiKeyEnv`。
+- **错误脱敏**：`test-provider-connection` / `summarize-chat` / `fetch-provider-models` / `modelTransport` / Agent `stream-error` 与 run JSONL 的报错先对明文、URL 编码、URLSearchParams、JSON 转义变体脱敏再截断，不再回显密钥。
+- **MCP 可用性**：设置页「MCP 服务器」可编辑管理（列表、添加/编辑、删除、启用开关、测试连接）；主进程新增 `list/save/delete/set-enabled/probe/test-mcp-server` 受信任 IPC 与 `mcp/schema.js`、`mcp/manager.js`、`mcp/probe.js`。
+- **MCP 本地命令原生确认（非沙箱）**：保存/编辑、首次启用、**所有探活（草稿/禁用/已启用）** 都必须先经原生确认框，展示完整 `command`/`args`/`cwd` 并明示「本地命令将以你的用户权限运行，不经沙箱」，默认按钮取消，无跳过开关；取消不落盘、不 spawn。MCP 服务器是本地命令，配置/启用等同于授权其以当前用户权限运行。
+- **MCP 校验与探活**：`serverName` `[A-Za-z0-9_-]{1,32}` 唯一（旧数据同名去重修复）；`command`/`cwd`/`args` 拒绝控制字符与 U+2028/U+2029；`cwd` 必须为存在的绝对目录；草稿探活仅内存不落盘、12s 超时/5s 关闭预算、仅返回工具名；编辑态表单「测试连接」测当前未保存草稿；运行时状态仅内存（重启回未测试）。
+- **按对话 MCP 多选选择器**：聊天头部新增 MCP 按钮/菜单（`#agent-mcp-control`、计数徽标），仅列出已启用服务器、默认不全选；勾选写 `chat.mcpServerIds`；无可用服务器显示空态；删除/禁用服务器会清除所有对话里的引用；旧对比会话隐藏。
+- **MCP 稳定性与输出限长**：跨服务器同名工具保留（命名空间 `mcp__<serverName>__<tool>` 区分）；单服务器连接失败按服务器隔离并提示 `mcp_server_unavailable`，其余服务器继续；审批/事件/run 记录的 `displayArgs` 限长 4000 字符，`structuredContent` 2MB 上限；`mcpToolPolicy` 死字段清理；`save-settings` 忽略 `mcpServers`（只走专用 MCP IPC）。
+- **安全评审 v2.1.1 修复**：2 阻断（V211-B1 探活全路径原生确认、V211-B2 apiKeyEnv 禁用与换 host 清 key 不可绕过）+ 4 应修（V211-A1 控制字符/cwd 校验与传递、A2 探活关闭预算、A3 provider id 不可变、A4 先脱敏后截断与 Agent 主链路脱敏）+ 建议项 S1–S4/R1–R3；验收 3 个低优先缺陷修复（32 字符同名 serverName 去重、空白新服务器 id、编辑态测试连接）；UI 走查 M-01~M-06 修复。
 
 ### v2.1.0 更新
 
@@ -76,7 +89,7 @@
   - 支持对话导出 / 导入（JSON）
 
 - **MCP & 技能系统**
-  - MCP：在设置中添加 MCP 服务器，其工具以 `mcp__<服务器>__<工具>` 命名空间进入 Agent 工具循环（默认逐次审批）
+  - MCP：「设置 → MCP 服务器」可添加/编辑/删除/启用/测试连接（保存、启用、探活均需原生确认，本地命令以用户权限运行、不经沙箱）；聊天头部可按对话多选已启用服务器；工具以 `mcp__<serverName>__<工具>` 命名空间进入 Agent 工具循环（默认逐次审批）
   - Skills：预设系统提示（System Prompt），在主界面快速切换「搭档」人格
 
 ---
@@ -134,7 +147,7 @@ npm run dist
    git commit -m "release: vX.Y.Z"
    ```
 
-   以上命令都必须通过；`v2.1.0` 的完整发布检查清单见 [docs/release-checklist-agent-v2.1.0.md](docs/release-checklist-agent-v2.1.0.md)。
+   以上命令都必须通过；`v2.1.1` 的完整发布检查清单见 [docs/release-checklist-agent-v2.1.1.md](docs/release-checklist-agent-v2.1.1.md)。
 
 3. **打包**
 
@@ -274,16 +287,19 @@ npm run dist
 - **Windows 进程树与终端语义残余**：`taskkill /T /F` 无法保证终止所有 detached/服务化子孙进程；命令引号/变量展开依赖 `cmd.exe`。
 - **过宽工作区**：可选主目录或盘符根作为工作区，只读工具会自动读取该目录（敏感文件规则除外）；建议选择具体项目目录。
 - 网络资源耗尽保护：工具输出/命令输出按上限截断，超时杀进程树；仅支持 OpenAI 兼容 `/chat/completions` 协议，非原生协议服务商按降级阶梯转普通回答。
-- **已知未做（v2.1 仍出界）**：todo/Plan 模式、子 Agent、`web_search` 搜索工具、对比 Agent 化、全自动默认/永久白名单、定时任务/后台执行、工作区拖拽排序、工作区图标/颜色、多窗口、侧边栏对话搜索。
+- **已知未做（v2.1.1 仍出界）**：todo/Plan 模式、子 Agent、`web_search` 搜索工具、对比 Agent 化、全自动默认/永久白名单、定时任务/后台执行、工作区拖拽排序、工作区图标/颜色、多窗口、侧边栏对话搜索；MCP 的 Streamable HTTP、凭据存储（env/headers）、schema v2 与跨 run manager 留待 v2.2。
 
 ---
 
 ### MCP 与技能（可选）
 
 - **MCP（Model Context Protocol）**
-  - MCP 服务器由主进程统一管理（`settings.mcpServers`）；「设置 → MCP 服务器」页签为只读展示，不会在页面中修改服务器列表
-  - 主进程会通过 MCP SDK 连接并拉取工具列表，以 `mcp__<服务器>__<工具>` 命名空间提供给 Agent 循环；工具调用默认逐次审批
-  - 按对话选择服务器：`chat.mcpServerIds`（未设置时不注入 MCP 工具；旧版全局勾选不再生效）。当前界面尚未提供按对话勾选 MCP 服务器的入口
+  - 「设置 → MCP 服务器」可添加/编辑/删除/启用/测试连接（名称、serverName、命令、参数每行一个、工作目录）；配置保存在主进程管理的 `settings.mcpServers`
+  - **本地命令确认（非沙箱）**：保存/编辑、首次启用、所有探活（草稿/已禁用/已启用）都会弹出原生确认框，展示完整 command/args/cwd 并明示「本地命令将以你的用户权限运行，不经沙箱」，默认按钮为取消，无跳过开关；取消不落盘、不启动进程
+  - 校验：`serverName` 1–32 位字母数字/下划线/连字符且唯一（留空自动生成）；command/cwd/args 拒绝控制字符；cwd 必须为存在的绝对目录；旧版逗号分隔 args 只读兼容
+  - 探活：草稿仅内存不落盘、12s 超时/5s 关闭预算、仅返回工具名；编辑态「测试连接」测当前表单草稿；列表「测试连接」测已保存配置；运行状态仅内存（重启回未测试）
+  - 聊天头部 MCP 多选选择器：仅列出已启用服务器、默认不全选；勾选写入 `chat.mcpServerIds` 并显示计数徽标；删除/禁用服务器会清除所有对话引用
+  - 工具以 `mcp__<serverName>__<工具>` 命名空间进入 Agent 循环，默认逐次审批（`ask`，`full-auto` 下仍需审批）；不同服务器同名工具都保留，单服务器失败按服务器隔离提示（`mcp_server_unavailable`），其余继续；`displayArgs` 限长 4000、`structuredContent` 2MB 上限
 
 - **技能（Skills）**
   - 「设置 → AI 技能」中可以配置多个 system prompt，例如：
@@ -296,6 +312,8 @@ npm run dist
 
 - 所有设置与对话记录存储在用户目录下（通过 `electron-store` 或内置 JSON 存储）。
 - API Key 通过操作系统提供的 Electron `safeStorage` 加密后落盘；更换服务商域名时需要重新输入密钥。
+- 服务商配置保存/读取按字段白名单（`id`、`name`、`endpoint`、`apiKey`、`protocol`、`allModels`、`visibleModels`、`models`、`compat`、`defaults`）；`protocol` 仅接受 `openai-completions`；已有 provider id 不可改名；`apiKeyEnv` 环境变量密钥后备已移除（提交会被拒绝，遗留值不参与解析）。
+- 导出服务商配置默认不含明文 `apiKey`；导入时忽略文件里的 `apiKey`/`apiKeyEnv`，需要重新填写密钥。涉及密钥的错误信息先脱敏（明文/URL 编码/URLSearchParams/JSON 转义）再截断。
 - 左侧侧边栏支持：
   - **导出对话**为 JSON
   - 从 JSON 文件 **导入对话**
@@ -331,11 +349,11 @@ npm run dist
 
 ### 回归测试与资源构建
 
-- `npm test -- --runInBand`：Jest 全量测试（325 项 / 29 套件，v2.1 定稿），覆盖主进程、请求状态、上下文压缩、附件格式、模型参数、长文本缓存、回复格式自动识别、Agent 运行时/工具/三档权限/恢复/上下文/兼容降级/MCP 桥、工作区侧边栏与默认工作区、v2/v2.1 验收与安全/旧数据兼容测试。
+- `npm test -- --runInBand`：Jest 全量测试（368 项 / 31 套件，v2.1.1 定稿），覆盖主进程、请求状态、上下文压缩、附件格式、模型参数、长文本缓存、回复格式自动识别、Agent 运行时/工具/三档权限/恢复/上下文/兼容降级/MCP 桥、工作区侧边栏与默认工作区、provider 配置契约、MCP 管理与探活、v2/v2.1/v2.1.1 验收与安全/旧数据兼容测试。
 - `npm run test:electron`：在隐藏的 Electron 窗口中运行页面检查（60 项上报口径 / 63 条断言，B4 定稿），包括 DOM/设置/沙箱、模式开关与对比入口已移除、旧对比只读、Agent 停止等待权威终态等；使用临时用户目录和模拟 IPC，不读取真实设置，也不请求模型服务。
-- `npm run test:agent`：Agent 端到端（真实 preload/IPC 与 loopback 模型服务，main 48 + crash/verify 3，v2.1 定稿）：多步循环、审批允许/拒绝/停止、超时与截断、恢复续跑、上下文预算与 AGENTS.md、兼容降级、三档权限、工作区侧边栏/默认工作区、MCP 桥、无 mode 默认路径等。
+- `npm run test:agent`：Agent 端到端（真实 preload/IPC 与 loopback 模型服务，main 48 + crash/verify 3，v2.1.1 定稿）：多步循环、审批允许/拒绝/停止、超时与截断、恢复续跑、上下文预算与 AGENTS.md、兼容降级、三档权限、工作区侧边栏/默认工作区、MCP 桥（含同名工具/displayArgs 限长）、无 mode 默认路径等。
 - `npm run test:stress`：客户端长文本压力场景（7 项：百万及 500 万字符输入/输出、非流式长回复、服务端完成后保持连接、提前断流、无数据超时、停止）加 1 个 Agent 50 步长任务场景（大工具输出 + 10 万字符最终文本，`npm run test:agent-stress` 可单独运行）；使用真实渲染器、preload、IPC 和本机 HTTP 模拟服务，并校验完整内容、文件保存、重新加载和页面响应。用户数据在隔离临时目录中，不调用真实模型接口；500 万字符是当前测试规模，不代表客户端绝对上限或模型可输出的字数。
-- `npm run test:agent-only`：v2.1 独立验收（真实 preload/IPC，24 项：无 mode 默认路径、工作区化侧边栏、默认工作区、组内新对话/折叠、重命名/移除、Ctrl+N、直答退场、continuation_workspace_changed、readonly、full-auto 工作区绑定、旧数据兼容与导出导入）。
+- `npm run test:agent-only`：v2.1.1 独立验收（真实 preload/IPC，27 项：无 mode 默认路径、工作区化侧边栏、默认工作区、组内新对话/折叠、重命名/移除、Ctrl+N、直答退场、continuation_workspace_changed、readonly、full-auto 工作区绑定、旧数据兼容与导出导入，以及 MCP CRUD/确认/探活/选择器、同名工具隔离、provider 契约/导出/脱敏）。
 - `npm run build:assets`：从已安装的 Highlight.js 生成浏览器脚本和 36 种常用语言。启动与打包前会自动执行；生成文件位于 `src/js/vendor/`。
 
 请求在发送前登记唯一 ID；所有发送都走 Agent 循环（`direct:true` 也被忽略并按 Agent 执行）。等待响应、等待审批或工具执行时都能停止；停止后等待主进程的权威 `stream-end`（2 秒兜底），不再乐观写入已取消状态。错误与停止状态会随对话保存。旧版记录没有服务商标识时，只能按已有模型名兼容匹配。
