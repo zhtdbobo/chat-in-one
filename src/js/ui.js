@@ -1,50 +1,12 @@
 // ui.js - UI update functions
 
-function updateSearchBtnState() {
-    if (toggleSearchBtn) {
-        if (state.settings.enableSearch) {
-            toggleSearchBtn.classList.add('active');
-            toggleSearchBtn.title = '联网搜索已开启';
-        } else {
-            toggleSearchBtn.classList.remove('active');
-            toggleSearchBtn.title = '联网搜索已关闭';
-        }
-    }
-}
-
-function updateComparisonToggleState() {
-    if (comparisonToggleBtn) {
-        if (state.isComparisonMode) {
-            comparisonToggleBtn.classList.add('active');
-            comparisonToggleBtn.title = '关闭模型对比模式';
-            multiModelSelectBtn.style.display = 'flex';
-            
-            // 同步按钮文字
-            if (state.selectedComparisonModels && state.selectedComparisonModels.length > 0) {
-                const names = state.selectedComparisonModels.map(id => id.split('|')[1]);
-                multiModelSelectBtn.innerHTML = `<i class="ph ph-columns"></i> ${escapeHtml(names.join(' vs '))}`;
-            } else {
-                multiModelSelectBtn.innerHTML = `<i class="ph ph-columns"></i> 未选择模型`;
-            }
-
-            const modelSelect = document.getElementById('model-searchable-select');
-            if (modelSelect) modelSelect.style.display = 'none';
-        } else {
-            comparisonToggleBtn.classList.remove('active');
-            comparisonToggleBtn.title = '开启模型对比模式';
-            multiModelSelectBtn.style.display = 'none';
-            const modelSelect = document.getElementById('model-searchable-select');
-            if (modelSelect) modelSelect.style.display = 'flex';
-        }
-    }
-}
-
 // -----------------------------------------
 // Searchable Model Select Implementation
 // -----------------------------------------
 let modelSearchQuery = '';
 function renderSearchableModelSelect() {
-    const container = document.querySelector('.comparison-mode-wrapper'); 
+    const container = document.getElementById('model-select-wrapper') || document.querySelector('.tools-right');
+    if (!container) return;
     
     // Check if it already exists
     let searchableSelect = document.getElementById('model-searchable-select');
@@ -166,146 +128,6 @@ function renderSearchableModelSelect() {
 
     // Outside click handler is now handled globally in setupEvents
     refreshOptions();
-    updateComparisonToggleState();
-}
-
-// -----------------------------------------
-// Multi-Model Comparison UI Functions
-// -----------------------------------------
-function openMultiModelModal() {
-    if (isChatBusy()) return;
-    renderMultiModelList();
-    multiModelModal.style.display = 'flex';
-}
-
-function closeMultiModelModal() {
-    multiModelModal.style.display = 'none';
-}
-
-function renderMultiModelList() {
-    multiModelList.innerHTML = '';
-    let hasModels = false;
-
-    state.settings.providers.forEach(p => {
-        const models = (p.visibleModels || "").split(',').map(m => m.trim()).filter(m => m);
-        if (models.length > 0) {
-            hasModels = true;
-            const groupHeader = document.createElement('div');
-            groupHeader.className = 'option-group-label';
-            groupHeader.textContent = p.name || '未命名服务商';
-            multiModelList.appendChild(groupHeader);
-
-            models.forEach(m => {
-                const modelId = `${p.id}|${m}`;
-                const isChecked = state.selectedComparisonModels.includes(modelId);
-                const label = getModelDisplayName(p, m);
-
-                const item = document.createElement('label');
-                item.className = 'setting-item-row';
-                item.style.cssText = `
-                    display: flex; align-items: center; gap: 10px;
-                    cursor: pointer; padding: 9px 12px;
-                    border-radius: var(--radius-sm);
-                    background: ${isChecked ? 'var(--brand-alpha)' : 'var(--bg-surface-elevated)'};
-                    border: 1px solid ${isChecked ? 'var(--border-focus)' : 'transparent'};
-                    transition: background 0.15s, border-color 0.15s;
-                    margin-bottom: 4px;
-                `;
-                item.innerHTML = `
-                    <input type="checkbox" value="${escapeHtml(modelId)}" ${isChecked ? 'checked' : ''} style="width:15px;height:15px;flex-shrink:0;">
-                    <div style="flex:1; min-width:0;">
-                        <div style="font-size:13px; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(label)}</div>
-                        <div style="font-size:11px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(label === m ? (p.name || '') : `${m} · ${p.name || ''}`)}</div>
-                    </div>
-                `;
-
-                const checkbox = item.querySelector('input');
-                checkbox.addEventListener('change', () => {
-                    if (checkbox.checked) {
-                        if (state.selectedComparisonModels.length >= 4) {
-                            checkbox.checked = false;
-                            showNotification('最多只能同时对比 4 个模型', 'warning');
-                            return;
-                        }
-                        state.selectedComparisonModels.push(modelId);
-                        item.style.background = 'var(--brand-alpha)';
-                        item.style.borderColor = 'var(--border-focus)';
-                    } else {
-                        state.selectedComparisonModels = state.selectedComparisonModels.filter(id => id !== modelId);
-                        item.style.background = 'var(--bg-surface-elevated)';
-                        item.style.borderColor = 'transparent';
-                    }
-                    // Update count in header
-                    const header = document.querySelector('#multi-model-modal h2');
-                    if (header) header.textContent = `选择对比模型 (已选 ${state.selectedComparisonModels.length}/4)`;
-                });
-
-                multiModelList.appendChild(item);
-            });
-        }
-    });
-
-    if (!hasModels) {
-        multiModelList.innerHTML = '<div style="color:var(--text-muted);padding:16px;text-align:center;">暂无可用模型，请先在设置中配置服务商。</div>';
-    }
-}
-
-function confirmMultiModelSelection() {
-    if (isChatBusy()) return;
-    if (state.selectedComparisonModels.length < 2) {
-        showNotification('请至少选择 2 个模型进行对比', 'warning');
-        return;
-    }
-
-    const names = state.selectedComparisonModels.map(id => id.split('|')[1]);
-    closeMultiModelModal();
-
-    const selectedModelsBackup = [...state.selectedComparisonModels];
-
-    // 1. 判断是否需要新建对话
-    const currentChat = state.chats.find(c => c.id === state.currentChatId);
-    if (currentChat && currentChat.messages.length > 0) {
-        if (typeof createNewChat === 'function') createNewChat();
-        state.selectedComparisonModels = [...selectedModelsBackup];
-    }
-    
-    // 2. 获取真正的活跃对话（新建的或原本就在使用的）
-    const activeChat = state.chats.find(c => c.id === state.currentChatId);
-
-    // 3. 配置核心对比属性 & 标题
-    if (activeChat) {
-        activeChat.isComparisonMode = true;
-        activeChat.comparisonModels = [...selectedModelsBackup];
-        activeChat.title = "模型对比: " + names.join(' vs ');
-        currentChatTitle.textContent = activeChat.title;
-        if (typeof saveChats === 'function') saveChats();
-        if (typeof renderChatList === 'function') renderChatList();
-    }
-
-    // 4. 应用 UI 状态
-    state.isComparisonMode = true;
-    messageContainer.classList.add('comparison-layout');
-    updateComparisonToggleState();
-    
-    // 5. 渲染基础视图
-    if (typeof renderMessages === 'function') {
-        renderMessages(activeChat ? activeChat.messages || [] : []);
-    }
-
-    // 6. 窗口最大化处理
-    if (window.api && window.api.isMaximized) {
-        window.api.isMaximized().then(isMax => {
-            state.wasMaximizedBeforeComparison = isMax;
-            if (!isMax) window.api.maximizeWindow();
-        });
-    }
-}
-
-function renderComparisonEmptyState() {
-    // This is now handled by the logic in renderMessages() which populates columns.
-    // We just trigger a re-render to ensure columns are set up correctly.
-    const activeChat = state.chats.find(c => c.id === state.currentChatId);
-    renderMessages(activeChat ? activeChat.messages : []);
 }
 
 // -----------------------------------------
@@ -745,4 +567,5 @@ function closeAllModals() {
         const el = document.getElementById(id);
         if (el) el.style.display = 'none';
     });
+    if (typeof Agent !== 'undefined' && typeof Agent.closeWorkspaceModal === 'function') Agent.closeWorkspaceModal();
 }

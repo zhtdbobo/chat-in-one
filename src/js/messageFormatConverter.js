@@ -46,12 +46,35 @@ function inferProviderTypeFromEndpoint(endpoint) {
     return 'openai';
 }
 
+// Tool-protocol messages (role:'tool' or assistant tool_calls) only follow the
+// OpenAI-compatible chat/completions shape this app sends. Native Claude/Gemini
+// endpoints are not supported for Agent tool calls and must fall back to plain
+// answers via the provider error ladder.
+function messagesHaveToolProtocol(messages) {
+    if (!Array.isArray(messages)) return false;
+    return messages.some(message => message && (message.role === 'tool' ||
+        (message.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length > 0) ||
+        message.tool_call_id != null));
+}
+
+function providerSupportsToolMessages(providerId, endpoint) {
+    let providerType = String(providerId || '').toLowerCase();
+    if (endpoint) providerType = inferProviderTypeFromEndpoint(endpoint);
+    return !['anthropic', 'gemini', 'google'].includes(providerType);
+}
+
 function convertMessageForProvider(providerId, messages, endpoint) {
     // 如果提供了endpoint，优先从endpoint推断provider type
     let providerType = providerId?.toLowerCase();
     
     if (endpoint) {
         providerType = inferProviderTypeFromEndpoint(endpoint);
+    }
+
+    if (messagesHaveToolProtocol(messages) && ['anthropic', 'gemini', 'google'].includes(providerType)) {
+        const error = new Error('此服务商原生协议暂不支持 Agent 工具调用，请使用 OpenAI 兼容端点。');
+        error.code = 'TOOLS_UNSUPPORTED_PROVIDER';
+        throw error;
     }
     
     switch (providerType) {
@@ -115,7 +138,7 @@ function convertToOpenAIFormat(messages) {
                 }
                 return item;
             });
-            return { role: msg.role, content: contentArray };
+            return { ...msg, role: msg.role, content: contentArray };
         }
         return msg;
     });
@@ -144,7 +167,7 @@ function convertToClaudeFormat(messages) {
                 }
                 return item;
             });
-            return { role: msg.role, content: contentArray };
+            return { ...msg, role: msg.role, content: contentArray };
         }
         return msg;
     });
@@ -172,7 +195,7 @@ function convertToGeminiFormat(messages) {
                 }
                 return item;
             });
-            return { role: msg.role, content: contentArray };
+            return { ...msg, role: msg.role, content: contentArray };
         }
         return msg;
     });
@@ -201,7 +224,7 @@ function convertToQwenFormat(messages) {
                 }
                 return item;
             });
-            return { role: msg.role, content: contentArray };
+            return { ...msg, role: msg.role, content: contentArray };
         }
         return msg;
     });
@@ -238,7 +261,7 @@ function convertToErnieFormat(messages) {
                 }
                 return item;
             });
-            return { role: msg.role, content: contentArray };
+            return { ...msg, role: msg.role, content: contentArray };
         }
         return msg;
     });
@@ -266,7 +289,7 @@ function convertToHunyuanFormat(messages) {
                 }
                 return item;
             });
-            return { role: msg.role, content: contentArray };
+            return { ...msg, role: msg.role, content: contentArray };
         }
         return msg;
     });
@@ -274,9 +297,11 @@ function convertToHunyuanFormat(messages) {
 
 // 如果在Node.js环境中使用
 if (typeof module !== 'undefined' && module.exports) {
-    module.exports = {
-        convertMessageForProvider,
-        convertToOpenAIFormat,
+module.exports = {
+    convertMessageForProvider,
+    messagesHaveToolProtocol,
+    providerSupportsToolMessages,
+    convertToOpenAIFormat,
         convertToClaudeFormat,
         convertToGeminiFormat,
         convertToQwenFormat,

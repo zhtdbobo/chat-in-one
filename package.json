@@ -14,8 +14,11 @@
     "publish": "electron-builder --win --publish always",
     "pack": "electron-builder --win --dir",
     "test": "jest",
+    "test:agent": "electron test/electron/agent-loop.cjs",
     "test:electron": "electron test/electron/renderer-smoke.cjs",
-    "test:stress": "electron test/electron/long-text-stress.cjs",
+    "test:stress": "electron test/electron/long-text-stress.cjs && electron test/electron/agent-stress.cjs",
+    "test:agent-stress": "electron test/electron/agent-stress.cjs",
+    "pretest:agent": "npm run build:assets",
     "pretest:stress": "npm run build:assets",
     "pretest:electron": "npm run build:assets"
   },

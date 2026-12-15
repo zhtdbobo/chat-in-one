@@ -307,13 +307,6 @@ body.light-theme .comparison-header .model-status.streaming {
     border-radius: 3px;
 }
 
-/* Comparison toggle button active state */
-#comparison-toggle-btn.active {
-    background: var(--brand-alpha, rgba(59,130,246,0.15));
-    color: var(--bg-primary, #3b82f6);
-    border-color: rgba(59,130,246,0.3);
-}
-
 @keyframes pulse {
     0%, 100% { opacity: 1; }
     50% { opacity: 0.5; }

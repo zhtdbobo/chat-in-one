@@ -1,0 +1,118 @@
+// v2 Phase A security fix (PA-B1): authoritative, in-memory permission-grade
+// state. This is the ONLY source the Agent loop trusts. It is never read from
+// or written to chats/settings; a window reload / app restart / new chat
+// yields a missing entry -> 'standard'. full-auto requires a main-process
+// confirmation (dialog) recorded as a grant (grantId/confirmedAt).
+//
+// No persistence exists on purpose: full-auto is "本会话" only.
+const permissionStates = new Map();
+
+const MODES = Object.freeze(['readonly', 'standard', 'full-auto']);
+const RANK = Object.freeze({ readonly: 0, standard: 1, 'full-auto': 2 });
+
+function normalizePermissionMode(mode) {
+    return MODES.includes(mode) ? mode : 'standard';
+}
+
+function defaultState() {
+    return { mode: 'standard', grantId: null, confirmedAt: null, confirmedBy: null, workspaceId: null };
+}
+
+function chatKey(chatId) {
+    return typeof chatId === 'string' ? chatId : (chatId == null ? '' : String(chatId));
+}
+
+function getPermissionState(chatId) {
+    const entry = permissionStates.get(chatKey(chatId));
+    if (!entry) return { ...defaultState(), source: 'default' };
+    return { ...entry, source: 'session' };
+}
+
+function getPermissionMode(chatId) {
+    const entry = permissionStates.get(chatKey(chatId));
+    return entry ? entry.mode : 'standard';
+}
+
+// Strictest of two modes: readonly < standard < full-auto in permissiveness.
+// Used by the loop for "权限只能即时收紧、放宽只在下一 run": effective =
+// stricter(current authoritative state, run-start snapshot).
+function stricterPermissionMode(a, b) {
+    const left = normalizePermissionMode(a);
+    const right = normalizePermissionMode(b);
+    return RANK[left] <= RANK[right] ? left : right;
+}
+
+function setPermissionState(chatId, mode, meta = {}) {
+    const key = chatKey(chatId);
+    const normalized = normalizePermissionMode(mode);
+    if (normalized === 'standard') {
+        permissionStates.set(key, { ...defaultState() });
+        return getPermissionState(chatId);
+    }
+    const state = {
+        mode: normalized,
+        grantId: meta.grantId || null,
+        confirmedAt: Number(meta.confirmedAt) || null,
+        confirmedBy: meta.confirmedBy || null,
+        workspaceId: meta.workspaceId == null ? null : String(meta.workspaceId)
+    };
+    permissionStates.set(key, state);
+    return getPermissionState(chatId);
+}
+
+function grantFullAuto(chatId, meta = {}) {
+    return setPermissionState(chatId, 'full-auto', {
+        grantId: meta.grantId || ('pm-grant-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)),
+        confirmedAt: Number(meta.confirmedAt) || Date.now(),
+        confirmedBy: 'user',
+        workspaceId: meta.workspaceId == null ? null : String(meta.workspaceId)
+    });
+}
+
+function clearPermissionState(chatId) {
+    permissionStates.delete(chatKey(chatId));
+}
+
+function clearAllPermissionStates() {
+    permissionStates.clear();
+}
+
+function hasFullAutoGrant(chatId, grantId) {
+    const entry = permissionStates.get(chatKey(chatId));
+    return !!(entry && entry.mode === 'full-auto' && entry.grantId
+        && (grantId === undefined || entry.grantId === grantId));
+}
+
+function getPermissionSnapshot(chatId) {
+    const state = getPermissionState(chatId);
+    return { mode: state.mode, grantId: state.grantId, confirmedAt: state.confirmedAt, confirmedBy: state.confirmedBy, workspaceId: state.workspaceId };
+}
+
+// v2 Phase B (PB-B1): a full-auto grant is scoped to the exact chat AND the
+// workspace that was confirmed. Any other workspace (or no workspace) sees
+// standard instead; other grades (readonly/standard) are not workspace-scoped.
+function getEffectiveAuthoritativeState(chatId, workspaceId) {
+    const state = getPermissionState(chatId);
+    if (state.mode !== 'full-auto') return { ...state, mismatch: false };
+    const grantWorkspaceId = state.workspaceId || null;
+    const targetWorkspaceId = workspaceId == null ? null : String(workspaceId);
+    if (!targetWorkspaceId || !grantWorkspaceId || grantWorkspaceId !== targetWorkspaceId) {
+        return { ...state, mode: 'standard', grantId: null, confirmedAt: null, mismatch: true };
+    }
+    return { ...state, mismatch: false };
+}
+
+module.exports = {
+    MODES,
+    getPermissionState,
+    getPermissionMode,
+    getPermissionSnapshot,
+    getEffectiveAuthoritativeState,
+    setPermissionState,
+    grantFullAuto,
+    clearPermissionState,
+    clearAllPermissionStates,
+    hasFullAutoGrant,
+    stricterPermissionMode,
+    normalizePermissionMode
+};

@@ -107,7 +107,43 @@
         <main class="chat-area">
             <header class="chat-header">
                 <div class="chat-title" id="current-chat-title" style="flex: 1;">新建对话</div>
+                <div class="agent-header-controls" id="agent-header-controls">
+                    <button type="button" class="agent-workspace-chip" id="agent-workspace-chip" style="display: none;" title="选择工作区">
+                        <i class="ph ph-folder"></i>
+                        <span id="agent-workspace-name">选择工作区</span>
+                    </button>
+                    <label class="agent-permission-control" id="agent-permission-control" for="agent-permission-mode" hidden>
+                        <i class="ph ph-shield-check" aria-hidden="true"></i>
+                        <span class="agent-permission-label">权限</span>
+                        <select id="agent-permission-mode" class="agent-permission-select" aria-label="Agent 权限档位">
+                            <option value="readonly">只读</option>
+                            <option value="standard">标准（默认）</option>
+                            <option value="full-auto">全自动</option>
+                        </select>
+                    </label>
+                </div>
             </header>
+
+            <!-- P0 / Phase A: full-auto warning banner (session only) -->
+            <div class="agent-full-auto-banner" id="agent-full-auto-banner" role="alert" hidden>
+                <i class="ph ph-warning agent-full-auto-banner-icon" aria-hidden="true"></i>
+                <span class="agent-full-auto-banner-text" id="agent-full-auto-banner-text">全自动 · 本会话 · 写文件/改文件/执行命令不再确认（非沙箱，可访问工作区外与网络，无回滚）</span>
+                <button type="button" class="agent-link-btn" id="agent-full-auto-banner-revert">切回标准</button>
+            </div>
+
+            <!-- Phase A: workspace first-run guide -->
+            <section class="agent-workspace-firstrun" id="agent-workspace-firstrun" hidden aria-labelledby="agent-workspace-firstrun-title">
+                <div class="agent-workspace-firstrun-card">
+                    <div class="agent-workspace-firstrun-icon" aria-hidden="true"><i class="ph ph-folder-open"></i></div>
+                    <h2 class="agent-workspace-firstrun-title" id="agent-workspace-firstrun-title">先选择工作区</h2>
+                    <p class="agent-workspace-firstrun-desc" id="agent-workspace-firstrun-desc">Agent 只能访问所选文件夹内的文件。选择要处理的文件夹，或先不选工作区、只用对话。</p>
+                    <div class="agent-workspace-firstrun-actions">
+                        <button type="button" class="btn btn-primary" id="agent-workspace-firstrun-choose">选择目录…</button>
+                        <button type="button" class="btn btn-ghost" id="agent-workspace-firstrun-skip">不选工作区 · 仅对话（不用工具）</button>
+                    </div>
+                    <p class="agent-workspace-firstrun-note" id="agent-workspace-firstrun-note">不选工作区时模型不会获得工具：文件与命令类工具不可用。</p>
+                </div>
+            </section>
 
             <div class="message-container" id="message-container">
                 <div id="messages-list"></div>
@@ -120,6 +156,28 @@
                 </div>
             </div>
 
+            <!-- Agent recovery banner (M3) -->
+            <section class="agent-recovery" id="agent-recovery-banner" role="region" aria-label="Agent 任务恢复"
+                     data-kind="interrupted" hidden>
+                <div class="agent-recovery-main">
+                    <i class="ph ph-arrow-counter-clockwise agent-recovery-icon" aria-hidden="true"></i>
+                    <div class="agent-recovery-content">
+                        <p class="agent-recovery-summary" id="agent-recovery-summary"></p>
+                        <p class="agent-recovery-title" id="agent-recovery-title"></p>
+                        <p class="agent-recovery-detail" id="agent-recovery-detail"></p>
+                        <p class="agent-recovery-note" id="agent-recovery-note"></p>
+                        <p class="agent-recovery-error" id="agent-recovery-error" role="alert" hidden></p>
+                    </div>
+                    <div class="agent-recovery-actions">
+                        <button type="button" class="btn btn-ghost btn-sm" id="agent-recovery-view-btn" data-action="view">查看记录</button>
+                        <button type="button" class="btn btn-primary btn-sm" id="agent-recovery-continue" data-action="continue">继续执行</button>
+                        <button type="button" class="btn btn-primary btn-sm" id="agent-recovery-restore-btn" data-action="restore" hidden>恢复为消息</button>
+                        <button type="button" class="btn btn-ghost btn-sm" id="agent-recovery-dismiss" data-action="dismiss">放弃</button>
+                    </div>
+                </div>
+                <div class="agent-recovery-record-host" id="agent-recovery-record-host" hidden></div>
+            </section>
+
             <!-- Companions list (welcome screen bar) -->
             <div class="companions-panel" id="companions-panel" style="display:none;">
                 <div class="companions-panel-list" id="companions-list-right"></div>
@@ -129,6 +187,23 @@
                 <!-- Companions bar (only shown on new chat / welcome screen) -->
                 <div class="input-wrapper">
 
+                    <div class="agent-first-guide" id="agent-first-guide" role="status" hidden>
+                        <i class="ph ph-robot agent-first-guide-icon" aria-hidden="true"></i>
+                        <div class="agent-first-guide-content">
+                            <p class="agent-first-guide-title" id="agent-first-guide-title">首次使用 Agent</p>
+                            <p class="agent-first-guide-text" id="agent-first-guide-text">先在顶部「选择工作区」选好文件夹（也可先不选直接聊）；读文件和搜索会自动执行，写文件、执行命令会先问你。</p>
+                        </div>
+                        <button type="button" class="agent-link-btn" id="agent-first-guide-dismiss">知道了</button>
+                    </div>
+
+                    <div class="agent-permission-hint" id="agent-permission-hint" hidden>读文件和搜索自动执行，写文件、执行命令必先问你</div>
+
+                    <div class="agent-input-hint" id="agent-input-hint" hidden>
+                        <i class="ph ph-warning-circle agent-input-hint-icon" aria-hidden="true"></i>
+                        <span class="agent-input-hint-text" id="agent-input-hint-text" role="status" aria-live="polite"></span>
+                        <button type="button" class="agent-link-btn" id="agent-input-choose-btn">选择工作区…</button>
+                        <button type="button" class="agent-link-btn" id="agent-input-skip-btn">仅对话（不用工具）</button>
+                    </div>
 
                     <!-- Row 1: Input and Send -->
                     <div class="input-row-main" style="position: relative;">
@@ -148,6 +223,17 @@
                             </button>
                             <button id="stop-btn" class="btn btn-icon btn-stop" title="停止" style="display: none;">
                                 <i class="ph-fill ph-stop-circle"></i>
+                            </button>
+                        </div>
+                        <button type="button" id="send-options-btn" class="btn btn-icon send-options-btn" title="发送选项" aria-haspopup="menu" aria-expanded="false" aria-controls="send-options-menu">
+                            <i class="ph ph-caret-down" aria-hidden="true"></i>
+                        </button>
+                        <div class="send-options-menu" id="send-options-menu" role="menu" aria-label="发送选项" hidden>
+                            <button type="button" class="send-option" id="send-option-normal" role="menuitem">
+                                <span class="send-option-label">发送</span><span class="send-option-hint">Enter</span>
+                            </button>
+                            <button type="button" class="send-option" id="send-option-direct" role="menuitem">
+                                <span class="send-option-label">直答（不用工具）</span><span class="send-option-hint">Alt+Enter</span>
                             </button>
                         </div>
                     </div>
@@ -184,32 +270,12 @@
                             </div>
 
 
-                            <button id="toggle-search-btn" class="tool-btn" title="联网搜索"><i
-                                    class="ph ph-globe"></i></button>
-                            <div class="mcp-dropdown-wrapper">
-                                <button id="mcp-dropdown-btn" class="tool-btn" title="MCP 工具盒">
-                                    <i class="ph ph-command"></i>
-                                </button>
-                                <div id="mcp-selection-dropdown" class="mcp-dropdown">
-                                    <div class="mcp-dropdown-header">启用 MCP 工具</div>
-                                    <div id="mcp-checkbox-list" class="mcp-list">
-                                        <!-- MCP servers with checkboxes will be here -->
-                                    </div>
-                                </div>
-                            </div>
                             <button class="tool-btn" title="集成知识库"><i class="ph ph-books"></i></button>
                             <button id="conversation-settings-btn" class="tool-btn" title="对话设置"><i
                                     class="ph ph-sliders"></i></button>
                         </div>
                         <div class="tools-right">
-                            <div class="comparison-mode-wrapper" style="display: flex; align-items: center; gap: 6px;">
-                                <button id="comparison-toggle-btn" class="tool-btn" title="开启模型对比模式" style="transition: all 0.2s;">
-                                    <i class="ph ph-columns"></i>
-                                </button>
-                                <button id="multi-model-select-btn" class="btn btn-subtle" style="display: none; font-size: 12px; padding: 4px 10px; height: 28px; gap: 5px;">
-                                    <i class="ph ph-plus"></i> 选择模型
-                                </button>
-                            </div>
+                            <div class="model-select-wrapper" id="model-select-wrapper" style="display: flex; align-items: center; gap: 6px;"></div>
                         </div>
                     </div>
                 </div>
@@ -450,15 +516,11 @@
                                         reasoning 的模型（如 DeepSeek-R1）有效</span>
                                 </label>
                             </div>
-                            <div class="form-group"
-                                style="display: flex; align-items: center; gap: 10px; margin-top: 12px;">
-                                <input type="checkbox" id="enable-search"
-                                    style="width: 16px; height: 16px; flex-shrink: 0;">
-                                <label for="enable-search" style="margin-bottom: 0; cursor: pointer;">
-                                    默认开启联网搜索
-                                    <span
-                                        style="color: var(--text-muted); font-size: 12px; display: block; margin-top: 2px;">开启后，模型将尝试通过搜索获取最新信息（需模型或插件支持）</span>
-                                </label>
+                            <div class="settings-section-title" style="margin-top: 24px;">Agent 设置</div>
+                            <div class="form-group">
+                                <label for="agent-max-steps">最大步数（1–50）</label>
+                                <input type="number" id="agent-max-steps" min="1" max="50" step="1" value="20">
+                                <p style="color: var(--text-muted); font-size: 12px; margin-top: 4px;">一次 Agent 任务最多请求模型的次数，默认 20；单个对话可在 Agent 配置中覆盖。</p>
                             </div>
                         </div>
 
@@ -501,15 +563,11 @@
                         <div id="tab-mcp" class="tab-pane">
                             <div class="settings-section-title">MCP (Model Context Protocol) 配置</div>
                             <p style="color: var(--text-muted); font-size: 12px; margin-bottom: 16px;">
-                                配置 MCP 服务器以为模型提供额外的工具能力（如实时搜索、文件处理等）。
+                                MCP 服务器由主进程统一管理，此处仅展示当前已配置的服务器；修改配置不会在此页面生效，也不会改变主进程中的服务器列表。
                             </p>
                             <div id="mcp-servers-container">
                                 <!-- MCP servers will be listed here -->
                             </div>
-                            <button type="button" id="add-mcp-server-btn" class="btn btn-ghost"
-                                style="margin-top: 12px;">
-                                <i class="ph ph-plus"></i> 添加 MCP 服务器
-                            </button>
                         </div>
 
                     </form>
@@ -517,33 +575,71 @@
             </div>
         </div>
 
-        <!-- Multi-Model Selection Modal -->
-        <div id="multi-model-modal" class="conversation-settings-modal" style="display: none; z-index: 1000;">
-            <div class="conversation-settings-content" style="max-width: 480px; width: 90%;">
-                <div class="conversation-settings-header">
-                    <h2>选择对比模型 (已选 0/4)</h2>
-                    <button class="btn btn-icon btn-ghost" id="close-multi-model-btn" title="关闭">
+        <!-- Agent Workspace Selection Modal -->
+        <div class="agent-workspace-modal" id="agent-workspace-modal" style="display: none;">
+            <div class="agent-workspace-dialog">
+                <div class="agent-workspace-header">
+                    <h2>选择工作区</h2>
+                    <button class="btn btn-icon btn-ghost" id="agent-workspace-close-btn" title="关闭">
                         <i class="ph ph-x"></i>
                     </button>
                 </div>
-                <div style="padding: 0 20px 12px; color: var(--text-muted); font-size: 13px;">
-                    请选择 2~4 个模型，将对同一问题并行发送请求并对比答案。
+                <p class="agent-workspace-hint">Agent 只能访问所选文件夹内的文件；所有文件操作都限定在工作区内。工作区通过系统目录对话框添加。</p>
+                <div id="agent-workspace-list" class="agent-workspace-list"></div>
+                <div class="agent-workspace-footer">
+                    <button type="button" id="agent-add-workspace-btn" class="btn btn-primary">
+                        <i class="ph ph-folder-open"></i> 选择文件夹…
+                    </button>
                 </div>
-                <div class="conversation-settings-body" style="padding-top: 0;">
-                    <div id="multi-model-list" style="max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px;">
-                        <!-- Model checkboxes will be injected here -->
+                </div>
+            </div>
+
+        <!-- Agent Approval Modal -->
+        <div class="agent-approval-overlay" id="agent-approval-modal" hidden
+             role="dialog" aria-modal="true" aria-labelledby="agent-approval-title"
+             aria-describedby="agent-approval-desc">
+            <div class="agent-approval-panel">
+                <header class="agent-approval-header">
+                    <div class="agent-approval-heading">
+                        <h2 id="agent-approval-title">需要你的确认</h2>
+                        <p id="agent-approval-desc">Agent 请求执行以下操作。在你允许前，不会产生任何改动。</p>
                     </div>
-                </div>
-                <div class="conversation-settings-footer">
-                    <button class="btn btn-ghost" id="cancel-multi-model-btn">取消</button>
-                    <button class="btn btn-primary" id="confirm-multi-model-btn"><i class="ph ph-check"></i> 开始对比</button>
+                    <span class="agent-approval-count" id="agent-approval-count" aria-live="polite">待确认 0 项</span>
+                    <button type="button" class="btn btn-ghost btn-sm agent-approval-stop" id="agent-approval-stop-btn">停止运行</button>
+                </header>
+                <div class="agent-approval-body" id="agent-approval-list"></div>
+                <footer class="agent-approval-footer">
+                    <p class="agent-approval-footnote">
+                        每次写入或命令都需要你单独确认。按 Esc 或点击空白处不会关闭本窗口。
+                    </p>
+                </footer>
+            </div>
+        </div>
+
+        <!-- Phase A: full-auto confirmation modal -->
+        <div class="agent-full-auto-overlay" id="agent-full-auto-modal" hidden
+             role="dialog" aria-modal="true" aria-labelledby="agent-full-auto-title"
+             aria-describedby="agent-full-auto-desc">
+            <div class="agent-full-auto-dialog">
+                <h2 id="agent-full-auto-title">确认开启全自动权限</h2>
+                <p id="agent-full-auto-desc">确认开启全自动权限？</p>
+                <ul class="agent-full-auto-list" id="agent-full-auto-facts">
+                    <li>开启后，本对话在当前工作区内写文件、编辑文件与运行命令不再逐次确认。</li>
+                    <li>提示注入风险：网页、文件或工具返回内容中的恶意指令可能诱导模型直接写文件或执行命令，全自动下不会有人工拦截。</li>
+                    <li>run_command 不是沙箱：可访问工作区外的文件，并可访问网络。</li>
+                    <li>无回滚：写入的文件与执行的命令无法自动撤销。</li>
+                    <li>仅本会话有效：切换对话、切换权限档、新建对话、重启应用或窗口重新加载后即失效，需要重新确认。</li>
+                </ul>
+                <div class="agent-full-auto-actions">
+                    <button type="button" class="btn btn-ghost" id="agent-full-auto-cancel">取消</button>
+                    <button type="button" class="btn btn-primary" id="agent-full-auto-confirm">确认开启</button>
                 </div>
             </div>
         </div>
 
-
     </div>
 
+    <script src="src/js/textBudget.js"></script>
     <script src="src/js/utils.js"></script>
     <script src="src/js/state.js"></script>
     <script src="src/js/init.js"></script>
@@ -555,6 +651,8 @@
     <script src="src/js/longText.js"></script>
     <script src="src/js/requests.js"></script>
     <script src="src/js/chat.js"></script>
+    <script src="src/js/agentUi.js"></script>
+    <script src="src/js/agent.js"></script>
     <script src="src/js/events.js"></script>
     <script src="src/js/sandbox.js"></script>
     <script src="src/js/ui.js"></script>

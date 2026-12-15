@@ -5,6 +5,45 @@ const path = require('node:path');
 let store;
 const ENCRYPTED_API_KEY_PREFIX = 'safe:v1:';
 
+// Agent settings are part of the renderer-visible settings object. Main-process
+// code reads them through getAgentSettings() which fills/clamps missing values.
+const DEFAULT_AGENT_SETTINGS = Object.freeze({
+    version: 1,
+    maxSteps: 20,
+    maxToolCallsPerStep: 16,
+    commandTimeoutMs: 60000,
+    fetchTimeoutMs: 20000,
+    toolResultMaxChars: 24000,
+    toolOutputPreviewChars: 4000,
+    allowPrivateNetworkFetch: false,
+    mcpToolPolicy: 'ask'
+});
+
+function clampNumber(value, min, max, fallback) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(number)));
+}
+
+function normalizeAgentSettings(raw) {
+    const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const merged = { ...DEFAULT_AGENT_SETTINGS, ...source };
+    merged.version = clampNumber(merged.version, 1, 1, 1);
+    merged.maxSteps = clampNumber(merged.maxSteps, 1, 50, DEFAULT_AGENT_SETTINGS.maxSteps);
+    merged.maxToolCallsPerStep = clampNumber(merged.maxToolCallsPerStep, 1, 64, DEFAULT_AGENT_SETTINGS.maxToolCallsPerStep);
+    merged.commandTimeoutMs = clampNumber(merged.commandTimeoutMs, 1000, 300000, DEFAULT_AGENT_SETTINGS.commandTimeoutMs);
+    merged.fetchTimeoutMs = clampNumber(merged.fetchTimeoutMs, 1000, 120000, DEFAULT_AGENT_SETTINGS.fetchTimeoutMs);
+    merged.toolResultMaxChars = clampNumber(merged.toolResultMaxChars, 1000, 200000, DEFAULT_AGENT_SETTINGS.toolResultMaxChars);
+    merged.toolOutputPreviewChars = clampNumber(merged.toolOutputPreviewChars, 200, 20000, DEFAULT_AGENT_SETTINGS.toolOutputPreviewChars);
+    merged.allowPrivateNetworkFetch = merged.allowPrivateNetworkFetch === true;
+    merged.mcpToolPolicy = merged.mcpToolPolicy === 'auto-in-chat' ? 'auto-in-chat' : 'ask';
+    return merged;
+}
+
+function getAgentSettings() {
+    return normalizeAgentSettings(getStore()?.get('settings')?.agent);
+}
+
 function protectApiKey(apiKey) {
     const value = String(apiKey || '');
     if (!value || value.startsWith(ENCRYPTED_API_KEY_PREFIX)) return value;
@@ -75,6 +114,20 @@ function resolveProviderRequest(request) {
     return resolveProviderRequestFromSettings(getStore()?.get('settings'), request);
 }
 
+// Agent credentials are resolved strictly by providerId from saved settings;
+// renderer-supplied endpoints or keys are never trusted.
+function resolveStoredProvider(providerId) {
+    if (typeof providerId !== 'string' || !providerId) return { error: 'Unknown provider' };
+    const settings = getStore()?.get('settings');
+    const provider = settings?.providers?.find(p => p.id === providerId);
+    if (!provider) return { error: 'Unknown provider' };
+    const endpoint = normalizeHttpEndpoint(provider.endpoint);
+    if (!endpoint) return { error: 'Invalid API endpoint' };
+    const apiKey = unprotectApiKey(provider.apiKey);
+    if (!apiKey) return { error: 'Missing apiKey' };
+    return { endpoint, apiKey };
+}
+
 // Simple fallback JSON store in user paths if electron-store is not available during dev
 class SimpleStore {
     constructor(opts) {
@@ -131,9 +184,9 @@ async function initStore() {
             { id: 'pm', name: '产品经理', desc: '需求拆解与方案评审', prompt: '你是一名资深产品经理。请帮助用户澄清需求、拆解任务、评估取舍、输出 PRD/验收标准/里程碑。' },
             { id: 'interviewer', name: '面试官', desc: '模拟面试与追问', prompt: '你是一名严谨的面试官。请根据用户目标岗位进行提问与追问，并在每轮后给出改进建议与参考答案。' }
         ],
-        mcpServers: [
-            { id: 'everything', name: 'Everything 官方测试工具箱', command: 'npx', args: '-y, @modelcontextprotocol/server-everything' }
-        ]
+        // PB-A4: no default third-party MCP server is installed or spawned
+        // automatically. Users explicitly configure servers via the main process.
+        mcpServers: []
     };
 
     try {
@@ -141,7 +194,9 @@ async function initStore() {
         store = new Store({
             defaults: {
                 settings: defaultSettings,
-                chats: []
+                chats: [],
+                agentWorkspaces: [],
+                agentModelSupport: {}
             }
         });
     } catch (e) {
@@ -150,7 +205,9 @@ async function initStore() {
             name: 'config',
             defaults: {
                 settings: defaultSettings,
-                chats: []
+                chats: [],
+                agentWorkspaces: [],
+                agentModelSupport: {}
             }
         });
     }
@@ -174,7 +231,10 @@ async function initStore() {
         }
     }
 
-    if (!currentSettings.mcpServers || currentSettings.mcpServers.length === 0) {
+    // PB-A4: distinguish "never configured" (missing/invalid) from "user
+    // cleared the list" ([]): an explicit empty array must stay empty and never
+    // resurrect a default npx server.
+    if (!Array.isArray(currentSettings.mcpServers)) {
         currentSettings.mcpServers = defaultSettings.mcpServers;
         settingsChanged = true;
     }
@@ -184,8 +244,27 @@ async function initStore() {
         settingsChanged = true;
     }
 
+    // Agent settings: only fill missing keys, never overwrite user values.
+    if (!currentSettings.agent || typeof currentSettings.agent !== 'object' || Array.isArray(currentSettings.agent)) {
+        currentSettings.agent = { ...DEFAULT_AGENT_SETTINGS };
+        settingsChanged = true;
+    } else {
+        for (const [key, value] of Object.entries(DEFAULT_AGENT_SETTINGS)) {
+            if (!Object.prototype.hasOwnProperty.call(currentSettings.agent, key)) {
+                currentSettings.agent[key] = value;
+                settingsChanged = true;
+            }
+        }
+    }
+
     if (settingsChanged) {
         store.set('settings', currentSettings);
+    }
+
+    // Main-process owned top-level keys (never overwritten by renderer save-settings).
+    if (!Array.isArray(store.get('agentWorkspaces'))) store.set('agentWorkspaces', []);
+    if (!store.get('agentModelSupport') || typeof store.get('agentModelSupport') !== 'object' || Array.isArray(store.get('agentModelSupport'))) {
+        store.set('agentModelSupport', {});
     }
 
     return store;
@@ -215,5 +294,9 @@ module.exports = {
     normalizeHttpEndpoint,
     getEndpointOrigin,
     resolveProviderRequestFromSettings,
-    resolveProviderRequest
+    resolveProviderRequest,
+    resolveStoredProvider,
+    DEFAULT_AGENT_SETTINGS,
+    normalizeAgentSettings,
+    getAgentSettings
 };

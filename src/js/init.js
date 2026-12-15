@@ -50,7 +50,15 @@ marked.setOptions({ renderer });
 async function initApp() {
     // 1. Load data via IPC securely
     state.settings = await window.api.getSettings();
-    state.chats = await window.api.getChats() || [];
+    const loadedChats = await window.api.getChats() || [];
+    // v2 Phase B3: lazy, in-memory compatibility normalisation for old records.
+    state.chats = typeof normalizeChats === 'function' ? normalizeChats(loadedChats) : loadedChats;
+    // v2 Phase A2: full-auto is session-only and never survives a restart.
+    try {
+        for (const chat of state.chats) {
+            if (chat && chat.permissionMode === 'full-auto') chat.permissionMode = 'standard';
+        }
+    } catch (_) { /* ignore */ }
 
     // Migrate old settings
     const hasProviders = state.settings.providers && state.settings.providers.length > 0;
@@ -82,13 +90,12 @@ async function initApp() {
     }
 
 
-    updateSearchBtnState();
-    renderMcpSelectionDropdown();
     renderSkillsBar();
 
     // 2. Setup UI events
     setupEvents();
     initChatMenuCloseHandler();
+    if (typeof Agent !== 'undefined' && typeof Agent.init === 'function') Agent.init();
 
     // Render loaded data
     updateBadge();

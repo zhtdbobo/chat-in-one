@@ -126,7 +126,7 @@
 
     const modelOverrideFields = { temperature: 'temperature', top_p: 'topP' };
     function rememberConversationModelOverrides(chat) {
-        if (!chat.model || chat.isComparisonMode) return;
+        if (!chat.model) return;
         const values = getConversationNumericOverrides(chat);
         const stored = chat.modelParameterOverrides && typeof chat.modelParameterOverrides === 'object' && !Array.isArray(chat.modelParameterOverrides)
             ? chat.modelParameterOverrides : {};

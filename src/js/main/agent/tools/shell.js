@@ -1,0 +1,325 @@
+// run_command: executes a user-approved shell command with cwd inside the
+// workspace, a minimal environment, bounded captured output and process-tree
+// termination on timeout/cancel. The workspace bounds only cwd; an approved
+// command still runs with the current user's privileges.
+const { spawn } = require('node:child_process');
+const fsp = require('node:fs').promises;
+const path = require('node:path');
+const { resolveInside, revalidateInside } = require('../workspaces');
+
+const COMMAND_MAX_BYTES = 8 * 1024;
+const DEFAULT_TIMEOUT_MS = 60000;
+const MIN_TIMEOUT_MS = 1000;
+const MAX_TIMEOUT_MS = 300000;
+const OUTPUT_HEAD_BYTES = 192 * 1024;
+const OUTPUT_TAIL_BYTES = 32 * 1024;
+const OUTPUT_LIMIT_BYTES = 256 * 1024;
+const TASKKILL_TIMEOUT_MS = 1500;
+
+function abortError() {
+    const error = new Error('已停止生成');
+    error.name = 'AbortError';
+    return error;
+}
+
+function createOutputCollector(options = {}) {
+    const headLimit = options.head || OUTPUT_HEAD_BYTES;
+    const tailLimit = options.tail || OUTPUT_TAIL_BYTES;
+    const limit = options.limit || OUTPUT_LIMIT_BYTES;
+    let headChunks = [];
+    let headLength = 0;
+    let tail = Buffer.alloc(0);
+    let totalBytes = 0;
+    let truncated = false;
+    return {
+        push(chunk) {
+            const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            totalBytes += buffer.length;
+            if (!truncated) {
+                if (headLength + buffer.length <= limit) {
+                    headChunks.push(buffer);
+                    headLength += buffer.length;
+                    return;
+                }
+                const all = Buffer.concat([...headChunks, buffer]);
+                const head = all.subarray(0, Math.min(headLimit, all.length));
+                const tailPart = all.subarray(Math.max(head.length, all.length - tailLimit));
+                headChunks = [head];
+                headLength = head.length;
+                tail = Buffer.from(tailPart);
+                truncated = true;
+                return;
+            }
+            const combined = Buffer.concat([tail, buffer]);
+            tail = Buffer.from(combined.length > tailLimit ? combined.subarray(combined.length - tailLimit) : combined);
+        },
+        text() {
+            const encoding = 'utf8';
+            if (!truncated) return Buffer.concat(headChunks).toString(encoding);
+            return Buffer.concat(headChunks).toString(encoding) +
+                '\n…[输出已截断：原始输出共 ' + totalBytes + ' 字节，保留头部与尾部]\n' +
+                tail.toString(encoding);
+        },
+        get truncated() { return truncated; },
+        get totalBytes() { return totalBytes; }
+    };
+}
+
+// Minimal environment: never forwards arbitrary app/test secrets such as API keys.
+function minimalEnvironment() {
+    const pick = (...names) => {
+        for (const name of names) if (process.env[name] != null) return process.env[name];
+        return undefined;
+    };
+    const env = {};
+    const pathValue = pick('PATH', 'Path');
+    if (pathValue != null) env.PATH = pathValue;
+    const systemRoot = pick('SystemRoot', 'SYSTEMROOT', 'windir', 'WINDIR');
+    if (systemRoot != null) { env.SystemRoot = systemRoot; env.windir = systemRoot; }
+    const systemDrive = pick('SystemDrive', 'SYSTEMDRIVE');
+    if (systemDrive != null) env.SystemDrive = systemDrive;
+    for (const key of ['PATHEXT', 'ComSpec', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'LANG', 'APPDATA', 'LOCALAPPDATA', 'NUMBER_OF_PROCESSORS']) {
+        if (process.env[key] != null) env[key] = process.env[key];
+    }
+    if (process.platform === 'win32' && systemRoot != null) {
+        env.ComSpec = path.win32.join(systemRoot, 'System32', 'cmd.exe');
+        env.PATH = [path.win32.join(systemRoot, 'System32'), path.win32.join(systemRoot), env.PATH].filter(Boolean).join(';');
+    }
+    // Prevent cmd/PowerShell from resolving executables from the current directory.
+    env.NoDefaultCurrentDirectoryInExePath = '1';
+    return env;
+}
+
+function resolveShell() {
+    if (process.platform === 'win32') {
+        const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+        return {
+            executable: path.win32.join(root, 'System32', 'cmd.exe'),
+            buildArgs: command => ['/d', '/s', '/c', command]
+        };
+    }
+    return { executable: '/bin/sh', buildArgs: command => ['-c', command] };
+}
+
+async function killProcessTree(child) {
+    const pid = child?.pid;
+    if (!pid) return;
+    if (process.platform === 'win32') {
+        const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+        const taskkill = path.win32.join(root, 'System32', 'taskkill.exe');
+        await new Promise(resolve => {
+            let settled = false;
+            let timer = null;
+            const finish = () => {
+                if (settled) return;
+                settled = true;
+                if (timer) clearTimeout(timer);
+                resolve();
+            };
+            let killer;
+            try {
+                killer = spawn(taskkill, ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+            } catch (_) { finish(); return; }
+            killer.on('error', finish);
+            killer.on('close', finish);
+            timer = setTimeout(finish, TASKKILL_TIMEOUT_MS);
+        });
+        try { child.kill('SIGKILL'); } catch (_) {}
+    } else {
+        try { process.kill(-pid, 'SIGKILL'); } catch (_) { try { child.kill('SIGKILL'); } catch (__) {} }
+    }
+}
+
+async function prepareCommand(rawArgs, ctx) {
+    if (!ctx?.workspace?.path) {
+        return { ok: false, error: { code: 'workspace_required', message: '未选择工作区，命令工具不可用。请先在对话顶部选择工作区。' } };
+    }
+    const input = { ...rawArgs };
+    if (typeof input.command !== 'string' || !input.command.trim()) {
+        return { ok: false, error: { code: 'invalid_arguments', message: '缺少必填参数 command' } };
+    }
+    if (Buffer.byteLength(input.command, 'utf8') > COMMAND_MAX_BYTES) {
+        return { ok: false, error: { code: 'invalid_arguments', message: '命令长度超过 8KB 上限' } };
+    }
+    if (input.cwd !== undefined && typeof input.cwd !== 'string') {
+        return { ok: false, error: { code: 'invalid_arguments', message: 'cwd 必须是字符串' } };
+    }
+    const settings = ctx.settings || {};
+    const configuredTimeout = Number(settings.commandTimeoutMs) > 0 ? Number(settings.commandTimeoutMs) : DEFAULT_TIMEOUT_MS;
+    let timeoutMs;
+    if (input.timeout_ms === undefined) timeoutMs = Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.round(configuredTimeout)));
+    else {
+        if (!Number.isInteger(input.timeout_ms) || input.timeout_ms < 1) {
+            return { ok: false, error: { code: 'invalid_arguments', message: 'timeout_ms 必须是正整数' } };
+        }
+        timeoutMs = Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, input.timeout_ms));
+    }
+    const cwdInput = input.cwd === undefined || input.cwd === '' ? '.' : input.cwd;
+    const resolved = await resolveInside(ctx.workspace.path, cwdInput);
+    if (!resolved.ok) return resolved;
+    let stat;
+    try { stat = await fsp.stat(resolved.absolute); }
+    catch (error) {
+        if (error.code === 'ENOENT') return { ok: false, error: { code: 'not_found', message: '工作目录不存在：' + resolved.relative } };
+        return { ok: false, error: { code: 'path_unavailable', message: '无法访问工作目录：' + (error.message || '') } };
+    }
+    if (!stat.isDirectory()) {
+        return { ok: false, error: { code: 'not_a_directory', message: '工作目录不是目录：' + resolved.relative } };
+    }
+    const target = {
+        command: input.command,
+        cwd: resolved.absolute,
+        cwdRelative: resolved.relative,
+        operation: 'command',
+        ...(ctx.workspace.name ? { workspaceName: ctx.workspace.name } : {})
+    };
+    const impact = '将在工作区内执行上述命令。命令可能修改工作区文件，或在本机产生其他影响；命令以当前用户权限运行，可访问工作区外的文件与网络。';
+    const displayArgs = { command: input.command, cwd: resolved.relative, timeout_ms: timeoutMs };
+    return {
+        ok: true,
+        args: { command: input.command, cwd: resolved.relative, timeout_ms: timeoutMs },
+        displayArgs,
+        target,
+        operation: 'command',
+        impact,
+        root: resolved.root,
+        absolute: resolved.absolute,
+        relative: resolved.relative,
+        timeoutMs
+    };
+}
+
+async function executeCommand(args, ctx, prepared) {
+    const signal = ctx.signal;
+    if (!ctx?.workspace?.path) {
+        return { ok: false, error: { code: 'workspace_required', message: '未选择工作区，命令工具不可用。请先在对话顶部选择工作区。' } };
+    }
+    const fresh = await revalidateInside(ctx.workspace.path, args.cwd);
+    if (!fresh.ok) return fresh;
+    let stat;
+    try { stat = await fsp.stat(fresh.absolute); }
+    catch (error) {
+        if (error.code === 'ENOENT') return { ok: false, error: { code: 'not_found', message: '工作目录不存在：' + fresh.relative } };
+        return { ok: false, error: { code: 'path_unavailable', message: '无法访问工作目录：' + (error.message || '') } };
+    }
+    if (!stat.isDirectory()) {
+        return { ok: false, error: { code: 'not_a_directory', message: '工作目录不是目录：' + fresh.relative } };
+    }
+    if (signal?.aborted) throw abortError();
+    const shell = resolveShell();
+    const startedAt = Date.now();
+    const timeoutMs = Number(prepared.timeoutMs) > 0 ? Number(prepared.timeoutMs) : DEFAULT_TIMEOUT_MS;
+    let child;
+    try {
+        child = spawn(shell.executable, shell.buildArgs(args.command), {
+            cwd: fresh.absolute,
+            env: minimalEnvironment(),
+            windowsHide: true,
+            detached: process.platform !== 'win32',
+            // cmd.exe must receive the exact approved command string; let Node
+            // pass the argument verbatim instead of escaping embedded quotes.
+            windowsVerbatimArguments: process.platform === 'win32',
+            stdio: ['ignore', 'pipe', 'pipe']
+        });
+    } catch (error) {
+        return { ok: false, error: { code: 'spawn_failed', message: '命令启动失败：' + (error?.message || '') } };
+    }
+    const stdout = createOutputCollector();
+    const stderr = createOutputCollector();
+    child.stdout?.on('data', chunk => stdout.push(chunk));
+    child.stderr?.on('data', chunk => stderr.push(chunk));
+    let timedOut = false;
+    let cancelled = false;
+    let killPromise = null;
+    const killOnce = () => {
+        if (!killPromise) killPromise = killProcessTree(child);
+        return killPromise;
+    };
+    const timer = setTimeout(() => { timedOut = true; void killOnce(); }, timeoutMs);
+    const onAbort = () => { cancelled = true; clearTimeout(timer); void killOnce(); };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    try {
+        const outcome = await new Promise(resolve => {
+            let settled = false;
+            const finish = value => { if (!settled) { settled = true; resolve(value); } };
+            child.on('error', error => finish({ error }));
+            child.on('close', (code, closeSignal) => finish({ code, closeSignal }));
+        });
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        if (killPromise) await killPromise;
+        const durationMs = Date.now() - startedAt;
+        if (outcome.error) {
+            if (cancelled || signal?.aborted) {
+                return { ok: false, exitCode: null, stdout: stdout.text(), stderr: stderr.text(), timedOut: false, cancelled: true, truncated: stdout.truncated || stderr.truncated, durationMs, error: { code: 'cancelled', message: '命令已取消，进程树已终止' } };
+            }
+            return { ok: false, exitCode: null, stdout: stdout.text(), stderr: stderr.text(), timedOut: false, truncated: stdout.truncated || stderr.truncated, durationMs, error: { code: 'spawn_failed', message: '命令启动失败：' + (outcome.error?.message || '') } };
+        }
+        const exitCode = typeof outcome.code === 'number' ? outcome.code : null;
+        const truncated = stdout.truncated || stderr.truncated;
+        const base = {
+            exitCode,
+            signal: outcome.closeSignal || null,
+            stdout: stdout.text(),
+            stderr: stderr.text(),
+            timedOut,
+            truncated,
+            durationMs
+        };
+        if (cancelled || signal?.aborted) {
+            return { ...base, ok: false, cancelled: true, error: { code: 'cancelled', message: '命令已取消，进程树已终止' } };
+        }
+        if (timedOut) {
+            return { ...base, ok: false, status: 'timeout', error: { code: 'timeout', message: '命令执行超时（' + timeoutMs + 'ms），进程树已终止' } };
+        }
+        if (exitCode !== 0) {
+            return { ...base, ok: false, error: { code: 'command_failed', message: '命令退出码 ' + (exitCode == null ? 'null' : exitCode) + (outcome.closeSignal ? '（信号 ' + outcome.closeSignal + '）' : '') } };
+        }
+        return { ...base, ok: true };
+    } catch (error) {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        if (killPromise) await killPromise;
+        return { ok: false, error: { code: 'command_failed', message: '命令执行失败：' + (error?.message || '') } };
+    }
+}
+
+function createCommandTool() {
+    return {
+        name: 'run_command',
+        title: '执行命令',
+        description: '在工作区内执行一条 shell 命令（必须经用户审批）。cwd 为相对工作区的目录（默认 "."）；timeout_ms 默认 60000，范围 1000–300000；超时会终止整个进程树；输出超过 256KB 会被截断。命令以当前用户权限运行，可访问工作区外文件与网络，审批前会展示完整命令。',
+        parameters: {
+            type: 'object',
+            properties: {
+                command: { type: 'string', description: '要执行的完整命令字符串' },
+                cwd: { type: 'string', description: '相对工作区的工作目录，默认 "."' },
+                timeout_ms: { type: 'integer', description: '超时毫秒数，默认 60000，范围 1000–300000' }
+            },
+            required: ['command']
+        },
+        permission: 'ask',
+        risk: 'command',
+        mutating: true,
+        source: 'builtin',
+        prepare: prepareCommand,
+        execute: executeCommand
+    };
+}
+
+module.exports = {
+    COMMAND_MAX_BYTES,
+    DEFAULT_TIMEOUT_MS,
+    MIN_TIMEOUT_MS,
+    MAX_TIMEOUT_MS,
+    OUTPUT_HEAD_BYTES,
+    OUTPUT_TAIL_BYTES,
+    OUTPUT_LIMIT_BYTES,
+    createOutputCollector,
+    minimalEnvironment,
+    resolveShell,
+    killProcessTree,
+    prepareCommand,
+    executeCommand,
+    createCommandTool
+};

@@ -77,24 +77,8 @@ function setupEvents() {
     document.getElementById('confirm-export-btn').addEventListener('click', confirmExport);
     document.getElementById('select-all-chats').addEventListener('change', toggleSelectAll);
 
-    // MCP Selection Dropdown
-    const mcpBtn = document.getElementById('mcp-dropdown-btn');
-    if (mcpBtn) {
-        mcpBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const dropdown = document.getElementById('mcp-selection-dropdown');
-            dropdown.classList.toggle('show');
-            if (dropdown.classList.contains('show')) {
-                renderMcpSelectionDropdown();
-            }
-        });
-    }
-
     // Close dropdown on outside click
     document.addEventListener('click', (e) => {
-        const mcpDropdown = document.getElementById('mcp-selection-dropdown');
-        if (mcpDropdown) mcpDropdown.classList.remove('show');
-
         const addDropdown = document.getElementById('add-dropdown');
         if (addDropdown) addDropdown.classList.remove('show');
 
@@ -192,7 +176,13 @@ function setupEvents() {
 
     // Messaging
     sendBtn.addEventListener('click', sendMessage);
+    setupDirectAnswerEntry();
     messageInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && e.altKey) {
+            e.preventDefault();
+            sendMessage({ direct: true });
+            return;
+        }
         if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
             sendMessage();
@@ -204,65 +194,6 @@ function setupEvents() {
         this.style.height = 'auto';
         this.style.height = (this.scrollHeight) + 'px';
     });
-
-
-    // Toggle web search
-    if (toggleSearchBtn) {
-        toggleSearchBtn.addEventListener('click', () => {
-            state.settings.enableSearch = !state.settings.enableSearch;
-            updateSearchBtnState();
-            window.api.saveSettings(state.settings);
-            // Sync with settings modal if open
-            const searchCheckbox = document.getElementById('enable-search');
-            if (searchCheckbox) searchCheckbox.checked = !!state.settings.enableSearch;
-        });
-    }
-
-    // Comparison Mode Toggle
-    if (comparisonToggleBtn) {
-        comparisonToggleBtn.addEventListener('click', () => {
-            if (isChatBusy()) return;
-            state.isComparisonMode = !state.isComparisonMode;
-            
-            // Update the state of the specific chat
-            const chat = state.chats.find(c => c.id === state.currentChatId);
-            if (chat) {
-                chat.isComparisonMode = state.isComparisonMode;
-                if (state.isComparisonMode) {
-                    chat.comparisonModels = [...state.selectedComparisonModels];
-                }
-                saveChats();
-            }
-
-            updateComparisonToggleState();
-
-            // If turning off, create a new chat
-            if (!state.isComparisonMode) {
-                messageContainer.classList.remove('comparison-layout');
-                if (typeof createNewChat === 'function') {
-                    createNewChat();
-                }
-            // If turning on
-            } else {
-                if (state.selectedComparisonModels.length < 2) {
-                    openMultiModelModal();
-                } else {
-                    // 已有模型，直接开启。逻辑收拢到 confirm 函数中执行以保证原子性
-                    if (typeof confirmMultiModelSelection === 'function') {
-                        confirmMultiModelSelection();
-                    }
-                }
-            }
-        });
-    }
-
-    if (multiModelSelectBtn) {
-        multiModelSelectBtn.addEventListener('click', openMultiModelModal);
-    }
-
-    if (closeMultiModelBtn) closeMultiModelBtn.addEventListener('click', closeMultiModelModal);
-    if (cancelMultiModelBtn) cancelMultiModelBtn.addEventListener('click', closeMultiModelModal);
-    if (confirmMultiModelBtn) confirmMultiModelBtn.addEventListener('click', confirmMultiModelSelection);
 
     // Stop both pending and streaming requests.
     if (stopBtn) stopBtn.addEventListener('click', stopChatRequests);
@@ -279,7 +210,6 @@ function setupEvents() {
         addBtn.addEventListener('click', (e) => {
             e.stopPropagation();
             addDropdown.classList.toggle('show');
-            document.getElementById('mcp-selection-dropdown').classList.remove('show');
         });
 
         // Add dropdown items click handlers
@@ -558,22 +488,184 @@ function setupEvents() {
         resetModelSettingsBtn.addEventListener('click', resetModelSettings);
     }
 
-    // MCP Add Server Button (moved from mcp.js to avoid duplicate bindings)
-    const addMcpBtn = document.getElementById('add-mcp-server-btn');
-    if (addMcpBtn) {
-        addMcpBtn.addEventListener('click', () => {
-            if (typeof tempMCPServers !== 'undefined') {
-                tempMCPServers.push({ id: generateId(), name: '', command: '', args: '', env: '' });
-                if (typeof renderMCPServers === 'function') renderMCPServers();
-            }
-        });
-    }
-
     // Events are routed by request identity, including errors before HTTP headers arrive.
     window.api.onStreamStart(handleStreamStart);
     window.api.onStreamChunk(handleStreamChunk);
     window.api.onStreamEnd(finishChatRequest);
     window.api.onStreamError(finishChatRequest);
+    if (typeof window.api.onAgentEvent === 'function') {
+        window.api.onAgentEvent((data) => dispatchAgentEvent(data));
+    }
+
+    // Agent approval modal buttons (the modal itself is owned by AgentUi).
+    document.addEventListener('click', (event) => {
+        const target = event.target;
+        if (!target || typeof target.closest !== 'function') return;
+        if (event.defaultPrevented) return;
+        const stopBtn = target.closest('#agent-approval-stop-btn');
+        if (stopBtn) {
+            if (stopBtn.disabled) return;
+            stopBtn.disabled = true;
+            stopBtn.textContent = '正在停止…';
+            stopChatRequests();
+            return;
+        }
+        const allowBtn = target.closest('.agent-approval-allow');
+        const denyBtn = target.closest('.agent-approval-deny');
+        if (allowBtn || denyBtn) {
+            const item = (allowBtn || denyBtn).closest('.agent-approval-item');
+            if (item) void submitApprovalItem(item, allowBtn ? 'allow_once' : 'deny');
+            return;
+        }
+    });
+
+    // Workspace popover selection/removal (row markup is rendered by AgentUi).
+    document.addEventListener('click', (event) => {
+        const target = event.target;
+        if (!target || typeof target.closest !== 'function' || event.defaultPrevented) return;
+        const removeBtn = target.closest('.agent-workspace-remove');
+        if (removeBtn) {
+            const id = removeBtn.dataset?.workspaceId || removeBtn.getAttribute?.('data-workspace-id');
+            if (id && typeof Agent !== 'undefined' && typeof Agent.removeWorkspace === 'function') void Agent.removeWorkspace(id);
+            return;
+        }
+        const item = target.closest('.agent-workspace-item[data-workspace-id]');
+        if (item) {
+            const id = item.dataset?.workspaceId || item.getAttribute?.('data-workspace-id');
+            if (id && typeof Agent !== 'undefined' && typeof Agent.selectWorkspace === 'function') {
+                event.preventDefault();
+                Agent.selectWorkspace(id);
+            }
+        }
+    });
+
+    // Recovery banner actions (DOM is owned by AgentUi; these stable ids are
+    // bound here so the banner works even with the minimal implementation).
+    document.addEventListener('click', (event) => {
+        const target = event.target;
+        if (!target || typeof target.closest !== 'function' || event.defaultPrevented) return;
+        const continueBtn = target.closest('#agent-recovery-continue-btn, #agent-recovery-continue, [data-agent-recovery-continue]');
+        if (continueBtn) {
+            if (continueBtn.disabled || continueBtn.dataset?.agentRecoverySubmitting === 'true') return;
+            const info = typeof Agent !== 'undefined' && typeof Agent.getRecoveryInfo === 'function'
+                ? Agent.getRecoveryInfo(state.currentChatId) : null;
+            const runId = continueBtn.dataset?.runId || continueBtn.getAttribute?.('data-run-id') || info?.runId;
+            if (!runId) return;
+            continueBtn.dataset.agentRecoveryLabel = continueBtn.textContent || '继续执行';
+            continueBtn.dataset.agentRecoverySubmitting = 'true';
+            continueBtn.disabled = true;
+            continueBtn.setAttribute('aria-busy', 'true');
+            continueBtn.textContent = '正在继续…';
+            const errorEl = document.getElementById('agent-recovery-error');
+            if (errorEl) { errorEl.hidden = true; errorEl.textContent = ''; }
+            if (typeof Agent === 'undefined' || typeof Agent.continueRun !== 'function') {
+                if (typeof Agent !== 'undefined' && typeof Agent.resetRecoveryButtons === 'function') Agent.resetRecoveryButtons();
+                return;
+            }
+            void Agent.continueRun(runId).then(result => {
+                if (result && result.ok) return;
+                if (typeof Agent.resetRecoveryButtons === 'function') Agent.resetRecoveryButtons();
+                const message = '无法继续执行：' + (result?.error || '未知错误');
+                if (typeof Agent.showRecoveryError === 'function') Agent.showRecoveryError(message);
+                else showNotification(message, 'warning', 8000);
+            }).catch(error => {
+                if (typeof Agent !== 'undefined' && typeof Agent.resetRecoveryButtons === 'function') Agent.resetRecoveryButtons();
+                const message = '无法继续执行：' + (error?.message || String(error));
+                if (typeof Agent !== 'undefined' && typeof Agent.showRecoveryError === 'function') Agent.showRecoveryError(message);
+            });
+            return;
+        }
+        const restoreBtn = target.closest('#agent-recovery-restore-btn, #agent-recovery-restore, [data-agent-recovery-restore]');
+        if (restoreBtn) {
+            if (restoreBtn.disabled || restoreBtn.dataset?.agentRecoverySubmitting === 'true') return;
+            const info = typeof Agent !== 'undefined' && typeof Agent.getRecoveryInfo === 'function'
+                ? Agent.getRecoveryInfo(state.currentChatId) : null;
+            const runId = restoreBtn.dataset?.runId || restoreBtn.getAttribute?.('data-run-id') || info?.runId;
+            if (!runId) return;
+            restoreBtn.dataset.agentRecoveryLabel = restoreBtn.textContent || '恢复为消息';
+            restoreBtn.dataset.agentRecoverySubmitting = 'true';
+            restoreBtn.disabled = true;
+            restoreBtn.setAttribute('aria-busy', 'true');
+            restoreBtn.textContent = '正在恢复…';
+            if (typeof Agent === 'undefined' || typeof Agent.restoreRunAsMessage !== 'function') return;
+            void Agent.restoreRunAsMessage(runId).then(result => {
+                if (typeof Agent.resetRecoveryButtons === 'function') Agent.resetRecoveryButtons();
+                if (result && result.ok) return;
+                const message = '无法恢复为消息：' + (result?.error || '未知错误');
+                if (typeof Agent.showRecoveryError === 'function') Agent.showRecoveryError(message);
+            }).catch(error => {
+                if (typeof Agent !== 'undefined' && typeof Agent.resetRecoveryButtons === 'function') Agent.resetRecoveryButtons();
+                const message = '无法恢复为消息：' + (error?.message || String(error));
+                if (typeof Agent !== 'undefined' && typeof Agent.showRecoveryError === 'function') Agent.showRecoveryError(message);
+            });
+            return;
+        }
+        const viewBtn = target.closest('#agent-recovery-view-btn');
+        if (viewBtn) {
+            const info = typeof Agent !== 'undefined' && typeof Agent.getRecoveryInfo === 'function'
+                ? Agent.getRecoveryInfo(state.currentChatId) : null;
+            const runId = viewBtn.dataset?.runId || viewBtn.getAttribute?.('data-run-id') || info?.runId;
+            if (runId && typeof Agent !== 'undefined' && typeof Agent.openRunRecord === 'function') {
+                void Agent.openRunRecord(runId);
+            }
+        }
+    });
+}
+
+function dispatchAgentEvent(data) {
+    if (!data || typeof data !== 'object') return;
+    if (typeof Agent !== 'undefined' && typeof Agent.handleEvent === 'function') Agent.handleEvent(data);
+    const request = typeof getActiveRequest === 'function' ? getActiveRequest(data) : null;
+    if (!request) return;
+    if (typeof AgentUi !== 'undefined') {
+        try {
+            if (typeof AgentUi.applyAgentEvent === 'function') AgentUi.applyAgentEvent(request, data);
+            else if (typeof AgentUi.handleAgentEvent === 'function') AgentUi.handleAgentEvent(data);
+        } catch (error) { console.error('AgentUi event handling failed:', error); }
+    }
+}
+
+async function submitApprovalItem(item, decision) {
+    if (!item || item.dataset?.submitting === 'true') return;
+    const approvalId = item.dataset?.approvalId || item.getAttribute?.('data-approval-id');
+    const callId = item.dataset?.callId || item.getAttribute?.('data-call-id');
+    const approval = typeof Agent !== 'undefined' && typeof Agent.getApproval === 'function' ? Agent.getApproval(approvalId) : null;
+    const requestId = approval?.requestId || item.dataset?.requestId;
+    const errorEl = item.querySelector('.agent-approval-error');
+    const buttons = Array.from(item.querySelectorAll('.agent-approval-allow, .agent-approval-deny'));
+    if (!approvalId || !requestId) {
+        if (errorEl) {
+            errorEl.hidden = false;
+            errorEl.textContent = '该审批已失效，操作未执行。';
+        }
+        return;
+    }
+    item.dataset.submitting = 'true';
+    item.setAttribute('aria-busy', 'true');
+    buttons.forEach(button => { button.disabled = true; });
+    const clicked = item.querySelector(decision === 'allow_once' ? '.agent-approval-allow' : '.agent-approval-deny');
+    const originalLabel = clicked ? clicked.textContent : '';
+    if (clicked) clicked.textContent = '正在提交…';
+    if (errorEl) { errorEl.hidden = true; errorEl.textContent = ''; }
+    const result = typeof Agent !== 'undefined' && typeof Agent.respondApproval === 'function'
+        ? await Agent.respondApproval({ requestId, approvalId, decision })
+        : { ok: false, code: 'error', error: '当前版本不支持审批' };
+    if (result.ok) return; // the agent-approval-resolved event removes the item
+    if (result.code === 'stale') {
+        if (typeof Agent !== 'undefined' && typeof Agent.handleApprovalStale === 'function') {
+            Agent.handleApprovalStale({ requestId, approvalId, callId });
+        }
+        showNotification('该审批已失效，操作未执行。', 'warning', 4000);
+        return;
+    }
+    item.dataset.submitting = 'false';
+    item.removeAttribute('aria-busy');
+    buttons.forEach(button => { button.disabled = false; });
+    if (clicked) clicked.textContent = originalLabel;
+    if (errorEl) {
+        errorEl.hidden = false;
+        errorEl.textContent = '提交失败：' + (result.error || '未知错误') + '。请重试。';
+    }
 }
 
 // Conversation settings: form values are overrides; server defaults are hints only.
@@ -586,8 +678,7 @@ const conversationNumberFields = [
 ];
 
 function getConversationSettingsTargets(chat) {
-    const ids = chat.isComparisonMode && chat.comparisonModels?.length >= 2 ? chat.comparisonModels : [chat.model];
-    return ids.map(id => {
+    return [chat.model].map(id => {
         const [providerId, modelName] = String(id || '').split('|');
         const provider = (state.settings.providers || []).find(item => item.id === providerId);
         return provider && modelName ? { provider, modelName,
@@ -597,9 +688,8 @@ function getConversationSettingsTargets(chat) {
 
 function updateConversationParameterHints(chat) {
     const targets = getConversationSettingsTargets(chat);
-    document.querySelector('.model-override-hint').textContent = targets.length > 1
-        ? '对比模式的温度与 Top P 同时用于所选模型；留空时各模型使用各自的服务端默认。发送全部历史，输出长度由各服务端决定。'
-        : '温度与 Top P 按模型分别保存；留空使用服务端默认。发送全部历史，输出长度由服务端决定。';
+    document.querySelector('.model-override-hint').textContent =
+        '温度与 Top P 按模型分别保存；留空使用服务端默认。发送全部历史，输出长度由服务端决定。';
     document.getElementById('thinking-setting').style.display = targets.some(target => target.modelName.toLowerCase() === 'kimi-k2.6') ? '' : 'none';
     for (const field of conversationNumberFields) {
         const input = document.getElementById(field.id);
@@ -684,6 +774,10 @@ function openConversationSettings() {
     thinking.checked = chat.enableThinking ?? (state.settings.enableThinking !== false);
     document.getElementById('thinking-setting').style.display = getConversationSettingsTargets(chat)
         .some(target => target.modelName.toLowerCase() === 'kimi-k2.6') ? '' : 'none';
+    const agentSettingsEl = document.getElementById('conversation-agent-settings');
+    const agentStepsEl = document.getElementById('conversation-agent-max-steps');
+    if (agentSettingsEl) agentSettingsEl.style.display = '';
+    if (agentStepsEl) agentStepsEl.value = chat.agentConfig?.maxSteps ?? '';
     updateConversationParameterHints(chat);
     conversationSettingsModal.style.display = 'flex';
     void refreshConversationParameterMetadata(chat, revision);
@@ -699,6 +793,7 @@ function saveConversationSettings() {
     const chat = state.chats.find(item => item.id === state.currentChatId);
     if (!chat || chat.id !== conversationSettingsChatId) return;
     const values = {};
+    let agentMaxSteps;
     try {
         for (const field of conversationNumberFields) {
             const input = document.getElementById(field.id);
@@ -713,6 +808,14 @@ function saveConversationSettings() {
         const targets = getConversationSettingsTargets(chat);
         if (targets.length) targets.forEach(target => validateModelParameterOverrides(values, target.info));
         else validateModelParameterOverrides(values);
+        const agentStepsInput = document.getElementById('conversation-agent-max-steps');
+        const agentSettingsBox = document.getElementById('conversation-agent-settings');
+        const agentVisible = agentStepsInput && (!agentSettingsBox || agentSettingsBox.style.display !== 'none');
+        if (agentVisible && agentStepsInput.value.trim()) {
+            const steps = Number(agentStepsInput.value.trim());
+            if (!Number.isInteger(steps) || steps < 1 || steps > 50) throw new Error('Agent 最大步数必须是 1 到 50 的整数。');
+            agentMaxSteps = steps;
+        }
     } catch (error) {
         showNotification(error.message, 'error');
         return;
@@ -729,6 +832,17 @@ function saveConversationSettings() {
     delete chat.maxOutputTokens;
     rememberConversationModelOverrides(chat);
     delete chat.streamOutput;
+    const agentStepsInput = document.getElementById('conversation-agent-max-steps');
+    const agentSettingsBox = document.getElementById('conversation-agent-settings');
+    const agentVisible = agentStepsInput && (!agentSettingsBox || agentSettingsBox.style.display !== 'none');
+    if (agentVisible) {
+        if (agentStepsInput.value.trim()) {
+            chat.agentConfig = { ...(chat.agentConfig || {}), maxSteps: agentMaxSteps };
+        } else if (chat.agentConfig) {
+            delete chat.agentConfig.maxSteps;
+            if (!Object.keys(chat.agentConfig).length) delete chat.agentConfig;
+        }
+    }
     if (document.getElementById('thinking-setting').style.display !== 'none') {
         chat.enableThinking = document.getElementById('conversation-enable-thinking').checked;
     }
@@ -742,4 +856,66 @@ function saveConversationSettings() {
 function resetModelSettings() {
     for (const field of conversationNumberFields) document.getElementById(field.id).value = '';
     document.getElementById('conversation-enable-thinking').checked = state.settings.enableThinking !== false;
+}
+
+// v2 Phase A1: one-off direct-answer entry (send button dropdown + Alt+Enter).
+// UI-provided elements win; a minimal dropdown is created when none exists.
+function setupDirectAnswerEntry() {
+    if (typeof document === 'undefined') return;
+    // UI engineer provides the send-options menu (send-options-btn/menu).
+    if (document.getElementById('send-options-btn') || document.getElementById('send-options-menu')) return;
+    const container = document.querySelector('.send-stop-container');
+    if (!container) return;
+    let toggle = document.getElementById('send-btn-dropdown');
+    if (!toggle) {
+        toggle = document.createElement('button');
+        toggle.id = 'send-btn-dropdown';
+        toggle.type = 'button';
+        toggle.className = 'btn btn-icon send-btn-dropdown';
+        toggle.title = '发送方式：默认 Agent；可选「直答（不用工具）」';
+        toggle.setAttribute('aria-label', '发送方式');
+        toggle.setAttribute('aria-haspopup', 'menu');
+        toggle.textContent = '▾';
+        container.appendChild(toggle);
+    }
+    let menu = document.getElementById('send-btn-dropdown-menu');
+    if (!menu) {
+        menu = document.createElement('div');
+        menu.id = 'send-btn-dropdown-menu';
+        menu.className = 'send-btn-dropdown-menu';
+        menu.setAttribute('role', 'menu');
+        menu.hidden = true;
+        const normal = document.createElement('button');
+        normal.type = 'button';
+        normal.setAttribute('data-send-mode', 'normal');
+        normal.textContent = '发送（Agent）';
+        const direct = document.createElement('button');
+        direct.type = 'button';
+        direct.setAttribute('data-send-mode', 'direct');
+        direct.textContent = '直答（不用工具）';
+        menu.append(normal, direct);
+        container.appendChild(menu);
+    }
+    if (toggle.dataset && toggle.dataset.directEntryBound === 'true') return;
+    if (toggle.dataset) toggle.dataset.directEntryBound = 'true';
+    toggle.addEventListener('click', (event) => {
+        event.preventDefault(); event.stopPropagation();
+        menu.hidden = !menu.hidden;
+        toggle.setAttribute('aria-expanded', String(!menu.hidden));
+    });
+    menu.addEventListener('click', (event) => {
+        const item = event.target && event.target.closest ? event.target.closest('[data-send-mode]') : null;
+        if (!item) return;
+        event.preventDefault(); event.stopPropagation();
+        menu.hidden = true;
+        toggle.setAttribute('aria-expanded', 'false');
+        if (item.getAttribute('data-send-mode') === 'direct') sendMessage({ direct: true });
+        else sendMessage();
+    });
+    document.addEventListener('click', (event) => {
+        if (menu.hidden) return;
+        if (menu.contains(event.target) || toggle.contains(event.target)) return;
+        menu.hidden = true;
+        toggle.setAttribute('aria-expanded', 'false');
+    });
 }

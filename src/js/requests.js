@@ -1,36 +1,39 @@
 // Register identities before sending IPC. Keep text outside DOM attributes and batch display work.
 let requestStatusTimer = null;
 function isChatBusy() { return state.isStreaming || state.isCompressing; }
-function comparisonColumnId(modelId) { return 'comp-body-' + encodeURIComponent(modelId); }
 function updateRequestControls() {
     state.isStreaming = Object.keys(state.activeRequests || {}).length > 0;
     sendBtn.disabled = isChatBusy(); sendBtn.style.display = state.isStreaming ? 'none' : 'flex';
     stopBtn.style.display = state.isStreaming ? 'flex' : 'none';
-    const comparisonBtn = document.getElementById('comparison-toggle-btn');
-    if (comparisonBtn) comparisonBtn.disabled = isChatBusy();
     if (state.isStreaming && !requestStatusTimer) requestStatusTimer = setInterval(() => {
         Object.values(state.activeRequests).forEach(updateActiveRequestStatus);
     }, 1000);
     if (!state.isStreaming && requestStatusTimer) { clearInterval(requestStatusTimer); requestStatusTimer = null; }
+    if (typeof Agent !== 'undefined' && typeof Agent.syncHeader === 'function') Agent.syncHeader();
 }
 function beginChatRequests(requests) {
     state.activeRequests = {};
     for (const request of requests) {
-        const element = renderMessageItem('assistant', '');
-        const contentDiv = element.querySelector('.message-content');
-        const column = request.isComparisonStream ? document.getElementById(comparisonColumnId(request.providerId + '|' + request.modelName)) : messagesList;
-        (column || messagesList).appendChild(element);
-        const active = { ...request, element, contentDiv, startedAt: Date.now(), lastActivityAt: Date.now(),
+        const active = { ...request, element: null, contentDiv: null, startedAt: Date.now(), lastActivityAt: Date.now(),
             phase: '正在等待响应', content: new MessageTextBuffer(), reasoning: new MessageTextBuffer() };
-        contentDiv.messageTextBuffer = active.content;
+        if (typeof Agent !== 'undefined') active.agentState = active.agentState || Agent.createRequestState(active);
+        state.activeRequests[request.requestId] = active;
+        let element = null;
+        if (typeof AgentUi !== 'undefined' && typeof AgentUi.mountActive === 'function') {
+            try { element = AgentUi.mountActive(active); } catch (error) { console.error('AgentUi.mountActive failed:', error); element = null; }
+        }
+        if (!element) element = renderMessageItem('assistant', '');
+        const contentDiv = element.querySelector('.message-content');
+        active.element = element;
+        active.contentDiv = contentDiv;
+        messagesList.appendChild(element);
+        if (contentDiv) contentDiv.messageTextBuffer = active.content;
         state.activeRequests[request.requestId] = active;
         renderActiveRequest(active); updateActiveRequestStatus(active); scrollRequestToBottom(active);
     }
     updateRequestControls();
 }
 function scrollRequestToBottom(request) {
-    const column = request.element.closest('.comparison-body');
-    if (column) column.scrollTop = column.scrollHeight;
     scrollToBottom();
 }
 function getActiveRequest(data) {
@@ -38,18 +41,45 @@ function getActiveRequest(data) {
     return request && request.chatId === data.chatId ? request : null;
 }
 function updateActiveRequestStatus(request) {
+    if (typeof AgentUi !== 'undefined' && typeof AgentUi.updateActiveStatus === 'function') {
+        try { if (AgentUi.updateActiveStatus(request) !== false) return; } catch (error) { console.error('AgentUi.updateActiveStatus failed:', error); }
+    }
     const elapsed = Math.max(0, Date.now() - request.startedAt), idle = Date.now() - request.lastActivityAt;
     const first = request.firstTokenLatency == null ? '等待首个回复片段' : '首个回复片段 ' + (request.firstTokenLatency / 1000).toFixed(1) + 's';
     const phase = idle >= 15000 ? '等待服务端继续回复（' + Math.floor(idle / 1000) + 's 未收到新片段，可停止）' : request.phase;
-    const text = phase + ' · ' + first + ' · 总耗时 ' + (elapsed / 1000).toFixed(1) + 's · 已接收 ' + (request.content.length + request.reasoning.length).toLocaleString() + ' 字符';
-    const node = request.contentDiv.querySelector('.request-status');
-    if (node) { node.textContent = text; if (node.classList) node.classList.toggle('waiting', idle >= 15000); }
-    const columnStatus = request.element.closest('.comparison-column')?.querySelector('.model-status');
-    if (columnStatus) { columnStatus.textContent = phase; columnStatus.classList.add('streaming'); }
+    const agentPrefix = typeof Agent !== 'undefined' && typeof Agent.statusText === 'function'
+        ? Agent.statusText(request) : '';
+    const text = (agentPrefix ? agentPrefix + ' · ' : '') + phase + ' · ' + first + ' · 总耗时 ' + (elapsed / 1000).toFixed(1) + 's · 已接收 ' + (request.content.length + request.reasoning.length).toLocaleString() + ' 字符';
+    const node = request.contentDiv?.querySelector('.request-status');
+    if (node) {
+        const phaseEl = node.querySelector?.('.request-status-phase');
+        const metricsEl = node.querySelector?.('.request-status-metrics');
+        if (phaseEl && metricsEl) {
+            phaseEl.textContent = (agentPrefix ? agentPrefix + ' · ' : '') + phase;
+            metricsEl.textContent = first + ' · 总耗时 ' + (elapsed / 1000).toFixed(1) + 's · 已接收 ' + (request.content.length + request.reasoning.length).toLocaleString() + ' 字符';
+            if (node.dataset) node.dataset.agentStatus = request.phase || 'requesting';
+        } else {
+            node.textContent = text;
+            if (node.classList) node.classList.toggle('waiting', idle >= 15000);
+        }
+    }
 }
 function renderActiveRequest(request) {
     const div = request.contentDiv, scroll = div.querySelector('.message-scroll');
     if (!scroll) return;
+    if (typeof AgentUi !== 'undefined') {
+        if (typeof AgentUi.renderActiveAnswer === 'function') {
+            try { AgentUi.renderActiveAnswer(request); } catch (error) { console.error('AgentUi.renderActiveAnswer failed:', error); }
+            updateActiveRequestStatus(request);
+            return;
+        }
+        if (typeof AgentUi.renderActiveRequest === 'function') {
+            try { AgentUi.renderActiveRequest(request); } catch (error) { console.error('AgentUi.renderActiveRequest failed:', error); }
+            updateActiveRequestStatus(request);
+            return;
+        }
+    }
+    // Minimal fallback when the Agent UI layer is unavailable (unit harnesses).
     if (request.content.length + request.reasoning.length > RICH_TEXT_LIMIT) {
         if (!request.longViews) {
             scroll.innerHTML = '';
@@ -85,6 +115,14 @@ function handleStreamStart(data) {
 function handleStreamChunk(data) {
     const request = getActiveRequest(data); if (!request) return;
     request.lastActivityAt = Date.now();
+    if (data.step && request.agentState) { request.agentState.currentStep = data.step; }
+    if (request.agentState && data.content) {
+        const agent = request.agentState;
+        const step = data.step || agent.currentStep || 1;
+        agent.stepTextBuffers ||= {};
+        if (!agent.stepTextBuffers[step]) agent.stepTextBuffers[step] = new MessageTextBuffer();
+        agent.stepTextBuffers[step].append(data.content);
+    }
     if (data.tool_call) request.phase = data.tool_call === 'calling' ? '正在调用工具' : '正在生成回答';
     if (data.content) { request.content.append(data.content); request.phase = '正在生成'; }
     if (data.reasoning_content) { request.reasoning.append(data.reasoning_content); if (!request.content.length) request.phase = '正在思考'; }
@@ -100,29 +138,76 @@ function finishReasonNotice(reason) {
 function finishChatRequest(data) {
     const request = getActiveRequest(data); if (!request) return;
     clearTimeout(request.renderTimer);
+    if (request._stopFallbackTimer) { clearTimeout(request._stopFallbackTimer); request._stopFallbackTimer = null; }
     const chat = state.chats.find(c => c.id === request.chatId);
-    const warning = finishReasonNotice(data.finishReason) || data.warning;
-    const status = data.error ? 'error' : data.cancelled ? 'cancelled' : data.finishReason === 'length' ? 'truncated' : warning ? 'interrupted' : 'complete';
-    const message = { role: 'assistant', content: { content: request.content.text(), reasoning_content: request.reasoning.text() },
+    const isDirect = request.direct === true || data.direct === true;
+    const reasonWarning = finishReasonNotice(data.finishReason);
+    const warning = reasonWarning || data.warning;
+    if (isDirect) {
+        const status = data.error ? 'error' : data.cancelled ? 'cancelled'
+            : data.finishReason === 'length' ? 'truncated' : warning ? 'interrupted' : 'complete';
+        const message = {
+            role: 'assistant', content: { content: request.content.text(), reasoning_content: request.reasoning.text() },
+            requestId: request.requestId, providerId: request.providerId, model: data.model || request.modelName,
+            direct: true,
+            status, warning, error: data.error, usage: data.usage, finishReason: data.finishReason,
+            firstTokenLatency: data.firstTokenLatency ?? request.firstTokenLatency,
+            totalDurationMs: data.totalDurationMs ?? Math.max(0, Date.now() - request.startedAt), time: data.time
+        };
+        const replacement = renderMessageItem('assistant', message.content, message);
+        request.element.replaceWith(replacement); request.element = replacement;
+        if (chat) { chat.messages.push(message); saveChats(); }
+        delete state.activeRequests[data.requestId]; updateRequestControls();
+        if (data.error || warning) showNotification(data.error || warning, 'warning', 8000);
+        if (!isChatBusy()) messageInput.focus(); scrollRequestToBottom(request);
+        return;
+    }
+    if (typeof Agent !== 'undefined' && typeof Agent.closeApprovalsForRequests === 'function') Agent.closeApprovalsForRequests([request.requestId]);
+    else if (typeof AgentUi !== 'undefined' && typeof AgentUi.cancelApprovalsForRequests === 'function') AgentUi.cancelApprovalsForRequests([request.requestId]);
+    const status = data.error ? 'error' : data.cancelled ? 'cancelled' : 'complete';
+    const agentSummary = typeof Agent !== 'undefined' ? Agent.buildSummary(request, data) : undefined;
+    const finalContentText = typeof Agent !== 'undefined' && typeof Agent.finalText === 'function'
+        ? Agent.finalText(request, data) : request.content.text();
+    const message = {
+        role: 'assistant', content: { content: finalContentText, reasoning_content: request.reasoning.text() },
         requestId: request.requestId, providerId: request.providerId, model: data.model || request.modelName,
-        ...(request.isComparisonStream ? { comparisonModelId: request.providerId + '|' + request.modelName, comparisonModelName: request.modelName } : {}),
-        status, warning, error: data.error, usage: data.usage, finishReason: data.finishReason,
+        mode: 'agent',
+        ...(agentSummary ? { agent: agentSummary } : {}),
+        status, warning, error: data.error, usage: data.usageTotal || data.usage, finishReason: data.finishReason,
         firstTokenLatency: data.firstTokenLatency ?? request.firstTokenLatency,
-        totalDurationMs: data.totalDurationMs ?? Math.max(0, Date.now() - request.startedAt), time: data.time };
-    const columnStatus = request.element.closest('.comparison-column')?.querySelector('.model-status');
-    if (columnStatus) columnStatus.textContent = { error: '发生错误', cancelled: '已停止', truncated: '达到输出上限', interrupted: '回复中断', complete: '✓ 完成' }[status];
-    columnStatus?.classList.remove('streaming');
+        totalDurationMs: data.totalDurationMs ?? Math.max(0, Date.now() - request.startedAt), time: data.time
+    };
     const replacement = renderMessageItem('assistant', message.content, message);
     request.element.replaceWith(replacement); request.element = replacement;
     if (chat) { chat.messages.push(message); saveChats(); }
     delete state.activeRequests[data.requestId]; updateRequestControls();
+    if (typeof Agent !== 'undefined' && typeof Agent.onRequestFinished === 'function') {
+        try { Agent.onRequestFinished(request, message, data); } catch (error) { console.error('Agent.onRequestFinished failed:', error); }
+    }
     if (data.error || warning) showNotification(data.error || warning, 'warning', 8000);
     if (!isChatBusy()) messageInput.focus(); scrollRequestToBottom(request);
 }
 function stopChatRequests() {
     const requests = Object.values(state.activeRequests || {}), ids = requests.map(r => r.requestId);
+    if (typeof Agent !== 'undefined' && typeof Agent.closeApprovalsForRequests === 'function') Agent.closeApprovalsForRequests(ids);
+    else if (typeof AgentUi !== 'undefined' && typeof AgentUi.cancelApprovalsForRequests === 'function') AgentUi.cancelApprovalsForRequests(ids);
     window.api.stopStream(ids).catch(error => showNotification(error.message, 'error'));
-    for (const request of requests) finishChatRequest({ requestId: request.requestId, chatId: request.chatId, cancelled: true });
+    for (const request of requests) {
+        // Agent summaries are authoritative in the main process: wait for the
+        // cancelled stream-end (with steps/usage) instead of finalizing an
+        // optimistic message that would drop the step summary. A short
+        // fallback still restores the UI if the terminal event is lost.
+        if (request.stopping) continue;
+        request.stopping = true;
+        request.phase = '正在停止…';
+        updateActiveRequestStatus(request);
+        if (request._stopFallbackTimer) clearTimeout(request._stopFallbackTimer);
+        request._stopFallbackTimer = setTimeout(() => {
+            if (state.activeRequests && state.activeRequests[request.requestId] === request) {
+                finishChatRequest({ requestId: request.requestId, chatId: request.chatId, cancelled: true, agentStatus: 'cancelled' });
+            }
+        }, 2000);
+    }
 }
 
 function getStoredModelCapabilities(provider, modelName) {
@@ -150,19 +235,32 @@ function attachmentContentPart(attachment) {
     throw new Error(`暂不支持附件「${attachment.name || type}」的格式，请转换为图片、PDF 或 UTF-8 文本。`);
 }
 
-function prepareMessagesForModel(messages, provider, modelName, comparison = false) {
-    const modelId = `${provider.id}|${modelName}`;
+function prepareMessagesForModelWithRefs(messages, provider, modelName) {
     const selected = messages.filter(message => {
         if (message.role !== 'assistant') return true;
         if (message.status === 'error' || (message.status === 'cancelled' && !message.content?.content)) return false;
-        if (!comparison) return true;
-        if (message.comparisonModelId) return message.comparisonModelId === modelId;
-        // Legacy messages did not save provider identity; match their recorded model.
-        return !message.comparisonModelName || message.comparisonModelName === modelId || message.comparisonModelName === modelName;
+        return true;
     });
     const capabilities = getStoredModelCapabilities(provider, modelName);
+    const refs = [];
     const neutral = selected.map(message => {
         const payload = message.content;
+        // M4: tool-protocol messages pass through untouched (OpenAI-compatible
+        // shape). role:'tool' keeps tool_call_id; assistant tool_calls keeps
+        // content:null and its tool_calls array.
+        if (message.role === 'tool') {
+            const text = typeof payload === 'string'
+                ? payload
+                : (payload && typeof payload === 'object' && typeof payload.content === 'string'
+                    ? payload.content : (payload == null ? '' : JSON.stringify(payload)));
+            return { role: 'tool', content: text, ...(message.tool_call_id != null ? { tool_call_id: message.tool_call_id } : {}) };
+        }
+        if (message.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
+            let text = null;
+            if (typeof payload === 'string') text = payload;
+            else if (payload && typeof payload === 'object' && !Array.isArray(payload) && typeof payload.content === 'string' && payload.content) text = payload.content;
+            return { role: 'assistant', content: text, tool_calls: message.tool_calls };
+        }
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { role: message.role, content: payload };
         const parts = [];
         if (payload.content) parts.push({ type: 'text', text: payload.content });
@@ -178,5 +276,20 @@ function prepareMessagesForModel(messages, provider, modelName, comparison = fal
             ? parts.map(part => part.text).join('\n\n') : parts;
         return { role: message.role, content };
     });
-    return convertMessageForProvider(provider.id, neutral, provider.endpoint);
+    selected.forEach((message, index) => {
+        if (message && message.role === 'assistant' && message.agent && typeof message.agent.runId === 'string' && message.agent.runId) {
+            refs.push({ index, runId: message.agent.runId });
+        }
+    });
+    const converted = convertMessageForProvider(provider.id, neutral, provider.endpoint);
+    // The converter is 1:1; guard anyway so an index can never point at a
+    // different message if a provider converter ever flattens entries.
+    const runRefs = Array.isArray(converted) && converted.length === neutral.length
+        ? refs
+        : refs.filter(ref => ref.index < (Array.isArray(converted) ? converted.length : 0));
+    return { messages: converted, runRefs };
+}
+
+function prepareMessagesForModel(messages, provider, modelName) {
+    return prepareMessagesForModelWithRefs(messages, provider, modelName).messages;
 }

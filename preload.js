@@ -36,9 +36,31 @@ contextBridge.exposeInMainWorld('api', {
     maximizeWindow: () => ipcRenderer.invoke('maximize-window'),
     unmaximizeWindow: () => ipcRenderer.invoke('unmaximize-window'),
 
+    // Agent API
+    respondAgentApproval: (payload) => ipcRenderer.invoke('agent-approval-response', payload),
+    getAgentRun: (payload) => ipcRenderer.invoke('get-agent-run', payload),
+    getAgentToolResult: (payload) => ipcRenderer.invoke('get-agent-tool-result', payload),
+    listAgentRuns: (payload) => ipcRenderer.invoke('list-agent-runs', payload),
+    getAgentModelSupport: () => ipcRenderer.invoke('get-agent-model-support'),
+    resetAgentModelSupport: (payload) => ipcRenderer.invoke('reset-agent-model-support', payload || {}),
+    listAgentWorkspaces: () => ipcRenderer.invoke('list-agent-workspaces'),
+    addAgentWorkspace: (payload) => ipcRenderer.invoke('add-agent-workspace', payload || {}),
+    removeAgentWorkspace: (payload) => ipcRenderer.invoke('remove-agent-workspace', payload),
+    // PA-B1: permission grade is main-process owned. requestPermissionMode
+    // runs the native full-auto confirmation and returns a one-time token;
+    // applyPermissionMode sets the authoritative state (full-auto needs it).
+    requestPermissionMode: (payload) => ipcRenderer.invoke('request-agent-permission-mode', payload || {}),
+    setPermissionModeAuthoritative: (payload) => ipcRenderer.invoke('set-agent-permission-mode', payload || {}),
+    getPermissionModeConfirmation: () => ipcRenderer.invoke('get-permission-mode-confirmation'),
+
     // Listeners
     onStreamStart: (callback) => ipcRenderer.on('stream-start', (event, data) => callback(data)),
     onStreamChunk: (callback) => ipcRenderer.on('stream-chunk', (event, data) => callback(data)),
     onStreamEnd: (callback) => ipcRenderer.on('stream-end', (event, data) => callback(data)),
-    onStreamError: (callback) => ipcRenderer.on('stream-error', (event, data) => callback(data))
+    onStreamError: (callback) => ipcRenderer.on('stream-error', (event, data) => callback(data)),
+    onAgentEvent: (callback) => {
+        const fn = (event, data) => callback(data);
+        ipcRenderer.on('agent-event', fn);
+        return () => ipcRenderer.removeListener('agent-event', fn);
+    }
 });

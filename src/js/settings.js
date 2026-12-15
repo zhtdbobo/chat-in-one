@@ -454,11 +454,11 @@ function openSettings() {
 
     const systemPromptEl = document.getElementById('system-prompt');
     const enableThinkingEl = document.getElementById('enable-thinking');
-    const enableSearchEl = document.getElementById('enable-search');
 
     if (systemPromptEl) systemPromptEl.value = state.settings.systemPrompt || '';
     if (enableThinkingEl) enableThinkingEl.checked = state.settings.enableThinking !== false;
-    if (enableSearchEl) enableSearchEl.checked = !!state.settings.enableSearch;
+    const agentMaxStepsEl = document.getElementById('agent-max-steps');
+    if (agentMaxStepsEl) agentMaxStepsEl.value = String((state.settings.agent && state.settings.agent.maxSteps) || 20);
     if (typeof initMCPSettings === 'function') {
         initMCPSettings();
     }
@@ -1034,17 +1034,29 @@ function closeSettings() {
 async function handleSettingsSave(e) {
     if (e) e.preventDefault();
     saveCurrentProviderData();
-    saveCurrentMCPServerData();
 
     // Use spread to preserve all existing settings (like lastUsedModel, theme, etc.)
     const newSettings = {
         ...state.settings,
         systemPrompt: document.getElementById('system-prompt').value.trim(),
         enableThinking: document.getElementById('enable-thinking').checked,
-        enableSearch: document.getElementById('enable-search').checked,
-        providers: tempProviders,
-        mcpServers: tempMCPServers
+        providers: tempProviders
     };
+    const agentMaxStepsEl = document.getElementById('agent-max-steps');
+    let agentMaxSteps = null;
+    if (agentMaxStepsEl) {
+        const raw = String(agentMaxStepsEl.value || '').trim();
+        const parsed = Number(raw);
+        if (!raw || !Number.isInteger(parsed) || parsed < 1 || parsed > 50) {
+            showNotification('Agent 最大步数必须是 1 到 50 的整数。', 'error');
+            return;
+        }
+        agentMaxSteps = parsed;
+    }
+    if (agentMaxSteps != null) {
+        const currentAgent = state.settings.agent && typeof state.settings.agent === 'object' ? state.settings.agent : {};
+        newSettings.agent = { ...currentAgent, maxSteps: agentMaxSteps };
+    }
 
     const saveResult = await window.api.saveSettings(newSettings);
     if (saveResult?.ok === false) {
@@ -1060,7 +1072,6 @@ async function handleSettingsSave(e) {
             if (Array.isArray(models)) rememberProviderModelMetadata(provider, models);
         } catch (_) { /* legacy comma-separated list */ }
     }
-    updateSearchBtnState();
 
     updateBadge();
     if (typeof renderSearchableModelSelect === 'function') {

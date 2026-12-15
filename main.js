@@ -23,6 +23,21 @@ try {
 
 app.whenReady().then(async () => {
     await initStore();
+    try {
+        // Runs left in "running" state by a previous process can never resume.
+        const { markInterruptedRuns, reconcileAgentRuns, getDefaultRunStore } = require('./src/js/main/agent/session');
+        markInterruptedRuns();
+        // Rebuild missing agent messages for runs that finished before their
+        // chat message was persisted, then apply the retention policy once.
+        try { reconcileAgentRuns(); } catch (reconcileError) {
+            console.error('Failed to reconcile agent runs:', reconcileError);
+        }
+        try { getDefaultRunStore().cleanupRetention(); } catch (retentionError) {
+            console.error('Failed to clean agent runs:', retentionError);
+        }
+    } catch (error) {
+        console.error('Failed to mark interrupted agent runs:', error);
+    }
     initAutoUpdater();
     setupIpcHandlers();
     createWindow();
@@ -38,16 +53,53 @@ app.on('window-all-closed', function () {
     if (process.platform === 'darwin') app.quit();
 });
 
-app.on('before-quit', async () => {
+let quitCleanupPhase = 'idle'; // idle -> cleaning -> ready
+
+function boundedStep(promise, timeoutMs) {
+    return new Promise(resolve => {
+        let settled = false;
+        const timer = setTimeout(() => { if (!settled) { settled = true; resolve('timeout'); } }, timeoutMs);
+        Promise.resolve(promise).then(
+            () => { if (!settled) { settled = true; clearTimeout(timer); resolve('done'); } },
+            () => { if (!settled) { settled = true; clearTimeout(timer); resolve('error'); } }
+        );
+    });
+}
+
+// Electron does not await async 'before-quit' handlers. Prevent the first quit,
+// cancel runs/approvals/command trees and close MCP within a bounded budget
+// (< 2s), then let the real quit proceed. Idempotent and failure tolerant.
+app.on('before-quit', (event) => {
     setIsQuitting(true);
-    try {
-        const tray = getTray();
-        if (tray) {
-            tray.removeAllListeners();
-            tray.destroy();
+    if (quitCleanupPhase === 'ready') return;
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    if (quitCleanupPhase === 'cleaning') return;
+    quitCleanupPhase = 'cleaning';
+    const cleanup = (async () => {
+        try {
+            const tray = getTray();
+            if (tray) {
+                tray.removeAllListeners();
+                tray.destroy();
+            }
+        } catch (error) {
+            console.error('Error cleaning up tray:', error);
         }
-        await cleanupMcpClients();
-    } catch (error) {
-        console.error('Error cleaning up MCP clients:', error);
-    }
+        try {
+            const { shutdownAgentRuns } = require('./src/js/main/agent/loop');
+            // Aborts all active runs (and their command trees) and cancels approvals.
+            await boundedStep(shutdownAgentRuns(1500), 1600);
+        } catch (error) {
+            console.error('Error shutting down agent runs:', error);
+        }
+        try {
+            await boundedStep(cleanupMcpClients(), 300);
+        } catch (error) {
+            console.error('Error cleaning up MCP clients:', error);
+        }
+    })();
+    return cleanup.finally(() => {
+        quitCleanupPhase = 'ready';
+        try { app.quit(); } catch (error) { /* ignore */ }
+    });
 });

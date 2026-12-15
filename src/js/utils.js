@@ -112,6 +112,9 @@ function escapeHtml(str) {
 // -----------------------------------------
 
 function getModelContextWindowTokens(modelName) {
+    if (typeof TextBudget !== 'undefined' && TextBudget && typeof TextBudget.getModelContextWindowTokens === 'function') {
+        return TextBudget.getModelContextWindowTokens(modelName);
+    }
     const id = String(modelName || '').toLowerCase();
     if (!id) return 131072;
 
@@ -266,6 +269,9 @@ function getModelContextWindowTokens(modelName) {
 }
 
 function estimateTokensFromText(text) {
+    if (typeof TextBudget !== 'undefined' && TextBudget && typeof TextBudget.estimateTokensFromText === 'function') {
+        return TextBudget.estimateTokensFromText(text);
+    }
     const s = String(text ?? '');
     if (!s) return 0;
 
@@ -284,6 +290,9 @@ function estimateTokensFromText(text) {
 }
 
 function estimateTokensFromMessageContent(content) {
+    if (typeof TextBudget !== 'undefined' && TextBudget && typeof TextBudget.estimateTokensFromMessageContent === 'function') {
+        return TextBudget.estimateTokensFromMessageContent(content);
+    }
     if (content == null) return 0;
 
     // Neutral content array (text + image blocks)
@@ -330,6 +339,9 @@ function estimateTokensFromMessageContent(content) {
 }
 
 function estimateTokensFromMessages(messages) {
+    if (typeof TextBudget !== 'undefined' && TextBudget && typeof TextBudget.estimateTokensFromMessages === 'function') {
+        return TextBudget.estimateTokensFromMessages(messages);
+    }
     if (!Array.isArray(messages)) return 0;
     let sum = 0;
     for (const msg of messages) {
@@ -342,6 +354,9 @@ function estimateTokensFromMessages(messages) {
 }
 
 function estimateConversationTokens({ systemPrompt, messages, maxOutputTokens, modelName, contextLimitTokens }) {
+    if (typeof TextBudget !== 'undefined' && TextBudget && typeof TextBudget.estimateConversationTokens === 'function') {
+        return TextBudget.estimateConversationTokens({ systemPrompt, messages, maxOutputTokens, modelName, contextLimitTokens });
+    }
     const contextLimit = (contextLimitTokens && Number.isFinite(contextLimitTokens) && contextLimitTokens > 0)
         ? contextLimitTokens
         : getModelContextWindowTokens(modelName);

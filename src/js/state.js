@@ -10,12 +10,19 @@ let state = {
     activeRequests: {}, // requestId -> pending or streaming request
     isExportMode: false,
     activeSkillId: null,
-    enabledMcpServerIds: [],
     _newlyCreatedId: null,
     isNewFreshChat: false,
-    isComparisonMode: false,
-    selectedComparisonModels: [], // array of "providerId|modelName"
-    wasMaximizedBeforeComparison: false
+    // Agent UI state (in-memory only; runs are persisted by the main process)
+    agentWorkspaces: [],
+    agentWorkspaceModalChatId: null,
+    agentApprovals: new Map(),          // approvalId -> { requestId, approvalId, callId, risk, item }
+    agentApprovalReturnFocus: null,     // focused element before opening the approval modal
+    agentInterruptedRuns: new Map(),    // chatId -> interrupted run summaries (M3)
+    agentRuns: {},                      // runId -> run summary (M3)
+    agentRunList: [],
+    agentRecoveryDismissed: new Set(),  // interrupted runIds already handled/continued
+    agentContinuePending: new Set(),    // runIds with an in-flight continuation request
+    agentRecoveryLoaded: false
 };
 
 // DOM Elements
@@ -55,13 +62,3 @@ const addCompanionBtn = document.getElementById('add-companion-btn');
 // Status badging & controls
 const currentChatTitle = document.getElementById('current-chat-title');
 const welcomeScreen = document.getElementById('welcome-screen');
-const toggleSearchBtn = document.getElementById('toggle-search-btn');
-
-// Comparison View Elements
-const comparisonToggleBtn = document.getElementById('comparison-toggle-btn');
-const multiModelSelectBtn = document.getElementById('multi-model-select-btn');
-const multiModelModal = document.getElementById('multi-model-modal');
-const multiModelList = document.getElementById('multi-model-list');
-const confirmMultiModelBtn = document.getElementById('confirm-multi-model-btn');
-const cancelMultiModelBtn = document.getElementById('cancel-multi-model-btn');
-const closeMultiModelBtn = document.getElementById('close-multi-model-btn');

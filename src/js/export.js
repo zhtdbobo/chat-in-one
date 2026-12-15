@@ -37,6 +37,35 @@ function updateSelectedCount() {
     document.getElementById('select-all-chats').checked = total > 0 && selected === total;
 }
 
+// v2 Phase B3: exports stay backward compatible (same chat shape) and add an
+// optional schemaVersion/permissionMode marker. Old fields are never stripped.
+function prepareChatsForExport(chats) {
+    return (Array.isArray(chats) ? chats : []).map(chat => {
+        const normalized = typeof normalizeChatShape === 'function' ? normalizeChatShape(chat) : chat;
+        const exported = { ...normalized, schemaVersion: 2 };
+        // PB-A5 / PB-S3: session-only permission grade is never exported.
+        delete exported.permissionMode;
+        return exported;
+    });
+}
+
+// PB-A5: imported chats are untrusted data. Strip session-only / security
+// sensitive fields and only keep a workspaceId that still exists in the
+// renderer's registered workspace list.
+function sanitizeImportedChat(chat) {
+    if (!chat || typeof chat !== 'object') return chat;
+    delete chat.permissionMode;
+    delete chat.workspaceSkipped;
+    delete chat.mcpServerIds;
+    const validWorkspaceIds = new Set((Array.isArray(state.agentWorkspaces) ? state.agentWorkspaces : [])
+        .map(item => item && item.id).filter(Boolean).map(String));
+    if (chat.workspaceId != null && !validWorkspaceIds.has(String(chat.workspaceId))) {
+        delete chat.workspaceId;
+    }
+    if (typeof normalizeChatShape === 'function') normalizeChatShape(chat);
+    return chat;
+}
+
 function confirmExport() {
     const selectedIds = Array.from(document.querySelectorAll('.chat-item-checkbox:checked'))
         .map(cb => cb.dataset.id);
@@ -48,7 +77,7 @@ function confirmExport() {
 
     const chatsToExport = state.chats.filter(c => selectedIds.includes(c.id));
     window.api.saveJsonFile({
-        data: chatsToExport,
+        data: prepareChatsForExport(chatsToExport),
         defaultName: `chats_export_${new Date().toISOString().slice(0, 10)}.json`,
         title: '导出对话'
     }).then(result => {
@@ -72,7 +101,7 @@ function exportChats() {
         return;
     }
     window.api.saveJsonFile({
-        data: state.chats,
+        data: prepareChatsForExport(state.chats),
         defaultName: `chat_history_${new Date().toISOString().slice(0, 10)}.json`,
         title: '导出全部对话'
     }).then(result => {
@@ -107,6 +136,10 @@ function importChats(e) {
                 if (existingIds.has(chat.id)) {
                     chat.id = generateId(); // Assign a new ID to avoid conflict
                 }
+                // Accept old export/backup formats (no schemaVersion) and lazily
+                // mark legacy comparison records as read-only in memory; strip
+                // imported session/MCP/workspace fields (PB-A5).
+                sanitizeImportedChat(chat);
                 state.chats.unshift(chat);
             });
             saveChats();
@@ -131,7 +164,7 @@ function exportSingleChat(chatId) {
         return;
     }
     window.api.saveJsonFile({
-        data: [chat],
+        data: prepareChatsForExport([chat]),
         defaultName: `chat_${chat.title}_${new Date().toISOString().slice(0, 10)}.json`,
         title: '导出单个对话'
     }).then(result => {

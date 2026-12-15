@@ -3,6 +3,27 @@
 // -----------------------------------------
 // Chat Management Logics
 // -----------------------------------------
+// v2 Phase B3: lazy, idempotent, in-memory compatibility for old chat records.
+// Never deletes legacy fields (the old mode / comparison markers stay intact).
+function normalizeChatShape(chat) {
+    if (!chat || typeof chat !== 'object') return chat;
+    const messages = Array.isArray(chat.messages) ? chat.messages : [];
+    const hasComparisonMessages = messages.some(message => message && typeof message === 'object'
+        && (message.comparisonModelId || message.comparisonModelName));
+    // PB-S1: any old comparison flag or comparison message marks the record
+    // read-only, even when comparisonModels is missing or incomplete.
+    if (chat.isComparisonMode === true || hasComparisonMessages) {
+        chat.legacyComparison = true;
+    }
+    if (!Array.isArray(chat.messages)) chat.messages = [];
+    return chat;
+}
+
+function normalizeChats(chats) {
+    if (!Array.isArray(chats)) return [];
+    return chats.map(normalizeChatShape);
+}
+
 function createNewChat() {
     if (typeof closeAllModals === 'function') closeAllModals();
     if (isChatBusy()) return;
@@ -43,20 +64,6 @@ function createNewChat() {
 
     state.activeSkillId = null; // 同时也重置全局激活的搭档状态
 
-    // -------------------------------------------------------------
-    // 重置对比模式状态，确保新对话开始时是干净的
-    // -------------------------------------------------------------
-    state.isComparisonMode = false;
-    state.selectedComparisonModels = [];
-    messageContainer.classList.remove('comparison-layout');
-    if (typeof updateComparisonToggleState === 'function') updateComparisonToggleState();
-    
-    // 同时也尝试还原窗口（如果之前是对比模式强制最大化的）
-    if (state.wasMaximizedBeforeComparison === false && window.api && window.api.unmaximizeWindow) {
-        window.api.unmaximizeWindow();
-        state.wasMaximizedBeforeComparison = null;
-    }
-
     state.chats.unshift(newChat); // Add to top
     state.isNewFreshChat = true;
     state._newlyCreatedId = newChat.id; // temporary tracker
@@ -68,6 +75,17 @@ function createNewChat() {
 function switchChat(chatId) {
     if (typeof closeAllModals === 'function') closeAllModals();
     if (isChatBusy()) return;
+
+    // PB-B1: leaving a chat invalidates its session permission grade (the
+    // full-auto grant is cleared in the main process as well).
+    const previousChatId = state.currentChatId;
+    if (previousChatId && previousChatId !== chatId) {
+        const previousChat = (state.chats || []).find(item => item && item.id === previousChatId);
+        if (previousChat) previousChat.permissionMode = 'standard';
+        if (typeof Agent !== 'undefined' && typeof Agent.clearPermissionMode === 'function') {
+            try { void Agent.clearPermissionMode(previousChatId); } catch (_) { /* ignore */ }
+        }
+    }
 
     // Clear attachments preview and message input
     const attachmentsPreview = document.getElementById('attachments-preview');
@@ -89,7 +107,7 @@ function switchChat(chatId) {
     state._newlyCreatedId = null; // consume it
 
     state.currentChatId = chatId;
-    const chat = state.chats.find(c => c.id === chatId);
+    const chat = normalizeChatShape(state.chats.find(c => c.id === chatId));
 
     if (chat) {
         currentChatTitle.textContent = chat.title;
@@ -143,45 +161,16 @@ function switchChat(chatId) {
         // Sync model dropdown
         renderSearchableModelSelect();
 
-        // -------------------------------------------------------------
-        // NEW: Per-chat Multi-Model Comparison Handling
-        // -------------------------------------------------------------
-        const wasComparison = state.isComparisonMode;
-        
-        // Check if the chat we are switching to has comparison enabled
-        if (chat.isComparisonMode && chat.comparisonModels && chat.comparisonModels.length >= 2) {
-            state.isComparisonMode = true;
-            state.selectedComparisonModels = [...chat.comparisonModels];
-            messageContainer.classList.add('comparison-layout');
-            
-            // Sync toggle button and select btn
-            if (typeof updateComparisonToggleState === 'function') updateComparisonToggleState();
-            const names = state.selectedComparisonModels.map(id => id.split('|')[1]);
-            if (multiModelSelectBtn) multiModelSelectBtn.innerHTML = `<i class="ph ph-columns"></i> ${escapeHtml(names.join(' vs '))}`;
-
-            // Force maximize for best view (with restoration support)
-            if (window.api && window.api.isMaximized) {
-                window.api.isMaximized().then(isMax => {
-                    if (state.currentChatId !== chat.id || !state.isComparisonMode) return;
-                    // Only record original state if we weren't already in comparison mode
-                    if (!wasComparison) state.wasMaximizedBeforeComparison = isMax;
-                    if (!isMax) window.api.maximizeWindow();
-                });
-            }
-        } else {
-            // Revert comparison mode if switching to a normal chat
-            state.isComparisonMode = false;
-            messageContainer.classList.remove('comparison-layout');
-            if (typeof updateComparisonToggleState === 'function') updateComparisonToggleState();
-
-            // Restore window if we previously forced maximize for comparison
-            if (wasComparison && state.wasMaximizedBeforeComparison === false && window.api && window.api.unmaximizeWindow) {
-                window.api.unmaximizeWindow();
-                state.wasMaximizedBeforeComparison = null; // reset
-            }
-        }
+        // Legacy comparison chats are read-only: hide the input area so no new
+        // request can be sent from them. Old fields stay untouched on disk.
+        const inputArea = document.getElementById('input-area');
+        if (inputArea) inputArea.style.display = chat.legacyComparison ? 'none' : '';
         // Sync the layout first, then replace history before a send can append a live reply.
         renderMessages(chat.messages);
+        if (typeof Agent !== 'undefined' && typeof Agent.syncHeader === 'function') Agent.syncHeader();
+        if (typeof AgentUi !== 'undefined' && typeof AgentUi.syncRecoveryBanner === 'function') {
+            try { AgentUi.syncRecoveryBanner(); } catch (error) { console.error('AgentUi.syncRecoveryBanner failed:', error); }
+        }
     }
 
     renderChatList(); // Update active class
@@ -291,6 +280,8 @@ function saveChats() {
 // -----------------------------------------
 // Messaging Logics
 // -----------------------------------------
+function comparisonColumnId(modelId) { return 'comp-body-' + encodeURIComponent(modelId); }
+
 function renderMessages(messages) {
     if (!messagesList) return;
     messagesList.innerHTML = '';
@@ -298,6 +289,15 @@ function renderMessages(messages) {
     const fragment = document.createDocumentFragment();
     const companionsPanel = document.getElementById('companions-panel');
     const isNewFresh = (messages.length === 0);
+    const currentChat = (state.chats || []).find(c => c.id === state.currentChatId);
+    // B2: comparison entry is removed; only old records (legacyComparison) keep
+    // the read-only column view.
+    const legacyComparisonModels = currentChat && currentChat.legacyComparison
+        && Array.isArray(currentChat.comparisonModels) && currentChat.comparisonModels.length >= 2
+        ? currentChat.comparisonModels : null;
+    if (messageContainer && messageContainer.classList) {
+        messageContainer.classList.toggle('comparison-layout', !!legacyComparisonModels && !isNewFresh);
+    }
 
     if (isNewFresh) {
         updateWelcomeScreen();
@@ -307,8 +307,8 @@ function renderMessages(messages) {
             companionsPanel.style.display = (state.settings.showCompanionsInNewChat !== false) ? '' : 'none';
         }
     } else {
-        // --- Comparison Mode Full History Layout ---
-        if (state.isComparisonMode && state.selectedComparisonModels.length >= 2) {
+        // --- Legacy comparison record: read-only column layout ---
+        if (legacyComparisonModels) {
             welcomeScreen.style.display = 'none';
             if (companionsPanel) companionsPanel.style.display = 'none';
 
@@ -316,7 +316,7 @@ function renderMessages(messages) {
             container.className = 'comparison-grid-container';
             
             // For each model, create a column and render the full history (User messages + this Model's responses)
-            state.selectedComparisonModels.forEach(modelId => {
+            legacyComparisonModels.forEach(modelId => {
                 const [pId, mName] = modelId.split('|');
                 const provider = state.settings.providers.find(p => p.id === pId);
                 const providerName = provider ? provider.name : pId;
@@ -475,6 +475,16 @@ function renderMarkdownSafe(text) {
 function renderMessageItem(role, content, fullMsgObj = null) {
     welcomeScreen.style.display = 'none';
 
+    // Agent messages delegate to the Agent timeline renderer when available.
+    if (role === 'assistant' && fullMsgObj && fullMsgObj.agent && typeof AgentUi !== 'undefined' && typeof AgentUi.renderMessage === 'function') {
+        try {
+            const rendered = AgentUi.renderMessage(fullMsgObj);
+            if (rendered) return rendered;
+        } catch (error) {
+            console.error('AgentUi.renderMessage failed:', error);
+        }
+    }
+
     const wrapper = document.createElement('div');
     wrapper.className = `message ${role}`;
 
@@ -537,6 +547,10 @@ function renderMessageItem(role, content, fullMsgObj = null) {
         }
     }
 
+    if (role === 'assistant' && fullMsgObj?.direct) {
+        wrapper.dataset.direct = 'true';
+        htmlContent = '<span class="agent-direct-badge" data-direct="true">直答</span>' + htmlContent;
+    }
     if (fullMsgObj?.error) htmlContent += '<div class="message-error">❌ ' + escapeHtml(fullMsgObj.error) + '</div>';
     if (fullMsgObj?.warning) htmlContent += '<div class="message-warning">' + escapeHtml(fullMsgObj.warning) + '</div>';
     if (fullMsgObj?.status === 'cancelled') htmlContent += '<div class="tool-status">已停止生成</div>';
@@ -564,6 +578,11 @@ function renderMessageItem(role, content, fullMsgObj = null) {
 
     wrapper.querySelector('.long-content-slot')?.append(createLongTextView(String(dataRaw)).element);
     wrapper.querySelector('.long-reasoning-slot')?.append(createLongTextView(String(dataReasoning)).element);
+
+    // Agent replies keep the final answer first; tool steps live in a collapsible block.
+    if (fullMsgObj && fullMsgObj.agent && typeof AgentUi !== 'undefined' && typeof AgentUi.appendHistoryTimeline === 'function') {
+        AgentUi.appendHistoryTimeline(wrapper, fullMsgObj.agent);
+    }
 
     // Attempt to render history meta info if available
     if (fullMsgObj) {
@@ -726,12 +745,20 @@ function renderMessageItem(role, content, fullMsgObj = null) {
     return wrapper;
 }
 
-function sendMessage() {
+function sendMessage(options = {}) {
     if (isChatBusy()) return;
     const chat = state.chats.find(c => c.id === state.currentChatId);
     if (!chat) return;
-    const comparison = state.isComparisonMode && state.selectedComparisonModels.length >= 2;
-    const modelIds = comparison ? state.selectedComparisonModels : [chat.model];
+    const direct = !!(options && options.direct === true)
+        || (typeof AgentUi !== 'undefined' && typeof AgentUi.consumeDirectSendIntent === 'function' && AgentUi.consumeDirectSendIntent() === true);
+    if (chat.legacyComparison) {
+        showNotification('旧模型对比记录为只读，无法继续发送。请新建对话。', 'info', 4000);
+        return;
+    }
+    if (!direct && !chat.workspaceId && !chat.workspaceSkipped) {
+        showNotification('请先选择工作区，或选择「不选工作区 · 仅对话（不用工具）」。', 'warning', 5000);
+        return;
+    }
     const text = messageInput.value.trim();
     const attachmentsList = document.getElementById('attachments-list');
     const attachments = Array.from(attachmentsList?.querySelectorAll('[data-file-name]') || []).map(item => ({
@@ -745,33 +772,37 @@ function sendMessage() {
     const enableThinking = chat.enableThinking ?? (state.settings.enableThinking !== false);
     const skill = state.activeSkillId && getAllCompanions().find(s => s.id === state.activeSkillId);
     if (skill?.prompt) finalSystemPrompt = skill.prompt;
-    if (state.settings.enableSearch) finalSystemPrompt += '\n\n[System Nudge: Web Search is ENABLED. Use available search tools when needed.]';
-    const requests = [];
+    const [providerId, modelName] = String(chat.model || '').split('|');
+    const provider = (state.settings.providers || []).find(p => p.id === providerId);
+    let request;
     try {
-        for (const modelId of modelIds) {
-            const [providerId, modelName] = String(modelId || '').split('|');
-            const provider = (state.settings.providers || []).find(p => p.id === providerId);
-            if (!provider || !modelName || !provider.endpoint || !provider.apiKey) {
-                throw new Error('请先配置所有选中模型的服务商、API Key 和模型 ID。');
-            }
-            const parameterInfo = getModelParameterInfo(getConversationModelMetadata(provider, modelName));
-            validateModelParameterOverrides(overrides, parameterInfo);
-            const messages = prepareMessagesForModel([...chat.messages, { role: 'user', content: messageContent }], provider, modelName, comparison);
-            if (typeof estimateConversationTokens === 'function') {
-                const est = estimateConversationTokens({ systemPrompt: finalSystemPrompt, messages, modelName,
-                    contextLimitTokens: getContextWindowTokensFromProvider(provider, modelName) });
-                if (est.estimatedTotal > Math.floor(est.contextLimit * 0.98)) showNotification('模型「' + modelName + '」输入可能超过上下文上限（估算）。完整输入仍会发送，实际限制由服务端校验。', 'warning', 8000);
-                if (est.estimatedTotal > Math.floor(est.contextLimit * 0.85)) showNotification('模型「' + modelName + '」接近上下文上限。', 'warning');
-            }
-            requests.push({ requestId: generateId(), endpoint: provider.endpoint, providerId, modelName,
-                systemPrompt: finalSystemPrompt, messages, chatId: chat.id, isComparisonStream: comparison,
-                enableThinking, ...Object.fromEntries(['temperature', 'top_p'].filter(key => overrides[key] !== undefined).map(key => [key, overrides[key]])),
-                mcpServerIds: (state.settings.mcpServers || []).filter(s => (state.enabledMcpServerIds || []).includes(s.id)).map(s => s.id) });
+        if (!provider || !modelName || !provider.endpoint || !provider.apiKey) {
+            throw new Error('请先配置当前模型的服务商、API Key 和模型 ID。');
         }
+        const parameterInfo = getModelParameterInfo(getConversationModelMetadata(provider, modelName));
+        validateModelParameterOverrides(overrides, parameterInfo);
+        const prepared = (typeof prepareMessagesForModelWithRefs === 'function')
+            ? prepareMessagesForModelWithRefs([...chat.messages, { role: 'user', content: messageContent }], provider, modelName)
+            : { messages: prepareMessagesForModel([...chat.messages, { role: 'user', content: messageContent }], provider, modelName), runRefs: [] };
+        const messages = prepared.messages;
+        if (typeof estimateConversationTokens === 'function') {
+            const est = estimateConversationTokens({ systemPrompt: finalSystemPrompt, messages, modelName,
+                contextLimitTokens: getContextWindowTokensFromProvider(provider, modelName) });
+            if (est.estimatedTotal > Math.floor(est.contextLimit * 0.98)) showNotification('模型「' + modelName + '」输入可能超过上下文上限（估算）。完整输入仍会发送，实际限制由服务端校验。', 'warning', 8000);
+            if (est.estimatedTotal > Math.floor(est.contextLimit * 0.85)) showNotification('模型「' + modelName + '」接近上下文上限。', 'warning');
+        }
+        request = {
+            requestId: generateId(), endpoint: provider.endpoint, providerId, modelName,
+            systemPrompt: finalSystemPrompt, messages, chatId: chat.id,
+            enableThinking,
+            ...Object.fromEntries(['temperature', 'top_p'].filter(key => overrides[key] !== undefined).map(key => [key, overrides[key]])),
+            ...(direct ? { direct: true } : Agent.buildRequestFields(chat, provider, modelName, { agentRunRefs: prepared.runRefs || [] }))
+        };
     } catch (error) {
         showNotification(error.message, 'error', 6000);
         return;
     }
+    const requests = [request];
     chat.skillId = state.activeSkillId || null;
     // Now commit the user message to UI/state
     const d = new Date();
@@ -815,7 +846,6 @@ function sendMessage() {
         const input = document.getElementById(id);
         if (input) input.value = '';
     }
-    if (comparison) renderComparisonEmptyState();
     beginChatRequests(requests);
     for (const request of requests) {
         try { window.api.sendMessageStream(request); }
@@ -859,7 +889,7 @@ function buildMessagesForModelPreview(chat, extraUserText = '') {
     if (trimmed) messages = [...messages, { role: 'user', content: { content: trimmed } }];
     if (!provider) return messages;
     try {
-        return prepareMessagesForModel(messages, provider, modelName, !!chat.isComparisonMode);
+        return prepareMessagesForModel(messages, provider, modelName);
     } catch (_) {
         // Estimation remains available even if a model cannot accept a stored attachment.
         return messages;
@@ -879,10 +909,6 @@ function getCurrentContextUsageEstimate({ includeDraftInput = false } = {}) {
         const skill = allCompanions.find(s => s.id === state.activeSkillId);
         if (skill?.prompt) systemPrompt = skill.prompt;
     }
-    if (state.settings.enableSearch) {
-        systemPrompt += "\n\n[System Nudge: Web Search is ENABLED. Please use your online search capabilities or tools to provide the most up-to-date information if the user's request requires it. If you don't have direct tools, acknowledge the current date and provide the best available knowledge.]";
-    }
-
     const draft = includeDraftInput ? (messageInput?.value || '') : '';
     const messagesForModel = buildMessagesForModelPreview(chat, draft);
 

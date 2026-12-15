@@ -8,10 +8,11 @@ const {
     protectApiKey,
     getEndpointOrigin,
     normalizeHttpEndpoint,
-    resolveProviderRequest
+    resolveProviderRequest,
+    DEFAULT_AGENT_SETTINGS
 } = require('./store');
 const { checkForUpdates, installUpdate } = require('./updater');
-const { handleStreamRequest, stopStream } = require('./stream');
+const { stopStream } = require('./stream');
 const { updateTitlebarTheme, setIsQuitting } = require('./window');
 const { fetchChatCompletionWithFallback } = require('./network');
 
@@ -48,7 +49,139 @@ function onTrusted(channel, handler) {
     });
 }
 
+let agentLifecycleHooked = false;
+
+// PA-B1: one-time confirmation tokens for the full-auto permission grade.
+// A token exists only after the user answered the main-process confirmation,
+// is bound to one chat, is consumed once, and expires within minutes. Widening
+// the authoritative grade through the renderer is impossible without one.
+const permissionModeTokens = new Map();
+const PERMISSION_MODE_TOKEN_TTL_MS = 5 * 60 * 1000;
+const PERMISSION_MODE_RANK = { readonly: 0, standard: 1, 'full-auto': 2 };
+let permissionLifecycleEpoch = 0;
+let skipConfirmationWarned = false;
+
+// PB-A3: one shared list of facts for both the native confirmation dialog and
+// the renderer modal (served through get-permission-mode-confirmation).
+const FULL_AUTO_CONFIRMATION_FACTS = Object.freeze([
+    '开启后，本对话在当前工作区内写文件、编辑文件与运行命令不再逐次确认。',
+    '提示注入风险：网页、文件或工具返回内容中的恶意指令可能诱导模型直接写文件或执行命令，全自动下不会有人工拦截。',
+    'run_command 不是沙箱：可访问工作区外的文件，并可访问网络。',
+    '无回滚：写入的文件与执行的命令无法自动撤销。',
+    '仅本会话有效：切换对话、切换权限档、新建对话、重启应用或窗口重新加载后即失效，需要重新确认。'
+]);
+
+function fullAutoConfirmationPayload() {
+    return {
+        ok: true,
+        title: '确认开启全自动权限',
+        message: '确认开启全自动权限？',
+        confirmLabel: '确认开启',
+        cancelLabel: '取消',
+        facts: [...FULL_AUTO_CONFIRMATION_FACTS]
+    };
+}
+
+function prunePermissionModeTokens(now = Date.now()) {
+    for (const [token, entry] of permissionModeTokens) {
+        if (!entry || entry.expiresAt <= now) permissionModeTokens.delete(token);
+    }
+}
+
+function mintPermissionModeToken(chatId, workspaceId, grantId, confirmedAt) {
+    prunePermissionModeTokens();
+    const random = typeof crypto?.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '')
+        : (Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10));
+    permissionModeTokens.set(random, {
+        chatId, workspaceId: workspaceId == null ? null : String(workspaceId),
+        grantId, confirmedAt, expiresAt: Date.now() + PERMISSION_MODE_TOKEN_TTL_MS
+    });
+    return random;
+}
+
+function consumePermissionModeToken(chatId, token) {
+    prunePermissionModeTokens();
+    if (typeof token !== 'string' || !token) {
+        return { ok: false, code: 'confirm_token_missing', error: '开启全自动权限需要先在主进程确认授权' };
+    }
+    const entry = permissionModeTokens.get(token);
+    if (!entry) return { ok: false, code: 'confirm_token_invalid', error: '授权确认凭据无效或已使用，请重新确认' };
+    if (entry.chatId !== chatId) return { ok: false, code: 'confirm_token_chat_mismatch', error: '授权确认凭据与当前对话不匹配' };
+    permissionModeTokens.delete(token);
+    return { ok: true, grantId: entry.grantId, confirmedAt: entry.confirmedAt, workspaceId: entry.workspaceId || null };
+}
+
+function removePermissionModeTokensForChats(chatIds) {
+    const wanted = new Set((Array.isArray(chatIds) ? chatIds : [chatIds]).filter(id => typeof id === 'string' && id));
+    if (!wanted.size) return;
+    for (const [token, entry] of permissionModeTokens) {
+        if (entry && wanted.has(entry.chatId)) permissionModeTokens.delete(token);
+    }
+}
+
+function isSenderAlive(sender, senderFrame) {
+    if (sender && typeof sender.isDestroyed === 'function' && sender.isDestroyed()) return false;
+    if (senderFrame && typeof senderFrame.isDestroyed === 'function' && senderFrame.isDestroyed()) return false;
+    return true;
+}
+
+// PB-A1: native modal confirmation may be skipped only in an explicit,
+// non-packaged test harness. A packaged build always asks, regardless of env.
+function skipPermissionModeConfirmation() {
+    if (app && app.isPackaged === true) return false;
+    const skip = !!(process.env.CHAT_IN_ONE_AGENT_E2E_REEXEC || process.env.AGENT_E2E_USERDATA || process.env.CHAT_IN_ONE_AGENT_TEST);
+    if (skip && !skipConfirmationWarned) {
+        skipConfirmationWarned = true;
+        console.warn('[agent] 非打包测试环境：跳过全自动权限原生确认（打包版始终要求用户确认）。');
+    }
+    return skip;
+}
+
+// PB-A2 / D1: a window reload/navigation/crash is a session boundary; bump the
+// epoch so in-flight confirmation dialogs are discarded, and clear all grants
+// and pending one-time tokens.
+function clearPermissionGrantsForBoundary() {
+    permissionLifecycleEpoch += 1;
+    try {
+        const permissionState = require('./agent/permissionState');
+        permissionState.clearAllPermissionStates();
+    } catch (_) { /* permission module unavailable */ }
+    try { permissionModeTokens.clear(); } catch (_) { /* ignore */ }
+}
+
+// Cancel every active Agent run when its window navigates away/reloads or its
+// webContents is destroyed, so runs do not continue invisibly without a UI.
+function hookAgentWebContentsLifecycle() {
+    if (agentLifecycleHooked) return;
+    agentLifecycleHooked = true;
+    if (!app || typeof app.on !== 'function') return;
+    try {
+        app.on('web-contents-created', (event, contents) => {
+            if (!contents || typeof contents.on !== 'function') return;
+            const cancel = () => {
+                clearPermissionGrantsForBoundary();
+                try {
+                    const { shutdownAgentRuns } = require('./agent/loop');
+                    void shutdownAgentRuns(500);
+                } catch (_) { /* agent module unavailable */ }
+            };
+            // Note: a forced process exit (simulated crash) may destroy the
+            // webContents on its way out; that must stay observable as an
+            // interrupted run at next startup, so no 'destroyed' handler here.
+            contents.on('render-process-gone', cancel);
+            contents.on('did-start-navigation', (navEvent, url, isInPlace, isMainFrame) => {
+                if (isMainFrame && !isInPlace) cancel();
+            });
+            contents.on('did-finish-load', cancel);
+        });
+    } catch (error) {
+        console.error('Failed to hook agent webContents lifecycle:', error.message);
+    }
+}
+
 function setupIpcHandlers() {
+    hookAgentWebContentsLifecycle();
     // App version (from Electron / package used at build)
     handleTrusted('get-app-version', () => app.getVersion());
 
@@ -75,6 +208,10 @@ function setupIpcHandlers() {
             for (const p of settings.providers) {
                 if (p.apiKey) p.apiKey = '__MASKED__';
             }
+        }
+        // Only maxSteps is renderer-editable; security/limit settings stay in main.
+        if (settings && settings.agent && typeof settings.agent === 'object') {
+            settings.agent = { version: 1, maxSteps: settings.agent.maxSteps };
         }
         return settings;
     });
@@ -105,6 +242,26 @@ function setupIpcHandlers() {
                 p.apiKey = protectApiKey(p.apiKey);
             }
         }
+        // Agent settings: the renderer may only change maxSteps (1-50). All other
+        // Agent fields (network/limits/security) are main-process owned and are
+        // preserved from the stored settings, ignoring renderer values.
+        if (Object.prototype.hasOwnProperty.call(newSettings, 'agent') || (oldSettings && oldSettings.agent)) {
+            const base = oldSettings && oldSettings.agent && typeof oldSettings.agent === 'object' && !Array.isArray(oldSettings.agent)
+                ? oldSettings.agent : { ...DEFAULT_AGENT_SETTINGS };
+            const requested = newSettings.agent && typeof newSettings.agent === 'object' && !Array.isArray(newSettings.agent)
+                ? newSettings.agent : {};
+            const maxStepsValue = Number(requested.maxSteps ?? base.maxSteps ?? 20);
+            newSettings.agent = {
+                ...base,
+                maxSteps: Number.isFinite(maxStepsValue) ? Math.min(50, Math.max(1, Math.round(maxStepsValue))) : 20
+            };
+        }
+        // PA-B5 / PB-A4: the MCP server list is main-process owned. A renderer
+        // payload can never add, remove or rewrite servers; the stored list is
+        // preserved unconditionally, including when the key is omitted.
+        const storedMcpServers = Array.isArray(oldSettings?.mcpServers) ? oldSettings.mcpServers : [];
+        delete newSettings.mcpServers;
+        newSettings.mcpServers = storedMcpServers;
         store.set('settings', newSettings);
         return true;
     });
@@ -112,18 +269,299 @@ function setupIpcHandlers() {
     // Chats API
     handleTrusted('get-chats', () => {
         const store = getStore();
-        return store.get('chats');
+        // Startup reconciliation creates/updates Agent messages for runs that
+        // reached a terminal state before the chat file was saved. Idempotent.
+        try { require('./agent/session').reconcileAgentRuns(); } catch (error) {
+            console.error('Failed to reconcile agent runs:', error?.message || error);
+        }
+        const chats = store.get('chats');
+        // PA-B1: the permission grade is authoritative main-process state, never
+        // chat state. Strip any persisted grade so a reload/import starts at
+        // standard and only the main process can grant full-auto.
+        if (!Array.isArray(chats)) return chats;
+        return chats.map(chat => {
+            if (chat && typeof chat === 'object' && Object.prototype.hasOwnProperty.call(chat, 'permissionMode')) {
+                const stripped = { ...chat };
+                delete stripped.permissionMode;
+                return stripped;
+            }
+            return chat;
+        });
     });
 
     handleTrusted('save-chats', (event, chats) => {
+        if (!Array.isArray(chats)) return false;
         const store = getStore();
-        store.set('chats', chats);
+        const previous = store.get('chats');
+        // PB-S3: permissionMode is session-only main-process state and is never
+        // persisted with chats.
+        const sanitizedChats = chats.map(chat => {
+            if (chat && typeof chat === 'object' && Object.prototype.hasOwnProperty.call(chat, 'permissionMode')) {
+                const copy = { ...chat };
+                delete copy.permissionMode;
+                return copy;
+            }
+            return chat;
+        });
+        store.set('chats', sanitizedChats);
+        // Deleting a chat in the renderer must remove its run records too
+        // (previously they became orphans only cleaned by the retention pass).
+        try {
+            const nextIds = new Set(sanitizedChats.filter(chat => chat && typeof chat.id === 'string').map(chat => chat.id));
+            const removed = Array.isArray(previous)
+                ? previous.filter(chat => chat && typeof chat.id === 'string' && !nextIds.has(chat.id)).map(chat => chat.id)
+                : [];
+            if (removed.length) {
+                require('./agent/session').deleteRunsForChats(removed);
+                // PB-B1: deleting a chat revokes its full-auto grant and tokens.
+                try {
+                    const permissionState = require('./agent/permissionState');
+                    for (const id of removed) permissionState.clearPermissionState(id);
+                } catch (_) { /* ignore */ }
+                removePermissionModeTokensForChats(removed);
+            }
+        } catch (error) {
+            console.error('Failed to clean agent runs for deleted chats:', error?.message || error);
+        }
         return true;
     });
 
-    // Stream Chat API
-    onTrusted('send-message-stream', handleStreamRequest);
+    // Stream Chat API (v2 Phase B1): the Agent loop is the single default path;
+    // a per-message direct answer (direct:true) is the only bypass. Legacy
+    // mode fields on the request are ignored.
+    onTrusted('send-message-stream', (event, requestData) => {
+        if (requestData && requestData.direct === true) {
+            return require('./stream').handleDirectAnswerRequest(event, requestData);
+        }
+        return require('./agent/loop').handleAgentRequest(event, requestData);
+    });
     handleTrusted('stop-stream', stopStream);
+
+    // Agent API (main-process owned workspaces, approvals, run records)
+    handleTrusted('agent-approval-response', (event, payload) => {
+        try {
+            const { resolveApproval } = require('./agent/approvals');
+            return resolveApproval(payload);
+        } catch (error) {
+            return { ok: false, error: error?.message || '审批处理失败' };
+        }
+    });
+
+    handleTrusted('list-agent-workspaces', () => require('./agent/workspaces').listWorkspaces());
+
+    handleTrusted('add-agent-workspace', async (event, payload = {}) => {
+        const workspaces = require('./agent/workspaces');
+        const win = event.sender?.getOwnerBrowserWindow?.() || null;
+        const result = await dialog.showOpenDialog(win, {
+            title: '选择 Agent 工作区',
+            properties: ['openDirectory', 'createDirectory']
+        });
+        if (!result || result.canceled || !result.filePaths?.length) {
+            return { ok: false, canceled: true, workspaces: workspaces.listWorkspaces() };
+        }
+        const added = workspaces.addWorkspace(result.filePaths[0], payload && typeof payload === 'object' ? payload : {});
+        return added.ok ? { ok: true, workspace: added.workspace, workspaces: added.workspaces } : { ok: false, error: added.error, workspaces: workspaces.listWorkspaces() };
+    });
+
+    handleTrusted('remove-agent-workspace', (event, payload = {}) => {
+        const result = require('./agent/workspaces').removeWorkspace(payload?.id);
+        return result.ok ? { ok: true, workspaces: result.workspaces } : { ok: false, code: result.code || 'error', error: result.error };
+    });
+
+    handleTrusted('get-agent-run', (event, payload = {}) => {
+        try {
+            const result = require('./agent/session').getDefaultRunStore().getRun(payload?.runId, { previewChars: 4000 });
+            if (!result || result.ok === false) return { ok: false, code: 'not_found', error: result?.error || '运行记录不存在' };
+            return result;
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '读取运行记录失败' };
+        }
+    });
+
+    handleTrusted('get-agent-tool-result', (event, payload = {}) => {
+        try {
+            const result = require('./agent/session').getDefaultRunStore().getToolResult(payload?.runId, payload?.callId, {
+                offset: payload?.offset, limit: payload?.limit
+            });
+            if (!result || result.ok === false) return { ...result, ok: false, code: 'not_found', error: result?.error || '未找到该工具调用的结果' };
+            // UI contract expects `text`; keep `content` as an alias for older callers.
+            return { ...result, text: result.content };
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '读取工具结果失败' };
+        }
+    });
+
+    // Agent permission grade (PA-B1): authoritative main-process state, changed
+    // only through these channels. full-auto is reachable solely after a native
+    // confirmation that mints a one-time token; standard/readonly need no dialog
+    // because they never widen anything.
+    handleTrusted('get-permission-mode-confirmation', () => fullAutoConfirmationPayload());
+
+    handleTrusted('request-agent-permission-mode', async (event, payload = {}) => {
+        try {
+            const chatId = typeof payload?.chatId === 'string' ? payload.chatId : '';
+            const mode = payload?.mode;
+            if (!chatId || mode !== 'full-auto') {
+                return { ok: false, code: 'invalid_request', error: '仅全自动权限需要确认' };
+            }
+            const permissionState = require('./agent/permissionState');
+            const workspaces = require('./agent/workspaces');
+            const resolved = workspaces.resolveWorkspace(payload?.workspaceId);
+            if (!resolved || !resolved.workspace) {
+                return { ok: false, code: 'workspace_unavailable', error: '未选择可用工作区，不能开启全自动权限' };
+            }
+            const workspaceId = resolved.workspace.id;
+            // PB-B1: confirm the real chat/workspace pair when chats are stored;
+            // a chat whose current workspace differs cannot be granted for another.
+            const store = getStore();
+            const chats = Array.isArray(store.get('chats')) ? store.get('chats') : [];
+            let chat = null;
+            if (chats.length > 0) {
+                chat = chats.find(item => item && item.id === chatId);
+                if (!chat) {
+                    return { ok: false, code: 'chat_not_found', error: '对话不存在或尚未保存，无法开启全自动权限' };
+                }
+                if (chat.workspaceId !== workspaceId) {
+                    return { ok: false, code: 'workspace_mismatch', error: '对话当前工作区与授权工作区不一致，请重新选择工作区' };
+                }
+            }
+            const sender = event?.sender || null;
+            const senderFrame = event?.senderFrame || null;
+            if (!isSenderAlive(sender, senderFrame)) {
+                return { ok: false, code: 'sender_unavailable', error: '窗口不可用，无法确认授权' };
+            }
+            const epochAtStart = permissionLifecycleEpoch;
+            if (!skipPermissionModeConfirmation()) {
+                const detail = [
+                    `对话：${chat?.title || chatId}`,
+                    `工作区：${resolved.workspace.path}`,
+                    '',
+                    ...FULL_AUTO_CONFIRMATION_FACTS
+                ].join('\n');
+                const win = sender?.getOwnerBrowserWindow?.() || null;
+                const answer = await dialog.showMessageBox(win, {
+                    type: 'warning',
+                    title: '确认开启全自动权限',
+                    message: '确认开启全自动权限？',
+                    detail,
+                    buttons: ['确认开启', '取消'],
+                    defaultId: 1,
+                    cancelId: 1,
+                    noLink: true
+                });
+                // PB-A2: if the window reloaded/navigated (or was destroyed) while
+                // the dialog was open, discard the stale confirmation.
+                if (epochAtStart !== permissionLifecycleEpoch || !isSenderAlive(sender, senderFrame)) {
+                    return { ok: false, code: 'confirm_stale', error: '窗口已重新加载或导航，授权确认已失效，请重新确认' };
+                }
+                if (!answer || answer.response !== 0) {
+                    return { ok: false, code: 'confirm_cancelled', error: '已取消开启全自动权限，权限档未改变' };
+                }
+            } else if (epochAtStart !== permissionLifecycleEpoch || !isSenderAlive(sender, senderFrame)) {
+                return { ok: false, code: 'confirm_stale', error: '窗口已重新加载或导航，授权确认已失效，请重新确认' };
+            }
+            // PB-A2: do NOT grant here. Only mint a one-time token bound to
+            // (chatId, workspaceId); the grant is written when the token is
+            // consumed by set-agent-permission-mode.
+            const grantId = 'pm-grant-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+            const confirmedAt = Date.now();
+            const confirmationToken = mintPermissionModeToken(chatId, workspaceId, grantId, confirmedAt);
+            return {
+                ok: true, mode, workspaceId, grantId, confirmedAt,
+                confirmationToken, requiresApply: true
+            };
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '授权确认失败' };
+        }
+    });
+
+    handleTrusted('set-agent-permission-mode', (event, payload = {}) => {
+        try {
+            const chatId = typeof payload?.chatId === 'string' ? payload.chatId : '';
+            const mode = payload?.mode;
+            if (!chatId || (mode !== 'readonly' && mode !== 'standard' && mode !== 'full-auto')) {
+                return { ok: false, code: 'invalid_request', error: '参数不完整' };
+            }
+            const permissionState = require('./agent/permissionState');
+            const before = permissionState.getPermissionState(chatId);
+            let grantId = null;
+            let confirmedAt = null;
+            let workspaceId = null;
+            if (mode === 'full-auto') {
+                const consumed = consumePermissionModeToken(chatId, payload?.confirmationToken);
+                if (!consumed.ok) return { ok: false, code: consumed.code, error: consumed.error };
+                const workspaces = require('./agent/workspaces');
+                const resolved = workspaces.resolveWorkspace(consumed.workspaceId);
+                if (!resolved || !resolved.workspace) {
+                    return { ok: false, code: 'workspace_unavailable', error: '授权确认的工作区已不可用，请重新确认' };
+                }
+                grantId = consumed.grantId;
+                confirmedAt = consumed.confirmedAt;
+                workspaceId = resolved.workspace.id;
+                permissionState.grantFullAuto(chatId, { grantId, confirmedAt, workspaceId });
+            } else {
+                permissionState.setPermissionState(chatId, mode, {
+                    grantId: null, confirmedAt: null, confirmedBy: null, workspaceId: null
+                });
+                removePermissionModeTokensForChats([chatId]);
+            }
+            const state = permissionState.getPermissionState(chatId);
+            require('./agent/loop').notePermissionModeChange(chatId, {
+                mode,
+                action: mode === 'full-auto' ? 'grant' : 'set',
+                grantId: state.grantId || null, confirmedAt: state.confirmedAt || null,
+                workspaceId: mode === 'full-auto' ? (state.workspaceId || workspaceId || null) : null
+            });
+            return {
+                ok: true, mode: state.mode,
+                previousMode: before.mode,
+                ...(state.grantId ? { grantId: state.grantId } : {}),
+                ...(state.confirmedAt ? { confirmedAt: state.confirmedAt } : {}),
+                ...(state.workspaceId ? { workspaceId: state.workspaceId } : {})
+            };
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '切换权限档失败' };
+        }
+    });
+
+    handleTrusted('list-agent-runs', (event, payload = {}) => {
+        try {
+            const runs = require('./agent/session').getDefaultRunStore().listRuns({
+                chatId: payload?.chatId, status: payload?.status, permissionMode: payload?.permissionMode
+            });
+            // Return the plain array (UI normalizeRunList accepts both; v2
+            // acceptance reads it directly). The array itself carries `ok`.
+            try { Object.defineProperty(runs, 'ok', { value: true, enumerable: false }); } catch (_) {}
+            return runs;
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '读取运行列表失败', runs: [] };
+        }
+    });
+
+    // M4: agentModelSupport memory (main-process owned) and its reset entry.
+    const getAgentModelSupport = () => {
+        try {
+            const providerCompat = require('./agent/providerCompat');
+            const store = getStore();
+            return { ok: true, entries: providerCompat.listModelSupport(store), agentModelSupport: JSON.parse(JSON.stringify(store.get('agentModelSupport') || {})) };
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '读取模型能力记忆失败', entries: [] };
+        }
+    };
+    handleTrusted('get-agent-model-support', getAgentModelSupport);
+    const resetAgentModelSupport = (event, payload = {}) => {
+        try {
+            const providerCompat = require('./agent/providerCompat');
+            const store = getStore();
+            const filter = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+            const removed = providerCompat.clearModelToolsSupport(store, filter);
+            return { ok: true, removed, entries: providerCompat.listModelSupport(store) };
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '重置模型能力记忆失败' };
+        }
+    };
+    handleTrusted('reset-agent-model-support', resetAgentModelSupport);
+    handleTrusted('clear-agent-model-support', resetAgentModelSupport);
 
     onTrusted('update-titlebar-theme', (event, theme) => {
         updateTitlebarTheme(theme);

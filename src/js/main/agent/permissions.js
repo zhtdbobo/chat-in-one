@@ -1,0 +1,172 @@
+// Permission classification and approval target normalisation.
+// v1 approval decisions are only allow_once / deny (cancelled is produced by
+// run cancellation). There is no session cache, persistent grant or MCP policy.
+const { isProtectedPath, isSameOrInside } = require('./workspaces');
+
+const BUILTIN_PERMISSIONS = Object.freeze({
+    list_dir: 'auto',
+    read_file: 'auto',
+    grep: 'auto',
+    fetch_url: 'auto',
+    write_file: 'ask',
+    edit_file: 'ask',
+    run_command: 'ask'
+});
+
+const BUILTIN_RISKS = Object.freeze({
+    list_dir: 'read',
+    read_file: 'read',
+    grep: 'read',
+    fetch_url: 'network',
+    write_file: 'write',
+    edit_file: 'write',
+    run_command: 'command'
+});
+
+const PATH_TOOLS = new Set(['list_dir', 'read_file', 'grep', 'write_file', 'edit_file']);
+
+// v2 Phase A: three permission grades for a run (not a tool-level change).
+// readonly: ask tools are rejected directly (permission_mode_denied), no dialog.
+// standard: v1 behaviour (readonly auto; write/command ask via broker).
+// full-auto: skip the broker (audit decision auto_full), only for a workspace session.
+const PERMISSION_MODES = Object.freeze(['readonly', 'standard', 'full-auto']);
+const READONLY_ALLOWED_TOOLS = Object.freeze(new Set(['list_dir', 'read_file', 'grep', 'fetch_url']));
+const FULL_AUTO_BUILTIN_TOOLS = Object.freeze(new Set(['write_file', 'edit_file', 'run_command']));
+
+function isReadonlyAllowedTool(nameOrDefinition) {
+    const name = typeof nameOrDefinition === 'string' ? nameOrDefinition : nameOrDefinition?.name;
+    return typeof name === 'string' && READONLY_ALLOWED_TOOLS.has(name);
+}
+
+function normalizePermissionMode(mode) {
+    return PERMISSION_MODES.includes(mode) ? mode : 'standard';
+}
+
+// Applies the run's permission grade to a permissionInfo that would otherwise
+// need approval. Returns null when the normal flow (standard / auto) applies.
+//
+// PA-A4: readonly is a whitelist (list_dir/read_file/grep/fetch_url only),
+// not merely "requiresApproval -> deny". Every other tool name (mcp__*,
+// unknown, future tools) is rejected with permission_mode_denied.
+// PA-B2: full-auto only auto-approves the three builtin mutating tools;
+// MCP tools and any unknown source stay on the normal ask path.
+function evaluatePermissionMode(mode, permissionInfo, definition) {
+    const normalized = normalizePermissionMode(mode);
+    const needsApproval = permissionInfo && (permissionInfo.requiresApproval === true || permissionInfo.permission === 'ask');
+    const def = definition || permissionInfo?.definition || null;
+    const name = typeof def === 'string' ? def : def?.name;
+    if (normalized === 'readonly') {
+        if (def) {
+            return isReadonlyAllowedTool(name) ? null : {
+                decision: 'deny', code: 'permission_mode_denied',
+                message: '当前为只读权限档位，已拒绝写入或执行命令'
+            };
+        }
+        if (!needsApproval) return null;
+        return { decision: 'deny', code: 'permission_mode_denied', message: '当前为只读权限档位，已拒绝写入或执行命令' };
+    }
+    if (normalized === 'full-auto') {
+        if (!needsApproval) return null;
+        if (def) {
+            const source = def.source || 'unknown';
+            return source === 'builtin' && FULL_AUTO_BUILTIN_TOOLS.has(name) ? { decision: 'auto_full' } : null;
+        }
+        return { decision: 'auto_full' };
+    }
+    return null;
+}
+
+function permissionForTool(definition) {
+    if (definition && (definition.permission === 'auto' || definition.permission === 'ask')) return definition.permission;
+    const name = definition?.name;
+    if (Object.prototype.hasOwnProperty.call(BUILTIN_PERMISSIONS, name)) return BUILTIN_PERMISSIONS[name];
+    return 'ask';
+}
+
+function riskForTool(definition) {
+    if (definition && typeof definition.risk === 'string') return definition.risk;
+    const name = definition?.name;
+    if (Object.prototype.hasOwnProperty.call(BUILTIN_RISKS, name)) return BUILTIN_RISKS[name];
+    return 'command';
+}
+
+function isMutatingTool(definition) {
+    if (definition && typeof definition.mutating === 'boolean') return definition.mutating;
+    return permissionForTool(definition) === 'ask';
+}
+
+// Normalised, main-process-owned target shown in approval requests/events.
+function normalizeApprovalTarget(definition, prepared, workspace) {
+    const name = definition?.name || '';
+    const target = prepared?.target || {};
+    if (name === 'run_command') {
+        const cwdRelative = target.cwdRelative ?? prepared?.relative ?? prepared?.args?.cwd ?? '.';
+        return {
+            command: String(target.command ?? prepared?.args?.command ?? ''),
+            cwd: target.cwd ?? prepared?.absolute ?? cwdRelative,
+            cwdRelative,
+            operation: 'command',
+            ...(workspace?.name || target.workspaceName ? { workspaceName: workspace?.name || target.workspaceName } : {})
+        };
+    }
+    if (name === 'fetch_url') {
+        return { url: String(target.url ?? prepared?.args?.url ?? ''), operation: 'fetch' };
+    }
+    if (PATH_TOOLS.has(name)) {
+        if (name === 'write_file' || name === 'edit_file') {
+            const relativePath = target.relativePath || target.relative || prepared?.relative || prepared?.args?.path || '.';
+            return {
+                path: target.path || prepared?.absolute || relativePath,
+                relativePath,
+                operation: target.operation || prepared?.operation || (name === 'edit_file' ? 'edit' : 'write'),
+                ...(target.workspaceName || workspace?.name ? { workspaceName: target.workspaceName || workspace?.name } : {})
+            };
+        }
+        return {
+            path: target.relative ?? prepared?.relative ?? prepared?.args?.path ?? '.',
+            ...(prepared?.absolute ? { absolutePath: prepared.absolute } : {}),
+            ...(workspace?.name ? { workspace: workspace.name } : {})
+        };
+    }
+    return target && typeof target === 'object' ? { ...target } : {};
+}
+
+// Pure permission decision. Only "auto" and one-shot "ask" exist.
+function checkPermission({ definition, prepared = {}, workspace = null }) {
+    const permission = permissionForTool(definition);
+    const risk = riskForTool(definition);
+    const target = normalizeApprovalTarget(definition, prepared, workspace);
+    const operation = prepared?.operation || target.operation || null;
+    const impact = prepared?.impact || null;
+    if (permission === 'auto') {
+        return { permission, risk, target, operation, impact, decision: 'auto', requiresApproval: false };
+    }
+    return { permission, risk, target, operation, impact, decision: 'ask', requiresApproval: true };
+}
+
+function assertWritableTarget(root, resolved) {
+    if (resolved && resolved.absolute && isProtectedPath(root, resolved.absolute)) {
+        return { ok: false, error: { code: 'protected_path', message: '该路径属于受保护的 Git 元数据路径，不允许写入：' + (resolved.relative || resolved.absolute) } };
+    }
+    if (resolved && resolved.absolute && !isSameOrInside(root, resolved.absolute)) {
+        return { ok: false, error: { code: 'outside_workspace', message: '路径超出工作区范围，已拒绝。' } };
+    }
+    return { ok: true };
+}
+
+module.exports = {
+    BUILTIN_PERMISSIONS,
+    BUILTIN_RISKS,
+    PERMISSION_MODES,
+    READONLY_ALLOWED_TOOLS,
+    FULL_AUTO_BUILTIN_TOOLS,
+    normalizePermissionMode,
+    evaluatePermissionMode,
+    isReadonlyAllowedTool,
+    permissionForTool,
+    riskForTool,
+    isMutatingTool,
+    normalizeApprovalTarget,
+    checkPermission,
+    assertWritableTarget
+};
