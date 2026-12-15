@@ -5,9 +5,13 @@
 // -----------------------------------------
 function enterExportMode() {
     state.isExportMode = true;
+    state._collapsedBeforeExport = new Set(state.collapsedWorkspaces || []);
+    state.collapsedWorkspaces = new Set();
     document.getElementById('sidebar-actions-default').style.display = 'none';
     document.getElementById('sidebar-actions-export').style.display = 'flex';
     document.getElementById('chat-list').classList.add('export-mode');
+    const sidebar = document.getElementById('sidebar');
+    if (sidebar) sidebar.classList.add('export-mode');
     document.getElementById('select-all-chats').checked = false;
     updateSelectedCount();
     renderChatList();
@@ -15,9 +19,16 @@ function enterExportMode() {
 
 function exitExportMode() {
     state.isExportMode = false;
+    if (state._collapsedBeforeExport) {
+        state.collapsedWorkspaces = new Set(state._collapsedBeforeExport);
+        state._collapsedBeforeExport = null;
+        if (typeof persistCollapsedWorkspaces === 'function') persistCollapsedWorkspaces();
+    }
     document.getElementById('sidebar-actions-default').style.display = 'flex';
     document.getElementById('sidebar-actions-export').style.display = 'none';
     document.getElementById('chat-list').classList.remove('export-mode');
+    const sidebar = document.getElementById('sidebar');
+    if (sidebar) sidebar.classList.remove('export-mode');
     renderChatList();
 }
 
@@ -141,6 +152,9 @@ function importChats(e) {
                 // imported session/MCP/workspace fields (PB-A5).
                 sanitizeImportedChat(chat);
                 state.chats.unshift(chat);
+                if (typeof Agent !== 'undefined' && typeof Agent.expandChatGroup === 'function') {
+                    try { Agent.expandChatGroup(chat); } catch (_) {}
+                }
             });
             saveChats();
             renderChatList();

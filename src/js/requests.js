@@ -140,28 +140,8 @@ function finishChatRequest(data) {
     clearTimeout(request.renderTimer);
     if (request._stopFallbackTimer) { clearTimeout(request._stopFallbackTimer); request._stopFallbackTimer = null; }
     const chat = state.chats.find(c => c.id === request.chatId);
-    const isDirect = request.direct === true || data.direct === true;
     const reasonWarning = finishReasonNotice(data.finishReason);
     const warning = reasonWarning || data.warning;
-    if (isDirect) {
-        const status = data.error ? 'error' : data.cancelled ? 'cancelled'
-            : data.finishReason === 'length' ? 'truncated' : warning ? 'interrupted' : 'complete';
-        const message = {
-            role: 'assistant', content: { content: request.content.text(), reasoning_content: request.reasoning.text() },
-            requestId: request.requestId, providerId: request.providerId, model: data.model || request.modelName,
-            direct: true,
-            status, warning, error: data.error, usage: data.usage, finishReason: data.finishReason,
-            firstTokenLatency: data.firstTokenLatency ?? request.firstTokenLatency,
-            totalDurationMs: data.totalDurationMs ?? Math.max(0, Date.now() - request.startedAt), time: data.time
-        };
-        const replacement = renderMessageItem('assistant', message.content, message);
-        request.element.replaceWith(replacement); request.element = replacement;
-        if (chat) { chat.messages.push(message); saveChats(); }
-        delete state.activeRequests[data.requestId]; updateRequestControls();
-        if (data.error || warning) showNotification(data.error || warning, 'warning', 8000);
-        if (!isChatBusy()) messageInput.focus(); scrollRequestToBottom(request);
-        return;
-    }
     if (typeof Agent !== 'undefined' && typeof Agent.closeApprovalsForRequests === 'function') Agent.closeApprovalsForRequests([request.requestId]);
     else if (typeof AgentUi !== 'undefined' && typeof AgentUi.cancelApprovalsForRequests === 'function') AgentUi.cancelApprovalsForRequests([request.requestId]);
     const status = data.error ? 'error' : data.cancelled ? 'cancelled' : 'complete';

@@ -248,7 +248,6 @@ const AgentUi = {
     _approvalSeq: new Map(),
     _firstGuideDismissedCache: null,
     _placeholderOriginal: null,
-    _directSendIntent: false,
     _permissionModalOpen: false,
     _permissionModalReturnFocus: null,
     _permissionPendingValue: null,
@@ -348,20 +347,6 @@ const AgentUi = {
     },
 
     bindPhaseAUi() {
-        const firstRunChoose = document.getElementById('agent-workspace-firstrun-choose');
-        if (firstRunChoose) {
-            firstRunChoose.addEventListener('click', () => {
-                if (typeof Agent !== 'undefined' && typeof Agent.openWorkspaceModal === 'function') Agent.openWorkspaceModal();
-                else {
-                    const chip = document.getElementById('agent-workspace-chip');
-                    if (chip) chip.click();
-                }
-            });
-        }
-        for (const id of ['agent-workspace-firstrun-skip', 'agent-input-skip-btn']) {
-            const btn = document.getElementById(id);
-            if (btn) btn.addEventListener('click', () => this.skipWorkspaceForCurrentChat());
-        }
         const select = document.getElementById('agent-permission-mode');
         if (select) select.addEventListener('change', () => this.onPermissionSelectChange(select.value));
         const revert = document.getElementById('agent-full-auto-banner-revert');
@@ -372,59 +357,12 @@ const AgentUi = {
         if (cancel) cancel.addEventListener('click', () => this.closeFullAutoModal());
         const modal = document.getElementById('agent-full-auto-modal');
         if (modal) modal.addEventListener('click', event => { if (event.target === modal) this.closeFullAutoModal(); });
-
-        const optionsBtn = document.getElementById('send-options-btn');
-        if (optionsBtn) optionsBtn.addEventListener('click', event => {
-            event.stopPropagation();
-            this.toggleSendOptionsMenu();
-        });
-        const optionsMenu = document.getElementById('send-options-menu');
-        if (optionsMenu) optionsMenu.addEventListener('click', event => {
-            const option = event.target?.closest?.('.send-option');
-            if (!option) return;
-            if (option.id === 'send-option-direct') this.startDirectSend();
-            else {
-                this.closeSendOptionsMenu();
-                const send = document.getElementById('send-btn');
-                if (send) send.click();
-            }
-        });
-        document.addEventListener('click', event => {
-            const menu = document.getElementById('send-options-menu');
-            if (!menu || menu.hidden) return;
-            if (menu.contains(event.target) || (optionsBtn && optionsBtn.contains(event.target))) return;
-            this.closeSendOptionsMenu();
-        });
-        document.addEventListener('click', event => {
-            const target = event.target && event.target.closest ? event.target.closest('#send-btn') : null;
-            if (!target) return;
-            if (this.workspaceFirstRunBlocking()) {
-                event.preventDefault();
-                event.stopImmediatePropagation();
-                this.notifyWorkspaceFirstRunRequired();
-            }
-        }, true);
         document.addEventListener('keydown', event => {
-            if (event.key === 'Escape') {
-                if (this._permissionModalOpen) { event.preventDefault(); this.closeFullAutoModal(); return; }
-                const menu = document.getElementById('send-options-menu');
-                if (menu && !menu.hidden) { this.closeSendOptionsMenu(); return; }
-            }
-            const input = event.target;
-            if (!input || input.id !== 'message-input' || event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
-            if (event.altKey) {
+            if (event.key === 'Escape' && this._permissionModalOpen) {
                 event.preventDefault();
-                event.stopImmediatePropagation();
-                if (this.workspaceFirstRunBlocking()) this.notifyWorkspaceFirstRunRequired();
-                else this.startDirectSend();
-                return;
+                this.closeFullAutoModal();
             }
-            if (this.workspaceFirstRunBlocking()) {
-                event.preventDefault();
-                event.stopImmediatePropagation();
-                this.notifyWorkspaceFirstRunRequired();
-            }
-        }, true);
+        });
     },
 
     wrapGlobals() {
@@ -467,20 +405,6 @@ const AgentUi = {
             };
             wrapped.__agentUiWrapped = true;
             global.updateActiveRequestStatus = wrapped;
-        }
-        if (typeof global.renderMessageItem === 'function' && !global.renderMessageItem.__agentUiDirectWrapped) {
-            const originalRenderMessageItem = global.renderMessageItem;
-            const wrappedRender = function (role, content, fullMsgObj) {
-                const element = originalRenderMessageItem.apply(this, arguments);
-                try {
-                    if (role === 'assistant' && fullMsgObj && fullMsgObj.direct === true && element) {
-                        AgentUi.decorateDirectMessage(element, fullMsgObj);
-                    }
-                } catch (_) { /* badge is cosmetic */ }
-                return element;
-            };
-            wrappedRender.__agentUiDirectWrapped = true;
-            global.renderMessageItem = wrappedRender;
         }
     },
 
@@ -576,29 +500,43 @@ const AgentUi = {
         const hint = document.getElementById('agent-input-hint');
         const textEl = document.getElementById('agent-input-hint-text');
         const chooseBtn = document.getElementById('agent-input-choose-btn');
+        const skipBtn = document.getElementById('agent-input-skip-btn');
+        const useDefaultBtn = document.getElementById('agent-input-use-default-btn');
         const chat = this.currentChat();
         const workspace = this.getWorkspaceForChat(chat);
-        const invalid = !!chat && !!chat.workspaceId && !workspace;
-        const needHint = !!chat && !chat.legacyComparison && !workspace && !chat.workspaceSkipped && !this.workspaceFirstRunBlocking();
+        const cachePopulated = Array.isArray(state.agentWorkspaces) && state.agentWorkspaces.length > 0;
+        const hasExplicit = !!(chat && chat.workspaceId);
+        const validWorkspace = !!workspace || (!cachePopulated && hasExplicit);
+        const skipped = !!(chat && chat.workspaceSkipped === true);
+        const invalid = !!chat && hasExplicit && !validWorkspace;
+        const needHint = !!chat && !chat.legacyComparison && !validWorkspace;
         if (hint) {
             hint.hidden = !needHint;
             hint.style.display = needHint ? 'flex' : 'none';
-            hint.dataset.state = invalid ? 'invalid' : 'empty';
+            if (needHint) hint.dataset.state = skipped ? 'skipped' : (invalid ? 'invalid' : 'unassigned');
         }
         if (needHint) {
-            const copy = invalid
-                ? '原工作区已移除或不可用，请重新选择。文件与命令类工具暂不可用。读文件和搜索自动执行，写文件、执行命令必先问你。'
-                : '此对话尚未选择工作区。请选择工作区，或点「仅对话（不用工具）」。读文件和搜索自动执行，写文件、执行命令必先问你。';
+            const copy = skipped
+                ? '此对话尚未选择工作区（旧「仅对话」记录）。'
+                : (invalid ? '原工作区已失效，请重新选择工作区。' : '此对话尚未选择工作区。');
             agentUiSetText(textEl, copy);
         }
         const busy = typeof isChatBusy === 'function' && isChatBusy();
+        if (useDefaultBtn) {
+            useDefaultBtn.hidden = !needHint;
+            useDefaultBtn.disabled = busy;
+        }
         if (chooseBtn) {
+            chooseBtn.hidden = !needHint;
             chooseBtn.disabled = busy;
-            chooseBtn.title = busy ? 'Agent 正在执行，结束后才能更换工作区。' : '选择工作区';
+            chooseBtn.title = busy ? 'Agent 正在执行，结束后才能更换工作区。' : '选择其他工作区…';
+        }
+        if (skipBtn) {
+            skipBtn.hidden = !(needHint && skipped);
+            skipBtn.disabled = busy;
         }
         this.syncAgentEntryUi();
         try { this.syncPermissionUi(); } catch (error) { console.error('syncPermissionUi failed:', error); }
-        try { this.syncWorkspaceFirstRunUi(); } catch (error) { console.error('syncWorkspaceFirstRunUi failed:', error); }
     },
 
     isFirstGuideDismissed() {
@@ -638,7 +576,7 @@ const AgentUi = {
         }
     },
 
-    // ------------------------------------------ v2 Phase A: permissions / workspace / direct
+    // ------------------------------------------ v2 Phase A: permissions / workspace
     getChatPermissionMode(chat) {
         // PB-B1: only the current chat's own grade; no cross-chat global fallback.
         const value = chat && typeof chat.permissionMode === 'string' ? chat.permissionMode : '';
@@ -646,7 +584,7 @@ const AgentUi = {
     },
 
     // Per-chat session view owned by Agent.setPermissionMode; fall back to a
-    // direct chat write only when Agent is unavailable.
+    // local chat write only when Agent is unavailable.
     setChatPermissionMode(chat, value) {
         if (!chat) return { ok: true, permissionMode: value };
         if (typeof Agent !== 'undefined' && typeof Agent.setPermissionMode === 'function') {
@@ -660,7 +598,7 @@ const AgentUi = {
     // Hooks Agent calls after changing the session permission mode / workspace.
     syncPermissionModeUi() { return this.syncPermissionUi(); },
 
-    syncWorkspaceUi() { return this.syncWorkspaceFirstRunUi(); },
+    syncWorkspaceUi() { return this.syncInputHint(); },
 
     syncPermissionUi() {
         const chat = this.currentChat();
@@ -855,117 +793,6 @@ const AgentUi = {
                 }
             });
         }
-    },
-
-    workspaceFirstRunBlocking() {
-        const chat = this.currentChat();
-        if (!chat) return false;
-        const messages = Array.isArray(chat.messages) ? chat.messages : [];
-        return messages.length === 0 && !chat.workspaceId && !chat.workspaceSkipped;
-    },
-
-    notifyWorkspaceFirstRunRequired() {
-        const box = document.getElementById('agent-workspace-firstrun');
-        if (box) box.classList.add('agent-workspace-firstrun-attention');
-        if (typeof showNotification === 'function') {
-            showNotification('请先选择工作区，或点「不选工作区 · 仅对话（不用工具）」。', 'warning', 4000);
-        }
-        if (box && !box.hidden) {
-            const choose = document.getElementById('agent-workspace-firstrun-choose');
-            if (this.canFocus(choose)) choose.focus();
-        }
-    },
-
-    syncWorkspaceFirstRunUi() {
-        const box = document.getElementById('agent-workspace-firstrun');
-        if (!box) return;
-        const chat = this.currentChat();
-        if (!chat) {
-            box.hidden = true;
-            return;
-        }
-        if (chat.legacyComparison) {
-            box.hidden = true;
-            return;
-        }
-        const messages = Array.isArray(chat.messages) ? chat.messages : [];
-        if (chat.workspaceId && chat.workspaceSkipped) chat.workspaceSkipped = false;
-        const isNew = messages.length === 0 && !chat.workspaceId && !chat.workspaceSkipped;
-        const isOldMissing = messages.length > 0 && !chat.workspaceId && !chat.workspaceSkipped;
-        const show = isNew || isOldMissing;
-        box.hidden = !show;
-        if (!show) return;
-        box.dataset.state = isNew ? 'new' : 'old';
-        agentUiSetText(document.getElementById('agent-workspace-firstrun-title'), isNew ? '先选择工作区' : '为本次对话选择工作区');
-        agentUiSetText(document.getElementById('agent-workspace-firstrun-desc'), isNew
-            ? 'Agent 只能访问所选文件夹内的文件。选择要处理的文件夹，或先不选工作区、只用对话。'
-            : '此对话尚未选择工作区。选择工作区后文件与命令类工具可用；也可以不选工作区，只用对话。');
-    },
-
-    skipWorkspaceForCurrentChat() {
-        const chat = this.currentChat();
-        if (!chat) return;
-        if (typeof Agent !== 'undefined' && typeof Agent.skipWorkspace === 'function') {
-            Agent.skipWorkspace(chat);
-        } else {
-            chat.workspaceSkipped = true;
-            try { if (typeof saveChats === 'function') saveChats(); } catch (_) {}
-        }
-        this.syncWorkspaceFirstRunUi();
-        this.syncInputHint();
-        if (typeof showNotification === 'function') {
-            showNotification('已选择：不选工作区 · 仅对话（不用工具）。本次不会向模型提供工具。', 'info', 5000);
-        }
-    },
-
-    toggleSendOptionsMenu(force) {
-        const menu = document.getElementById('send-options-menu');
-        const btn = document.getElementById('send-options-btn');
-        if (!menu) return;
-        const open = typeof force === 'boolean' ? force : !!menu.hidden;
-        menu.hidden = !open;
-        if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    },
-
-    closeSendOptionsMenu() {
-        this.toggleSendOptionsMenu(false);
-    },
-
-    consumeDirectSendIntent() {
-        if (!this._directSendIntent) return false;
-        this._directSendIntent = false;
-        return true;
-    },
-
-    startDirectSend() {
-        this.closeSendOptionsMenu();
-        if (this.workspaceFirstRunBlocking()) { this.notifyWorkspaceFirstRunRequired(); return; }
-        if (typeof isChatBusy === 'function' && isChatBusy()) return;
-        this._directSendIntent = true;
-        try {
-            if (typeof sendMessage === 'function') sendMessage();
-            else {
-                const btn = document.getElementById('send-btn');
-                if (btn) btn.click();
-            }
-        } finally {
-            setTimeout(() => { this._directSendIntent = false; }, 0);
-        }
-    },
-
-    decorateDirectMessage(messageEl, message) {
-        if (!messageEl) return messageEl;
-        messageEl.classList.add('agent-direct-message');
-        messageEl.dataset.direct = 'true';
-        const content = messageEl.querySelector('.message-content');
-        if (content && !content.querySelector('.agent-direct-badge')) {
-            const badge = agentUiEl('span', 'agent-direct-badge', '直答 · 不用工具');
-            badge.title = '本次为直答：不使用工具，不进入 Agent 步骤循环';
-            const scroll = content.querySelector('.message-scroll');
-            if (scroll) content.insertBefore(badge, scroll);
-            else content.insertBefore(badge, content.firstChild);
-        }
-        return messageEl;
     },
 
     // ------------------------------------------------------------- run state UI
@@ -2080,7 +1907,7 @@ const AgentUi = {
         return root;
     },
 
-    getDirectAnswerText(scroll) {
+    getAnswerText(scroll) {
         if (!scroll) return '';
         const nodes = Array.from(scroll.children).filter(el =>
             el.classList.contains('markdown-body') || el.classList.contains('long-content-slot') || el.classList.contains('agent-answer'));
@@ -2169,7 +1996,7 @@ const AgentUi = {
             }
             if (child.classList.contains('tool-status')) child.remove();
         }
-        const answerText = this.getDirectAnswerText(scroll);
+        const answerText = this.getAnswerText(scroll);
         const errorEl = Array.from(scroll.children).find(el => el.classList.contains('message-error'));
         const errorText = errorEl ? String(errorEl.textContent || '').replace(/^❌\s*/, '').trim() : '';
         // The Agent status row below replaces these generic chat.js notices for

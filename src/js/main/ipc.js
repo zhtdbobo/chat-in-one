@@ -120,6 +120,13 @@ function removePermissionModeTokensForChats(chatIds) {
     }
 }
 
+function removePermissionModeTokensForWorkspace(workspaceId) {
+    if (!workspaceId) return;
+    for (const [token, entry] of permissionModeTokens) {
+        if (entry && entry.workspaceId === String(workspaceId)) permissionModeTokens.delete(token);
+    }
+}
+
 function isSenderAlive(sender, senderFrame) {
     if (sender && typeof sender.isDestroyed === 'function' && sender.isDestroyed()) return false;
     if (senderFrame && typeof senderFrame.isDestroyed === 'function' && senderFrame.isDestroyed()) return false;
@@ -326,13 +333,9 @@ function setupIpcHandlers() {
         return true;
     });
 
-    // Stream Chat API (v2 Phase B1): the Agent loop is the single default path;
-    // a per-message direct answer (direct:true) is the only bypass. Legacy
-    // mode fields on the request are ignored.
+    // Stream Chat API (v2.1): every request goes through the Agent loop; legacy
+    // request flags are ignored.
     onTrusted('send-message-stream', (event, requestData) => {
-        if (requestData && requestData.direct === true) {
-            return require('./stream').handleDirectAnswerRequest(event, requestData);
-        }
         return require('./agent/loop').handleAgentRequest(event, requestData);
     });
     handleTrusted('stop-stream', stopStream);
@@ -347,7 +350,19 @@ function setupIpcHandlers() {
         }
     });
 
-    handleTrusted('list-agent-workspaces', () => require('./agent/workspaces').listWorkspaces());
+    handleTrusted('ensure-default-workspace', () => {
+        try {
+            return require('./agent/workspaces').ensureDefaultWorkspace();
+        } catch (error) {
+            return { ok: false, code: 'default_workspace_unavailable', error: error?.message || String(error), workspaces: [] };
+        }
+    });
+
+    handleTrusted('list-agent-workspaces', () => {
+        const workspaces = require('./agent/workspaces');
+        try { workspaces.ensureDefaultWorkspace(); } catch (_) { /* keep listing */ }
+        return workspaces.listWorkspaces();
+    });
 
     handleTrusted('add-agent-workspace', async (event, payload = {}) => {
         const workspaces = require('./agent/workspaces');
@@ -364,8 +379,40 @@ function setupIpcHandlers() {
     });
 
     handleTrusted('remove-agent-workspace', (event, payload = {}) => {
-        const result = require('./agent/workspaces').removeWorkspace(payload?.id);
-        return result.ok ? { ok: true, workspaces: result.workspaces } : { ok: false, code: result.code || 'error', error: result.error };
+        const id = typeof payload?.id === 'string' ? payload.id : '';
+        const result = require('./agent/workspaces').removeWorkspace(id, {
+            // V21-A3: before the store is written, clear pending one-time
+            // tokens for the referencing chats and this workspace. Permission
+            // grants are cleared inside removeWorkspace at the same point.
+            beforeCommit: (movedChatIds, workspaceId) => {
+                removePermissionModeTokensForChats(movedChatIds || []);
+                removePermissionModeTokensForWorkspace(workspaceId || id);
+            }
+        });
+        if (!result.ok) return { ok: false, code: result.code || 'error', error: result.error };
+        return { ok: true, workspaces: result.workspaces, movedChatIds: result.movedChatIds || [], movedCount: result.movedCount || 0 };
+    });
+
+    handleTrusted('rename-agent-workspace', (event, payload = {}) => {
+        try {
+            return require('./agent/workspaces').renameWorkspace(payload?.id, payload?.name);
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '重命名工作区失败' };
+        }
+    });
+
+    handleTrusted('open-agent-workspace', async (event, payload = {}) => {
+        try {
+            const resolved = require('./agent/workspaces').resolveWorkspace(payload?.id);
+            if (!resolved || !resolved.workspace) return { ok: false, code: 'not_found', error: resolved?.error || '工作区不存在' };
+            const { shell } = require('electron');
+            if (!shell || typeof shell.openPath !== 'function') return { ok: false, code: 'unavailable', error: '当前环境不支持打开文件夹' };
+            const error = await shell.openPath(resolved.workspace.path);
+            if (error) return { ok: false, code: 'open_failed', error: String(error) };
+            return { ok: true };
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '打开文件夹失败' };
+        }
     });
 
     handleTrusted('get-agent-run', (event, payload = {}) => {
@@ -411,19 +458,20 @@ function setupIpcHandlers() {
                 return { ok: false, code: 'workspace_unavailable', error: '未选择可用工作区，不能开启全自动权限' };
             }
             const workspaceId = resolved.workspace.id;
-            // PB-B1: confirm the real chat/workspace pair when chats are stored;
-            // a chat whose current workspace differs cannot be granted for another.
+            // V21-A1: always require a stored chat whose workspaceId equals the
+            // requested (registered) workspace. An empty chats store must
+            // reject as chat_not_found, never skip the check as a wildcard.
+            // A chat without workspaceId (legacy, or after its workspace was
+            // removed) is not eligible for full-auto until it is bound again.
             const store = getStore();
             const chats = Array.isArray(store.get('chats')) ? store.get('chats') : [];
-            let chat = null;
-            if (chats.length > 0) {
-                chat = chats.find(item => item && item.id === chatId);
-                if (!chat) {
-                    return { ok: false, code: 'chat_not_found', error: '对话不存在或尚未保存，无法开启全自动权限' };
-                }
-                if (chat.workspaceId !== workspaceId) {
-                    return { ok: false, code: 'workspace_mismatch', error: '对话当前工作区与授权工作区不一致，请重新选择工作区' };
-                }
+            const chat = chats.find(item => item && item.id === chatId);
+            if (!chat) {
+                return { ok: false, code: 'chat_not_found', error: '对话不存在或尚未保存，无法开启全自动权限' };
+            }
+            const chatWorkspaceId = typeof chat.workspaceId === 'string' && chat.workspaceId ? chat.workspaceId : '';
+            if (!chatWorkspaceId || chatWorkspaceId !== workspaceId) {
+                return { ok: false, code: 'workspace_mismatch', error: '对话当前工作区与授权工作区不一致，请重新选择工作区' };
             }
             const sender = event?.sender || null;
             const senderFrame = event?.senderFrame || null;

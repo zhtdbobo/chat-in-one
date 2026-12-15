@@ -22,7 +22,10 @@ let state = {
     agentRunList: [],
     agentRecoveryDismissed: new Set(),  // interrupted runIds already handled/continued
     agentContinuePending: new Set(),    // runIds with an in-flight continuation request
-    agentRecoveryLoaded: false
+    agentRecoveryLoaded: false,
+    collapsedWorkspaces: new Set(),      // v2.1: workspace/special group collapse state
+    _collapsedBeforeExport: null,
+    chatFilterText: ''
 };
 
 // DOM Elements
@@ -32,7 +35,6 @@ const messagesList = document.getElementById('messages-list'); // 新增：专�
 const messageInput = document.getElementById('message-input');
 const sendBtn = document.getElementById('send-btn');
 const stopBtn = document.getElementById('stop-btn');
-const newChatBtn = document.getElementById('new-chat-btn');
 const settingsBtn = document.getElementById('settings-btn');
 const aboutBtn = document.getElementById('about-btn');
 const companionsBtn = document.getElementById('companions-btn');

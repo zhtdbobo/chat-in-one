@@ -24,6 +24,12 @@ try {
 app.whenReady().then(async () => {
     await initStore();
     try {
+        // v2.1: bootstrap the fixed default workspace (idempotent; never blocks startup).
+        require('./src/js/main/agent/workspaces').ensureDefaultWorkspace();
+    } catch (defaultWorkspaceError) {
+        console.error('Failed to ensure default workspace:', defaultWorkspaceError);
+    }
+    try {
         // Runs left in "running" state by a previous process can never resume.
         const { markInterruptedRuns, reconcileAgentRuns, getDefaultRunStore } = require('./src/js/main/agent/session');
         markInterruptedRuns();

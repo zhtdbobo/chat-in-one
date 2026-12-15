@@ -5,6 +5,11 @@ const fsp = fs.promises;
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { getStore } = require('../store');
+let electronApp = null;
+try { electronApp = require('electron').app || null; } catch (_) { electronApp = null; }
+
+const DEFAULT_WORKSPACE_ID = 'ws-default';
+const DEFAULT_WORKSPACE_NAME = '默认工作区';
 
 const pathApi = process.platform === 'win32' ? path.win32 : path.posix;
 const caseInsensitive = process.platform === 'win32';
@@ -12,6 +17,14 @@ const caseInsensitive = process.platform === 'win32';
 function normalizeForCompare(target) {
     const resolved = pathApi.resolve(target);
     return caseInsensitive ? resolved.toLowerCase() : resolved;
+}
+
+// V21-A2: continuation compares the whole workspace snapshot (id + path).
+// Compare normalized paths so Windows casing/trailing separators do not count
+// as a different workspace, while a repaired path under the same id does.
+function sameWorkspacePath(left, right) {
+    if (typeof left !== 'string' || typeof right !== 'string' || !left || !right) return false;
+    try { return normalizeForCompare(left) === normalizeForCompare(right); } catch (_) { return false; }
 }
 
 function isSameOrInside(root, target) {
@@ -29,8 +42,14 @@ function relativeTo(root, target) {
 function listWorkspaces() {
     const stored = getStore()?.get('agentWorkspaces');
     if (!Array.isArray(stored)) return [];
-    return stored.filter(item => item && typeof item === 'object' && typeof item.id === 'string' && typeof item.path === 'string')
-        .map(item => ({ id: item.id, name: String(item.name || pathApi.basename(item.path) || item.id), path: item.path, addedAt: Number(item.addedAt) || 0 }));
+    const list = stored.filter(item => item && typeof item === 'object' && typeof item.id === 'string' && typeof item.path === 'string')
+        .map(item => ({ id: item.id, name: String(item.name || pathApi.basename(item.path) || item.id), path: item.path, addedAt: Number(item.addedAt) || 0, available: isDirectory(item.path) }));
+    // v2.1: default workspace is always first; other workspaces keep add order.
+    return list.sort((a, b) => {
+        if (a.id === DEFAULT_WORKSPACE_ID && b.id !== DEFAULT_WORKSPACE_ID) return -1;
+        if (b.id === DEFAULT_WORKSPACE_ID && a.id !== DEFAULT_WORKSPACE_ID) return 1;
+        return (a.addedAt || 0) - (b.addedAt || 0);
+    });
 }
 
 function getWorkspace(id) {
@@ -72,19 +91,192 @@ function addWorkspace(dirPath, options = {}) {
         path: real,
         addedAt: Date.now()
     };
-    const next = [...workspaces, workspace];
+    const next = [...(Array.isArray(getStore()?.get('agentWorkspaces')) ? getStore().get('agentWorkspaces') : workspaces), workspace];
     getStore()?.set('agentWorkspaces', next);
     return { ok: true, workspace, workspaces: next };
 }
 
-function removeWorkspace(id) {
+function removeWorkspace(id, options = {}) {
     if (typeof id !== 'string' || !id) return { ok: false, code: 'invalid', error: '无效的工作区 ID' };
+    if (id === DEFAULT_WORKSPACE_ID) return { ok: false, code: 'default_workspace', error: '默认工作区不能移除' };
     if (isWorkspaceActive(id)) return { ok: false, code: 'in_use', error: '该工作区正在被运行中的任务使用，暂时无法移除' };
-    const workspaces = listWorkspaces();
-    const next = workspaces.filter(item => item.id !== id);
-    if (next.length === workspaces.length) return { ok: false, code: 'not_found', error: '工作区不存在' };
-    getStore()?.set('agentWorkspaces', next);
-    return { ok: true, workspaces: next };
+    const store = getStore();
+    const stored = Array.isArray(store?.get('agentWorkspaces')) ? store.get('agentWorkspaces') : [];
+    const next = stored.filter(item => item && item.id !== id);
+    if (next.length === stored.length) return { ok: false, code: 'not_found', error: '工作区不存在' };
+    // v2.1 decision 3: chats referencing the removed workspace lose workspaceId
+    // and fall into the "未选择工作区" group; nothing on disk is deleted.
+    const chatsRaw = store?.get('chats');
+    const chats = Array.isArray(chatsRaw) ? chatsRaw : null;
+    const movedChatIds = [];
+    let nextChats = chats;
+    if (chats) {
+        let changed = false;
+        nextChats = chats.map(chat => {
+            if (!chat || chat.workspaceId !== id) return chat;
+            const copy = { ...chat };
+            delete copy.workspaceId;
+            delete copy.workspaceSkipped;
+            delete copy.permissionMode;
+            movedChatIds.push(chat.id);
+            changed = true;
+            return copy;
+        });
+        if (!changed) nextChats = chats;
+    }
+    // V21-A3: clear permission grants BEFORE touching the store. A failed
+    // store write must never leave a full-auto grant for a removed workspace.
+    try {
+        const permissionState = require('./permissionState');
+        for (const chatId of movedChatIds) permissionState.clearPermissionState(chatId);
+    } catch (_) { /* permission module unavailable */ }
+    if (typeof options.beforeCommit === 'function') {
+        try { options.beforeCommit(movedChatIds.slice(), id); } catch (_) { /* token cleanup is best-effort */ }
+    }
+    // V21-A3: write both keys in sequence and restore both snapshots on
+    // failure, so an exception can never leave a half state behind.
+    try {
+        store.set('agentWorkspaces', next);
+        if (chats && movedChatIds.length) store.set('chats', nextChats);
+    } catch (error) {
+        try { store.set('agentWorkspaces', stored); } catch (_) { /* restore best-effort */ }
+        try { if (chats && movedChatIds.length) store.set('chats', chats); } catch (_) { /* restore best-effort */ }
+        return { ok: false, code: 'store_error', error: '移除工作区失败：' + (error?.message || String(error)) };
+    }
+    return { ok: true, workspaces: listWorkspaces(), movedChatIds, movedCount: movedChatIds.length };
+}
+
+// --- v2.1 default workspace ---------------------------------------------------
+
+function isDefaultWorkspace(id) {
+    return id === DEFAULT_WORKSPACE_ID;
+}
+
+function getDefaultWorkspace() {
+    return listWorkspaces().find(item => item.id === DEFAULT_WORKSPACE_ID) || null;
+}
+
+function isDirectory(target) {
+    try {
+        return !!target && fs.statSync(target).isDirectory();
+    } catch (_) {
+        return false;
+    }
+}
+
+// Resolve and create the default workspace directory. Only a non-packaged
+// build may override it through CHAT_IN_ONE_DEFAULT_WORKSPACE_DIR (tests/dev).
+function resolveDefaultWorkspacePath() {
+    const candidates = [];
+    try {
+        if (!(electronApp && electronApp.isPackaged === true) && process.env.CHAT_IN_ONE_DEFAULT_WORKSPACE_DIR) {
+            candidates.push({ path: path.resolve(process.env.CHAT_IN_ONE_DEFAULT_WORKSPACE_DIR), base: 'env' });
+        }
+    } catch (_) { /* ignore */ }
+    try {
+        const documents = electronApp?.getPath?.('documents');
+        if (typeof documents === 'string' && documents) {
+            candidates.push({ path: path.join(documents, 'chat-in-one', 'workspace'), base: 'documents' });
+        }
+    } catch (_) { /* ignore */ }
+    try {
+        const userData = electronApp?.getPath?.('userData');
+        if (typeof userData === 'string' && userData) {
+            candidates.push({ path: path.join(userData, 'workspace'), base: 'userData' });
+        }
+    } catch (_) { /* ignore */ }
+    let lastError = null;
+    for (const candidate of candidates) {
+        try {
+            fs.mkdirSync(candidate.path, { recursive: true });
+            const real = fs.realpathSync.native(candidate.path);
+            if (!fs.statSync(real).isDirectory()) throw new Error('默认工作区路径不是目录');
+            return { ok: true, path: real, base: candidate.base };
+        } catch (error) {
+            lastError = error;
+        }
+    }
+    return { ok: false, error: '无法创建默认工作区目录：' + (lastError?.message || '没有可用路径') };
+}
+
+function ensureDefaultWorkspace() {
+    try {
+        const store = getStore();
+        if (!store) return { ok: false, code: 'default_workspace_unavailable', error: '存储尚未初始化', workspaces: [] };
+        const stored = Array.isArray(store.get('agentWorkspaces')) ? store.get('agentWorkspaces') : [];
+        const existingDefault = stored.find(item => item && item.id === DEFAULT_WORKSPACE_ID);
+        if (existingDefault) {
+            if (isDirectory(existingDefault.path)) {
+                return {
+                    ok: true, workspace: { ...existingDefault }, workspaces: listWorkspaces(),
+                    created: false, repaired: false
+                };
+            }
+            const resolved = resolveDefaultWorkspacePath();
+            if (!resolved.ok) {
+                return { ok: false, code: 'default_workspace_unavailable', error: resolved.error, workspaces: listWorkspaces() };
+            }
+            existingDefault.path = resolved.path;
+            if (!existingDefault.name) existingDefault.name = DEFAULT_WORKSPACE_NAME;
+            store.set('agentWorkspaces', stored);
+            return {
+                ok: true, workspace: { ...existingDefault }, workspaces: listWorkspaces(),
+                created: false, repaired: true
+            };
+        }
+        const resolved = resolveDefaultWorkspacePath();
+        if (!resolved.ok) {
+            return { ok: false, code: 'default_workspace_unavailable', error: resolved.error, workspaces: listWorkspaces() };
+        }
+        // Merge a pre-existing user workspace that points to the same path.
+        const samePath = stored.find(item => item && typeof item.path === 'string'
+            && normalizeForCompare(item.path) === normalizeForCompare(resolved.path));
+        if (samePath) {
+            const oldId = samePath.id;
+            samePath.id = DEFAULT_WORKSPACE_ID;
+            if (!samePath.name) samePath.name = DEFAULT_WORKSPACE_NAME;
+            store.set('agentWorkspaces', stored);
+            if (oldId && oldId !== DEFAULT_WORKSPACE_ID) {
+                const chats = store.get('chats');
+                if (Array.isArray(chats)) {
+                    let changed = false;
+                    for (const chat of chats) {
+                        if (chat && chat.workspaceId === oldId) { chat.workspaceId = DEFAULT_WORKSPACE_ID; changed = true; }
+                    }
+                    if (changed) store.set('chats', chats);
+                }
+            }
+            return {
+                ok: true, workspace: { ...samePath }, workspaces: listWorkspaces(),
+                created: false, repaired: true, merged: true
+            };
+        }
+        const workspace = {
+            id: DEFAULT_WORKSPACE_ID,
+            name: DEFAULT_WORKSPACE_NAME,
+            path: resolved.path,
+            addedAt: Date.now()
+        };
+        store.set('agentWorkspaces', [workspace, ...stored]);
+        return { ok: true, workspace: { ...workspace }, workspaces: listWorkspaces(), created: true, repaired: false };
+    } catch (error) {
+        return { ok: false, code: 'default_workspace_unavailable', error: error?.message || String(error), workspaces: listWorkspaces() };
+    }
+}
+
+function renameWorkspace(id, name) {
+    if (typeof id !== 'string' || !id) return { ok: false, code: 'not_found', error: '工作区不存在' };
+    if (typeof name !== 'string') return { ok: false, code: 'invalid_name', error: '工作区名称需为 1–40 个字符，且不能包含控制字符' };
+    const trimmed = name.trim();
+    if (trimmed.length < 1 || trimmed.length > 40 || /[\u0000-\u001f\u007f\u202A-\u202E\u2066-\u2069]/.test(trimmed)) {
+        return { ok: false, code: 'invalid_name', error: '工作区名称需为 1–40 个字符，且不能包含控制字符' };
+    }
+    const stored = Array.isArray(getStore()?.get('agentWorkspaces')) ? getStore().get('agentWorkspaces') : [];
+    const target = stored.find(item => item && item.id === id);
+    if (!target) return { ok: false, code: 'not_found', error: '工作区不存在' };
+    target.name = trimmed;
+    getStore()?.set('agentWorkspaces', stored);
+    return { ok: true, workspace: { id: target.id, name: target.name, path: target.path, addedAt: Number(target.addedAt) || 0 }, workspaces: listWorkspaces() };
 }
 
 // --- Active-run bookkeeping ---------------------------------------------------
@@ -229,11 +421,18 @@ function isProtectedPath(rootPath, absolutePath) {
 }
 
 module.exports = {
+    DEFAULT_WORKSPACE_ID,
+    DEFAULT_WORKSPACE_NAME,
     listWorkspaces,
     getWorkspace,
     resolveWorkspace,
     addWorkspace,
     removeWorkspace,
+    resolveDefaultWorkspacePath,
+    ensureDefaultWorkspace,
+    getDefaultWorkspace,
+    isDefaultWorkspace,
+    renameWorkspace,
     acquireWorkspace,
     releaseWorkspace,
     isWorkspaceActive,
@@ -243,5 +442,6 @@ module.exports = {
     isRealPathInside,
     isProtectedPath,
     isSameOrInside,
+    sameWorkspacePath,
     relativeTo
 };

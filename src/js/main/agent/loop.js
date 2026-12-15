@@ -1,7 +1,7 @@
 // Agent loop: multi-step model requests, builtin tools, one-shot approvals,
 // event protocol, cancellation, consecutive-failure pause and run persistence.
-// v2 Phase B1: the Agent loop is the single default path; the only bypass is
-// the per-message direct answer in stream.js (requestData.direct === true).
+// v2.1: every chat request is handled by this Agent loop (the old per-message
+// direct-answer bypass has been removed).
 // Tools (including read-only ones) execute strictly in the model's order, and
 // write/command tools prepare their diff/snapshot and approval immediately
 // before execution so approvals are never based on stale state.
@@ -353,6 +353,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         if (typeof chatId === 'string' && chatId && activeChatControllers.has(chatId)) {
             throw new Error('同一对话已有运行中的 Agent 任务，请等待其结束或停止后再试。');
         }
+        let continuedRunWorkspace = null;
         if (continueFromRunId) {
             const { isValidRunId } = require('./session');
             if (!isValidRunId(continueFromRunId)) throw new Error('继续执行失败：无效的原运行 ID');
@@ -362,6 +363,9 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             if (!CONTINUATION_ALLOWED_STATUSES.has(info.status)) {
                 throw new Error('继续执行失败：该运行当前状态不可继续（' + info.status + '）');
             }
+            continuedRunWorkspace = info.header.workspace && typeof info.header.workspace === 'object'
+                ? { id: info.header.workspace.id || '', path: info.header.workspace.path || '' }
+                : null;
         }
 
         let workspaceNotice = null;
@@ -561,9 +565,16 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         if (continueFromRunId) {
             const overrides = new Map();
             let rerunCount = 0;
+            // V21-A2: compare the whole workspace snapshot — an old run with no
+            // workspace snapshot, or the same id with a different (normalized)
+            // path, counts as changed; never replay old relative-path tools then.
+            const sameWorkspace = !!(continuedRunWorkspace && workspace
+                && continuedRunWorkspace.id === workspace.id
+                && workspaces.sameWorkspacePath(continuedRunWorkspace.path, workspace.path));
+            const workspaceChanged = !sameWorkspace;
             // PB-A6: noTools ("仅对话") must not execute ANY tool, including
             // read-only/network reruns from an unfinished previous run.
-            const unfinished = noTools ? [] : runStore.getUnfinishedCalls(continueFromRunId);
+            const unfinished = (noTools || workspaceChanged) ? [] : runStore.getUnfinishedCalls(continueFromRunId);
             for (const item of unfinished) {
                 if (rerunCount >= MAX_CONTINUATION_READONLY_RERUNS) break;
                 const definition = registry.lookup(item.tool);
@@ -604,6 +615,14 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                 };
                 emitter.emit('agent-notice', rerunNotice);
                 runStore.appendRecord(run.runId, { type: 'notice', ...rerunNotice });
+            }
+            if (workspaceChanged) {
+                const workspaceChangedNotice = {
+                    level: 'warn', code: 'continuation_workspace_changed',
+                    message: '原运行所属工作区与当前工作区不一致，继续执行不会重跑上次未完成的只读工具，已用“未执行/结果未知”结果回填。'
+                };
+                emitter.emit('agent-notice', workspaceChangedNotice);
+                runStore.appendRecord(run.runId, { type: 'notice', ...workspaceChangedNotice });
             }
         }
 

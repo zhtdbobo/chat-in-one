@@ -68,9 +68,6 @@ function setupEvents() {
         addCompanionBtnEl.addEventListener('click', addCompanion);
     }
 
-    // Chat actions
-    newChatBtn.addEventListener('click', createNewChat);
-
     // Import / Export
     document.getElementById('export-chats-btn').addEventListener('click', enterExportMode);
     document.getElementById('cancel-export-btn').addEventListener('click', exitExportMode);
@@ -89,6 +86,339 @@ function setupEvents() {
         document.getElementById('import-file-input').click();
     });
     document.getElementById('import-file-input').addEventListener('change', importChats);
+
+    // v2.1: workspace sidebar, group menus, inline rename, confirm modals, Ctrl+N
+    let confirmReturnFocus = null;
+    const closeWorkspaceMenus = (except) => {
+        document.querySelectorAll('.workspace-group-menu').forEach(menu => {
+            if (menu === except) return;
+            menu.hidden = true;
+            const header = menu.closest('.workspace-group-header');
+            if (header) header.classList.remove('menu-open');
+            const more = header && header.querySelector('.workspace-group-more');
+            if (more) more.setAttribute('aria-expanded', 'false');
+        });
+    };
+    const positionGroupMenu = (menu, button) => {
+        menu.hidden = false;
+        const rect = button.getBoundingClientRect();
+        const width = menu.offsetWidth || 140;
+        const viewport = (typeof window !== 'undefined' && window.innerWidth) || 1024;
+        const left = Math.max(4, Math.min(rect.right - width, viewport - width - 4));
+        menu.style.top = Math.max(4, rect.bottom + 4) + 'px';
+        menu.style.left = left + 'px';
+    };
+    const beginInlineRename = (header, id, currentName) => {
+        if (!header || !id || header.querySelector('.workspace-group-rename-input')) return;
+        const nameEl = header.querySelector('.workspace-group-name');
+        if (!nameEl) return;
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'workspace-group-rename-input';
+        input.value = currentName;
+        input.maxLength = 40;
+        input.setAttribute('aria-label', '工作区名称');
+        nameEl.hidden = true;
+        header.insertBefore(input, nameEl.nextSibling);
+        const hideEls = [header.querySelector('.workspace-group-count'), header.querySelector('.workspace-group-new'), header.querySelector('.workspace-group-actions')].filter(Boolean);
+        hideEls.forEach(el => { el.dataset.prevDisplay = el.style.display || ''; el.style.display = 'none'; });
+        let finished = false;
+        const cleanup = () => {
+            input.remove();
+            nameEl.hidden = false;
+            hideEls.forEach(el => { el.style.display = el.dataset.prevDisplay || ''; });
+        };
+        const cancel = () => { if (finished) return; finished = true; cleanup(); };
+        const submit = async () => {
+            if (finished) return;
+            const value = input.value.trim();
+            if (!value || value.length > 40 || /[\u0000-\u001f\u007f]/.test(value)) {
+                if (typeof showNotification === 'function') showNotification('工作区名称需为 1–40 个字符，且不能包含控制字符', 'warning', 4000);
+                input.focus();
+                return;
+            }
+            if (value === currentName) { finished = true; cleanup(); return; }
+            finished = true;
+            const result = typeof Agent !== 'undefined' && typeof Agent.renameWorkspace === 'function'
+                ? await Agent.renameWorkspace(id, value) : { ok: false, error: '当前环境不支持重命名工作区' };
+            if (result && result.ok) {
+                cleanup();
+                if (typeof renderChatList === 'function') renderChatList();
+                if (typeof Agent !== 'undefined' && typeof Agent.syncHeader === 'function') Agent.syncHeader();
+            } else {
+                finished = false;
+                if (typeof showNotification === 'function') showNotification(result?.error || '重命名工作区失败', 'warning', 4000);
+                input.focus();
+                input.select();
+            }
+        };
+        input.addEventListener('keydown', event => {
+            if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void submit(); }
+            else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancel(); }
+        });
+        input.addEventListener('blur', () => { void submit(); });
+        setTimeout(() => { try { input.focus(); input.select(); } catch (_) {} }, 0);
+    };
+    document.addEventListener('click', (event) => {
+        const target = event.target;
+        if (!target || typeof target.closest !== 'function') return;
+        let toggle = target.closest('.workspace-group-toggle');
+        if (!toggle) {
+            // U-04: the whole group-title row toggles (PRD §2.5); its own
+            // buttons / inputs / actions area keep their own behavior.
+            const header = target.closest('.workspace-group-header');
+            if (header && !target.closest('button, input, textarea, select, a, .workspace-group-actions')) {
+                toggle = header.querySelector('.workspace-group-toggle');
+            }
+        }
+        if (toggle) {
+            const section = toggle.closest('.workspace-group');
+            const bodyId = toggle.getAttribute('aria-controls');
+            const body = (bodyId && document.getElementById(bodyId)) || section?.querySelector('.workspace-group-chats');
+            const expanded = toggle.getAttribute('aria-expanded') === 'true';
+            const next = !expanded;
+            toggle.setAttribute('aria-expanded', String(next));
+            if (body) body.hidden = !next;
+            const key = section?.dataset.kind === 'workspace' ? section.dataset.workspaceId
+                : (section?.dataset.kind === 'legacy-comparison' ? 'legacy-comparison' : 'unassigned');
+            if (!state.collapsedWorkspaces) state.collapsedWorkspaces = new Set();
+            if (next) state.collapsedWorkspaces.delete(key); else state.collapsedWorkspaces.add(key);
+            if (typeof persistCollapsedWorkspaces === 'function') persistCollapsedWorkspaces();
+            return;
+        }
+        const newBtn = target.closest('.workspace-group-new, .workspace-group-empty-new');
+        if (newBtn) {
+            event.preventDefault();
+            event.stopPropagation();
+            const section = newBtn.closest('.workspace-group');
+            if (!section || section.dataset.kind !== 'workspace') return;
+            if (typeof isChatBusy === 'function' && isChatBusy()) {
+                if (typeof showNotification === 'function') showNotification('任务运行中，结束后才能新建对话', 'warning', 4000);
+                return;
+            }
+            if (typeof createNewChat === 'function') createNewChat(section.dataset.workspaceId);
+            return;
+        }
+        const more = target.closest('.workspace-group-more');
+        if (more) {
+            event.preventDefault();
+            event.stopPropagation();
+            const header = more.closest('.workspace-group-header');
+            const menu = header && header.querySelector('.workspace-group-menu');
+            if (!menu) return;
+            const willOpen = menu.hidden;
+            closeWorkspaceMenus(willOpen ? menu : null);
+            if (willOpen) {
+                positionGroupMenu(menu, more);
+                more.setAttribute('aria-expanded', 'true');
+                header.classList.add('menu-open');
+                const first = menu.querySelector('button');
+                if (first && typeof first.focus === 'function') setTimeout(() => { try { first.focus(); } catch (_) {} }, 0);
+            } else {
+                menu.hidden = true;
+                more.setAttribute('aria-expanded', 'false');
+                header.classList.remove('menu-open');
+            }
+            return;
+        }
+        const menuItem = target.closest('.workspace-group-menu button[data-action]');
+        if (menuItem) {
+            event.preventDefault();
+            event.stopPropagation();
+            const section = menuItem.closest('.workspace-group');
+            const id = section?.dataset.workspaceId;
+            const action = menuItem.dataset.action;
+            closeWorkspaceMenus();
+            if (!id || typeof Agent === 'undefined') return;
+            const workspace = typeof Agent.getWorkspace === 'function' ? Agent.getWorkspace(id) : null;
+            if (action === 'rename-workspace') {
+                beginInlineRename(menuItem.closest('.workspace-group-header') || section.querySelector('.workspace-group-header'), id, workspace?.name || '');
+            } else if (action === 'open-workspace') {
+                if (typeof Agent.openWorkspaceFolder === 'function') void Agent.openWorkspaceFolder(id);
+            } else if (action === 'remove-workspace') {
+                confirmReturnFocus = menuItem.closest('.workspace-group-header')?.querySelector('.workspace-group-more') || menuItem;
+                if (typeof Agent.openRemoveWorkspaceConfirm === 'function') Agent.openRemoveWorkspaceConfirm(id);
+            }
+            return;
+        }
+        const warningAction = target.closest('.workspace-group-warning [data-action]');
+        if (warningAction) {
+            event.preventDefault();
+            event.stopPropagation();
+            const section = warningAction.closest('.workspace-group');
+            const id = section?.dataset.workspaceId;
+            if (warningAction.dataset.action === 'repair-workspace') {
+                const modal = document.getElementById('agent-workspace-repair-confirm');
+                if (modal) {
+                    confirmReturnFocus = warningAction;
+                    modal.hidden = false;
+                    const pathEl = document.getElementById('agent-workspace-repair-path');
+                    const workspace = id && typeof Agent !== 'undefined' && typeof Agent.getWorkspace === 'function' ? Agent.getWorkspace(id) : null;
+                    if (pathEl) pathEl.textContent = (workspace && workspace.path) || '';
+                    const cancel = document.getElementById('agent-workspace-repair-cancel');
+                    if (cancel && typeof cancel.focus === 'function') setTimeout(() => { try { cancel.focus(); } catch (_) {} }, 0);
+                } else if (typeof Agent !== 'undefined' && typeof Agent.repairDefaultWorkspace === 'function') {
+                    void Agent.repairDefaultWorkspace();
+                }
+            } else if (warningAction.dataset.action === 'remove-workspace' && id && typeof Agent !== 'undefined' && typeof Agent.openRemoveWorkspaceConfirm === 'function') {
+                Agent.openRemoveWorkspaceConfirm(id);
+            }
+            return;
+        }
+        if (target.closest('#add-workspace-btn, #add-workspace-row')) {
+            event.preventDefault();
+            if (typeof Agent !== 'undefined' && typeof Agent.createChatInNewWorkspace === 'function') void Agent.createChatInNewWorkspace();
+            return;
+        }
+        if (target.closest('#agent-add-workspace-btn')) {
+            event.preventDefault();
+            if (typeof Agent !== 'undefined' && typeof Agent.addWorkspace === 'function') void Agent.addWorkspace();
+            return;
+        }
+        if (target.closest('#agent-workspace-new-chat-btn')) {
+            event.preventDefault();
+            if (typeof Agent !== 'undefined' && typeof Agent.createChatInNewWorkspace === 'function') void Agent.createChatInNewWorkspace();
+            return;
+        }
+        if (target.closest('#agent-input-use-default-btn')) {
+            event.preventDefault();
+            if (typeof Agent !== 'undefined' && typeof Agent.useDefaultWorkspaceForCurrentChat === 'function') Agent.useDefaultWorkspaceForCurrentChat();
+            return;
+        }
+        if (target.closest('#agent-input-skip-btn')) {
+            event.preventDefault();
+            if (typeof Agent !== 'undefined' && typeof Agent.continueOnlyChatForCurrentChat === 'function') Agent.continueOnlyChatForCurrentChat();
+            return;
+        }
+        if (target.closest('#agent-workspace-remove-cancel')) {
+            event.preventDefault();
+            if (typeof Agent !== 'undefined' && typeof Agent.closeRemoveWorkspaceConfirm === 'function') Agent.closeRemoveWorkspaceConfirm();
+            return;
+        }
+        if (target.closest('#agent-workspace-remove-confirm-btn')) {
+            event.preventDefault();
+            if (typeof Agent !== 'undefined' && typeof Agent.confirmRemoveWorkspace === 'function') void Agent.confirmRemoveWorkspace();
+            return;
+        }
+        if (target.closest('#agent-workspace-switch-cancel')) {
+            event.preventDefault();
+            if (typeof Agent !== 'undefined' && typeof Agent.resolveWorkspaceSwitch === 'function') Agent.resolveWorkspaceSwitch(false);
+            return;
+        }
+        if (target.closest('#agent-workspace-switch-confirm-btn')) {
+            event.preventDefault();
+            if (typeof Agent !== 'undefined' && typeof Agent.resolveWorkspaceSwitch === 'function') Agent.resolveWorkspaceSwitch(true);
+            return;
+        }
+        if (target.closest('#agent-workspace-repair-cancel')) {
+            event.preventDefault();
+            const modal = document.getElementById('agent-workspace-repair-confirm');
+            if (modal) modal.hidden = true;
+            return;
+        }
+        if (target.closest('#agent-workspace-repair-confirm-btn')) {
+            event.preventDefault();
+            const modal = document.getElementById('agent-workspace-repair-confirm');
+            if (modal) modal.hidden = true;
+            if (typeof Agent !== 'undefined' && typeof Agent.repairDefaultWorkspace === 'function') void Agent.repairDefaultWorkspace();
+            return;
+        }
+    });
+    document.addEventListener('dblclick', (event) => {
+        const target = event.target;
+        if (!target || typeof target.closest !== 'function') return;
+        const nameEl = target.closest('.workspace-group-name');
+        if (!nameEl) return;
+        const section = nameEl.closest('.workspace-group');
+        const header = nameEl.closest('.workspace-group-header');
+        if (!section || !header || section.dataset.kind !== 'workspace') return;
+        const id = section.dataset.workspaceId;
+        const workspace = typeof Agent !== 'undefined' && typeof Agent.getWorkspace === 'function' ? Agent.getWorkspace(id) : null;
+        beginInlineRename(header, id, workspace?.name || nameEl.textContent || '');
+    });
+    document.addEventListener('keydown', (event) => {
+        // v2.1 UI review: Esc closes an open workspace-group menu (spec §4).
+        if (event.key === 'Escape') {
+            const openMenu = document.querySelector('.workspace-group-menu:not([hidden])');
+            if (openMenu) {
+                const more = openMenu.closest('.workspace-group-header')?.querySelector('.workspace-group-more');
+                event.preventDefault();
+                event.stopPropagation();
+                closeWorkspaceMenus();
+                if (more && typeof more.focus === 'function') more.focus();
+                return;
+            }
+            // U-08: Esc closes the three workspace confirmation overlays.
+            const confirmOverlay = document.querySelector('.agent-confirm-overlay:not([hidden])');
+            if (confirmOverlay) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (confirmOverlay.id === 'agent-workspace-remove-confirm'
+                    && typeof Agent !== 'undefined' && typeof Agent.closeRemoveWorkspaceConfirm === 'function') {
+                    Agent.closeRemoveWorkspaceConfirm();
+                } else if (confirmOverlay.id === 'agent-workspace-switch-confirm'
+                    && typeof Agent !== 'undefined' && typeof Agent.resolveWorkspaceSwitch === 'function') {
+                    Agent.resolveWorkspaceSwitch(false);
+                } else {
+                    confirmOverlay.hidden = true;
+                }
+                if (confirmReturnFocus && typeof confirmReturnFocus.focus === 'function') {
+                    try { confirmReturnFocus.focus(); } catch (_) {}
+                }
+                confirmReturnFocus = null;
+                return;
+            }
+        }
+        // U-08: focus loops inside an open confirmation overlay.
+        const tabOverlay = document.querySelector('.agent-confirm-overlay:not([hidden])');
+        if (tabOverlay && event.key === 'Tab') {
+            const focusables = Array.from(tabOverlay.querySelectorAll('button:not([disabled])'));
+            if (focusables.length) {
+                const currentIndex = focusables.indexOf(document.activeElement);
+                const nextIndex = event.shiftKey
+                    ? (currentIndex <= 0 ? focusables.length - 1 : currentIndex - 1)
+                    : (currentIndex < 0 || currentIndex === focusables.length - 1 ? 0 : currentIndex + 1);
+                event.preventDefault();
+                try { focusables[nextIndex].focus(); } catch (_) {}
+                return;
+            }
+        }
+        // U-05: ArrowUp/ArrowDown/Home/End navigate an open group menu.
+        const keyMenu = document.querySelector('.workspace-group-menu:not([hidden])');
+        if (keyMenu && (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End')) {
+            const items = Array.from(keyMenu.querySelectorAll('button[role="menuitem"]:not([disabled])'));
+            if (items.length) {
+                event.preventDefault();
+                event.stopPropagation();
+                const currentIndex = items.indexOf(document.activeElement);
+                let nextIndex;
+                if (event.key === 'Home') nextIndex = 0;
+                else if (event.key === 'End') nextIndex = items.length - 1;
+                else if (event.key === 'ArrowDown') nextIndex = currentIndex < 0 ? 0 : (currentIndex + 1) % items.length;
+                else nextIndex = currentIndex < 0 ? items.length - 1 : (currentIndex - 1 + items.length) % items.length;
+                try { items[nextIndex].focus(); } catch (_) {}
+                return;
+            }
+        }
+        if (!(event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey)) return;
+        if (String(event.key || '').toLowerCase() !== 'n') return;
+        if (event.isComposing) return;
+        const blocking = document.querySelector('.agent-confirm-overlay:not([hidden]), #agent-approval-modal:not([hidden]), #agent-full-auto-modal:not([hidden])')
+            || (document.getElementById('agent-workspace-modal')?.style.display === 'flex');
+        if (blocking) return;
+        if (typeof isChatBusy === 'function' && isChatBusy()) return;
+        event.preventDefault();
+        const current = (state.chats || []).find(chat => chat.id === state.currentChatId);
+        let targetWorkspaceId = typeof Agent !== 'undefined' ? Agent.DEFAULT_WORKSPACE_ID : 'ws-default';
+        if (current && !current.legacyComparison && typeof Agent !== 'undefined' && typeof Agent.sidebarGroupOf === 'function') {
+            const group = Agent.sidebarGroupOf(current);
+            if (group.kind === 'workspace') targetWorkspaceId = group.workspaceId;
+            else if (group.kind === 'unassigned' && current.workspaceId && typeof Agent.getWorkspace === 'function' && Agent.getWorkspace(current.workspaceId)) {
+                targetWorkspaceId = current.workspaceId;
+            }
+        }
+        if (typeof createNewChat === 'function') createNewChat(targetWorkspaceId);
+    });
     
     // Model Provider Import / Export
     const exportProvBtn = document.getElementById('export-providers-btn');
@@ -176,14 +506,8 @@ function setupEvents() {
 
     // Messaging
     sendBtn.addEventListener('click', sendMessage);
-    setupDirectAnswerEntry();
     messageInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && e.altKey) {
-            e.preventDefault();
-            sendMessage({ direct: true });
-            return;
-        }
-        if (e.key === 'Enter' && !e.shiftKey) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
             e.preventDefault();
             sendMessage();
         }
@@ -519,14 +843,16 @@ function setupEvents() {
         }
     });
 
-    // Workspace popover selection/removal (row markup is rendered by AgentUi).
+    // Workspace modal selection/removal (row markup is rendered by Agent).
     document.addEventListener('click', (event) => {
         const target = event.target;
         if (!target || typeof target.closest !== 'function' || event.defaultPrevented) return;
         const removeBtn = target.closest('.agent-workspace-remove');
         if (removeBtn) {
-            const id = removeBtn.dataset?.workspaceId || removeBtn.getAttribute?.('data-workspace-id');
-            if (id && typeof Agent !== 'undefined' && typeof Agent.removeWorkspace === 'function') void Agent.removeWorkspace(id);
+            event.preventDefault();
+            const item = removeBtn.closest('.agent-workspace-item[data-workspace-id]');
+            const id = removeBtn.dataset?.workspaceId || removeBtn.getAttribute?.('data-workspace-id') || item?.dataset?.workspaceId;
+            if (id && typeof Agent !== 'undefined' && typeof Agent.openRemoveWorkspaceConfirm === 'function') Agent.openRemoveWorkspaceConfirm(id);
             return;
         }
         const item = target.closest('.agent-workspace-item[data-workspace-id]');
@@ -856,66 +1182,4 @@ function saveConversationSettings() {
 function resetModelSettings() {
     for (const field of conversationNumberFields) document.getElementById(field.id).value = '';
     document.getElementById('conversation-enable-thinking').checked = state.settings.enableThinking !== false;
-}
-
-// v2 Phase A1: one-off direct-answer entry (send button dropdown + Alt+Enter).
-// UI-provided elements win; a minimal dropdown is created when none exists.
-function setupDirectAnswerEntry() {
-    if (typeof document === 'undefined') return;
-    // UI engineer provides the send-options menu (send-options-btn/menu).
-    if (document.getElementById('send-options-btn') || document.getElementById('send-options-menu')) return;
-    const container = document.querySelector('.send-stop-container');
-    if (!container) return;
-    let toggle = document.getElementById('send-btn-dropdown');
-    if (!toggle) {
-        toggle = document.createElement('button');
-        toggle.id = 'send-btn-dropdown';
-        toggle.type = 'button';
-        toggle.className = 'btn btn-icon send-btn-dropdown';
-        toggle.title = '发送方式：默认 Agent；可选「直答（不用工具）」';
-        toggle.setAttribute('aria-label', '发送方式');
-        toggle.setAttribute('aria-haspopup', 'menu');
-        toggle.textContent = '▾';
-        container.appendChild(toggle);
-    }
-    let menu = document.getElementById('send-btn-dropdown-menu');
-    if (!menu) {
-        menu = document.createElement('div');
-        menu.id = 'send-btn-dropdown-menu';
-        menu.className = 'send-btn-dropdown-menu';
-        menu.setAttribute('role', 'menu');
-        menu.hidden = true;
-        const normal = document.createElement('button');
-        normal.type = 'button';
-        normal.setAttribute('data-send-mode', 'normal');
-        normal.textContent = '发送（Agent）';
-        const direct = document.createElement('button');
-        direct.type = 'button';
-        direct.setAttribute('data-send-mode', 'direct');
-        direct.textContent = '直答（不用工具）';
-        menu.append(normal, direct);
-        container.appendChild(menu);
-    }
-    if (toggle.dataset && toggle.dataset.directEntryBound === 'true') return;
-    if (toggle.dataset) toggle.dataset.directEntryBound = 'true';
-    toggle.addEventListener('click', (event) => {
-        event.preventDefault(); event.stopPropagation();
-        menu.hidden = !menu.hidden;
-        toggle.setAttribute('aria-expanded', String(!menu.hidden));
-    });
-    menu.addEventListener('click', (event) => {
-        const item = event.target && event.target.closest ? event.target.closest('[data-send-mode]') : null;
-        if (!item) return;
-        event.preventDefault(); event.stopPropagation();
-        menu.hidden = true;
-        toggle.setAttribute('aria-expanded', 'false');
-        if (item.getAttribute('data-send-mode') === 'direct') sendMessage({ direct: true });
-        else sendMessage();
-    });
-    document.addEventListener('click', (event) => {
-        if (menu.hidden) return;
-        if (menu.contains(event.target) || toggle.contains(event.target)) return;
-        menu.hidden = true;
-        toggle.setAttribute('aria-expanded', 'false');
-    });
 }

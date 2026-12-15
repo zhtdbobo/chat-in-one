@@ -24,7 +24,33 @@ function normalizeChats(chats) {
     return chats.map(normalizeChatShape);
 }
 
-function createNewChat() {
+const COLLAPSED_WORKSPACES_STORAGE_KEY = 'agent-ui.collapsed-workspaces';
+const COLLAPSED_WORKSPACES_MAX_RAW = 4096;
+const COLLAPSED_WORKSPACES_MAX_ITEMS = 200;
+const COLLAPSED_WORKSPACES_MAX_ID = 200;
+function loadCollapsedWorkspaces() {
+    try {
+        const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(COLLAPSED_WORKSPACES_STORAGE_KEY) : null;
+        if (typeof raw === 'string' && raw.length > COLLAPSED_WORKSPACES_MAX_RAW) {
+            state.collapsedWorkspaces = new Set();
+            return state.collapsedWorkspaces;
+        }
+        const parsed = raw ? JSON.parse(raw) : [];
+        state.collapsedWorkspaces = new Set(Array.isArray(parsed) ? parsed.filter(id => typeof id === 'string' && id && id.length <= COLLAPSED_WORKSPACES_MAX_ID).slice(0, COLLAPSED_WORKSPACES_MAX_ITEMS) : []);
+    } catch (_) {
+        state.collapsedWorkspaces = new Set();
+    }
+    return state.collapsedWorkspaces;
+}
+function persistCollapsedWorkspaces() {
+    try {
+        if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(COLLAPSED_WORKSPACES_STORAGE_KEY, JSON.stringify(Array.from(state.collapsedWorkspaces || [])));
+        }
+    } catch (_) { /* storage unavailable */ }
+}
+
+function createNewChat(workspaceId) {
     if (typeof closeAllModals === 'function') closeAllModals();
     if (isChatBusy()) return;
 
@@ -54,10 +80,26 @@ function createNewChat() {
         }
     }
 
+    const targetWs = typeof Agent !== 'undefined' && typeof Agent.resolveNewChatWorkspace === 'function'
+        ? Agent.resolveNewChatWorkspace(workspaceId)
+        : (workspaceId || 'ws-default');
+    // Reuse an existing blank chat in the same workspace (no messages / no run).
+    const blank = (state.chats || []).find(chat => chat && chat.workspaceId === targetWs
+        && Array.isArray(chat.messages) && chat.messages.length === 0
+        && !(chat.agent && chat.agent.runId) && !chat.legacyComparison);
+    if (blank) {
+        if (!state.collapsedWorkspaces) state.collapsedWorkspaces = new Set();
+        state.collapsedWorkspaces.delete(targetWs);
+        persistCollapsedWorkspaces();
+        switchChat(blank.id);
+        return blank.id;
+    }
+
     const newChat = {
         id: generateId(),
         title: "新对话",
         model: defaultModel,
+        workspaceId: targetWs,
         messages: [],
         skillId: null // 默认新对话不使用搭档
     };
@@ -65,11 +107,15 @@ function createNewChat() {
     state.activeSkillId = null; // 同时也重置全局激活的搭档状态
 
     state.chats.unshift(newChat); // Add to top
+    if (!state.collapsedWorkspaces) state.collapsedWorkspaces = new Set();
+    state.collapsedWorkspaces.delete(targetWs);
+    persistCollapsedWorkspaces();
     state.isNewFreshChat = true;
     state._newlyCreatedId = newChat.id; // temporary tracker
     saveChats();
     renderChatList();
     switchChat(newChat.id);
+    return newChat.id;
 }
 
 function switchChat(chatId) {
@@ -110,6 +156,9 @@ function switchChat(chatId) {
     const chat = normalizeChatShape(state.chats.find(c => c.id === chatId));
 
     if (chat) {
+        if (typeof Agent !== 'undefined' && typeof Agent.expandChatGroup === 'function') {
+            try { Agent.expandChatGroup(chat); } catch (_) {}
+        }
         currentChatTitle.textContent = chat.title;
 
         // 切换对话时，先隐藏容器并禁用消息动画，避免闪烁
@@ -180,74 +229,243 @@ function switchChat(chatId) {
     }
 }
 
-function renderChatList() {
-    chatListEl.innerHTML = '';
+function createChatItemElement(chat, group = null) {
+    const div = document.createElement('div');
+    const groupInfo = group || (typeof Agent !== 'undefined' && typeof Agent.sidebarGroupOf === 'function'
+        ? Agent.sidebarGroupOf(chat) : { kind: 'unassigned', workspaceId: '' });
+    const classes = ['chat-item'];
+    if (chat.id === state.currentChatId) classes.push('active');
+    if (chat.legacyComparison) classes.push('legacy-readonly');
+    div.className = classes.join(' ');
+    div.dataset.chatId = chat.id;
+    div.dataset.workspaceId = groupInfo.kind === 'workspace' ? groupInfo.workspaceId : '';
 
-    state.chats.forEach(chat => {
-        const div = document.createElement('div');
-        div.className = `chat-item ${chat.id === state.currentChatId ? 'active' : ''}`;
-
-        // 获取图标信息
-        let iconHtml = '<i class="ph ph-chat-circle"></i>';
-        if (chat.skillId && typeof getCompanionIconInfo === 'function') {
-            const allCompanions = getAllCompanions();
-            const skill = allCompanions.find(s => s.id === chat.skillId);
-            if (skill) {
-                const info = getCompanionIconInfo(skill.name);
-                iconHtml = `<i class="ph-fill ${info.icon}" style="color: ${info.color}"></i>`;
-            }
+    // 获取图标信息
+    let iconHtml = '<i class="ph ph-chat-circle"></i>';
+    if (chat.skillId && typeof getCompanionIconInfo === 'function') {
+        const allCompanions = getAllCompanions();
+        const skill = allCompanions.find(s => s.id === chat.skillId);
+        if (skill) {
+            const info = getCompanionIconInfo(skill.name);
+            iconHtml = `<i class="ph-fill ${info.icon}" style="color: ${info.color}"></i>`;
         }
-
-        div.innerHTML = `
-            <input type="checkbox" class="chat-item-checkbox" data-id="${escapeHtml(chat.id)}">
-            ${iconHtml}
-            <span class="chat-item-title">${escapeHtml(chat.title)}</span>
-            <div class="chat-actions">
-                <button class="more-btn" title="更多操作"><i class="ph ph-dots-three-outline"></i></button>
-                <div class="chat-actions-menu">
-                    <button class="del-btn" title="删除"><i class="ph ph-trash"></i></button>
-                </div>
+    }
+    let badgeHtml = '';
+    if (groupInfo.kind === 'unassigned' && typeof chat.workspaceId === 'string' && chat.workspaceId) {
+        badgeHtml += '<span class="chat-item-warn" title="原工作区已失效，请重新选择工作区"><i class="ph ph-warning"></i></span>';
+    }
+    if (chat.workspaceSkipped === true) {
+        badgeHtml += '<span class="chat-item-badge" title="旧「仅对话（不用工具）」对话">仅对话</span>';
+    }
+    div.innerHTML = `
+        <input type="checkbox" class="chat-item-checkbox" data-id="${escapeHtml(chat.id)}">
+        ${iconHtml}
+        <span class="chat-item-title">${escapeHtml(chat.title)}</span>
+        ${badgeHtml}
+        <div class="chat-actions">
+            <button class="more-btn" title="更多操作"><i class="ph ph-dots-three-outline"></i></button>
+            <div class="chat-actions-menu">
+                <button class="del-btn" title="删除"><i class="ph ph-trash"></i></button>
             </div>
-        `;
+        </div>
+    `;
 
-        const checkbox = div.querySelector('.chat-item-checkbox');
+    const checkbox = div.querySelector('.chat-item-checkbox');
+    if (checkbox) {
         checkbox.addEventListener('click', (e) => e.stopPropagation());
         checkbox.addEventListener('change', updateSelectedCount);
-
-        const moreBtn = div.querySelector('.more-btn');
-        const menu = div.querySelector('.chat-actions-menu');
-
+    }
+    const moreBtn = div.querySelector('.more-btn');
+    const menu = div.querySelector('.chat-actions-menu');
+    if (moreBtn && menu) {
         moreBtn.addEventListener('click', (e) => {
             e.stopPropagation();
-            // Close other open menus
-            document.querySelectorAll('.chat-actions-menu.show').forEach(m => {
-                if (m !== menu) m.classList.remove('show');
-            });
+            document.querySelectorAll('.chat-actions-menu.show').forEach(m => { if (m !== menu) m.classList.remove('show'); });
             menu.classList.toggle('show');
         });
-
-        div.querySelector('.del-btn').addEventListener('click', (e) => {
+    }
+    const delBtn = div.querySelector('.del-btn');
+    if (delBtn) {
+        delBtn.addEventListener('click', (e) => {
             e.stopPropagation();
-            menu.classList.remove('show');
+            if (menu) menu.classList.remove('show');
             executeDeleteChat(chat.id);
         });
-
-        div.addEventListener('click', (e) => {
-            if (!e.target.closest('.chat-actions')) {
-                switchChat(chat.id);
-            }
-        });
-
-        chatListEl.appendChild(div);
+    }
+    div.addEventListener('click', (e) => {
+        if (!e.target.closest('.chat-actions') && !e.target.closest('.chat-item-checkbox')) switchChat(chat.id);
     });
+    return div;
+}
+
+function renderWorkspaceGroupElement(workspace, chats) {
+    const isDefault = workspace.id === 'ws-default';
+    const hasActive = chats.some(chat => chat.id === state.currentChatId);
+    const collapsed = !!(state.collapsedWorkspaces && state.collapsedWorkspaces.has(workspace.id)) && !hasActive;
+    const unavailable = workspace.unavailable === true || workspace.available === false;
+    const busy = typeof isChatBusy === 'function' && isChatBusy();
+    const bodyId = 'ws-chats-' + workspace.id;
+    const section = document.createElement('section');
+    section.className = 'workspace-group' + (unavailable ? ' warning' : '');
+    section.dataset.workspaceId = workspace.id;
+    section.dataset.kind = 'workspace';
+    if (isDefault) section.dataset.default = 'true';
+    const name = String(workspace.name || workspace.id);
+    const pathTitle = workspace.path || name;
+    const newTitle = isDefault ? '在此工作区新建对话 (Ctrl+N)' : '在此工作区新建对话';
+    const menuHtml = isDefault
+        ? '<button type="button" role="menuitem" data-action="rename-workspace"><i class="ph ph-pencil-simple"></i>重命名</button>'
+            + '<button type="button" role="menuitem" data-action="open-workspace"><i class="ph ph-folder-open"></i>打开文件夹</button>'
+            + '<p class="workspace-group-menu-note" role="presentation">默认工作区不可移除</p>'
+        : '<button type="button" role="menuitem" data-action="rename-workspace"><i class="ph ph-pencil-simple"></i>重命名</button>'
+            + '<button type="button" role="menuitem" data-action="open-workspace"><i class="ph ph-folder-open"></i>打开文件夹</button>'
+            + '<button type="button" role="menuitem" class="danger" data-action="remove-workspace"><i class="ph ph-trash"></i>移除工作区</button>';
+    section.innerHTML = `
+        <header class="workspace-group-header">
+            <button type="button" class="workspace-group-toggle" aria-expanded="${collapsed ? 'false' : 'true'}"
+                    aria-controls="${escapeHtml(bodyId)}" aria-label="折叠/展开 ${escapeHtml(name)}" title="折叠/展开">
+                <i class="ph ph-caret-right"></i>
+            </button>
+            <span class="workspace-group-icon" aria-hidden="true"><i class="ph ph-folder"></i></span>
+            <span class="workspace-group-name" title="${escapeHtml(pathTitle)}">${escapeHtml(name)}</span>
+            ${isDefault ? '<span class="workspace-group-badge" title="主进程自动创建的默认工作区">默认</span>' : ''}
+            <span class="workspace-group-count" aria-label="${chats.length} 个对话">${chats.length}</span>
+            <button type="button" class="workspace-group-new" data-action="new-chat" title="${newTitle}"
+                    aria-label="在${escapeHtml(name)}新建对话" ${busy ? 'disabled' : ''}><i class="ph ph-plus"></i></button>
+            <div class="workspace-group-actions">
+                <button type="button" class="workspace-group-more" data-action="workspace-menu" title="工作区操作"
+                        aria-haspopup="menu" aria-expanded="false" aria-label="${escapeHtml(name)} 工作区操作">
+                    <i class="ph ph-dots-three-outline"></i>
+                </button>
+                <div class="workspace-group-menu" role="menu" aria-label="${escapeHtml(name)} 工作区操作" hidden>
+                    ${menuHtml}
+                </div>
+            </div>
+        </header>
+        <div class="workspace-group-chats" id="${escapeHtml(bodyId)}"${collapsed ? ' hidden' : ''}></div>
+    `;
+    const body = section.querySelector('.workspace-group-chats');
+    if (unavailable) {
+        const warning = document.createElement('div');
+        warning.className = 'workspace-group-warning';
+        const text = isDefault ? '默认工作区目录不可用。' : '工作区目录不可访问。';
+        warning.innerHTML = '<i class="ph ph-warning"></i><span>' + text + '</span>';
+        const action = document.createElement('button');
+        action.type = 'button';
+        action.className = 'agent-link-btn';
+        action.dataset.action = isDefault ? 'repair-workspace' : 'remove-workspace';
+        action.textContent = isDefault ? '重新创建文件夹' : '移除工作区';
+        warning.appendChild(action);
+        body.appendChild(warning);
+    }
+    if (!chats.length) {
+        const empty = document.createElement('div');
+        empty.className = 'workspace-group-empty';
+        const label = document.createElement('span');
+        label.textContent = '暂无对话';
+        const newBtn = document.createElement('button');
+        newBtn.type = 'button';
+        newBtn.className = 'workspace-group-empty-new';
+        newBtn.dataset.action = 'new-chat';
+        newBtn.innerHTML = '<i class="ph ph-plus"></i>新对话';
+        newBtn.disabled = busy;
+        empty.append(label, newBtn);
+        body.appendChild(empty);
+    } else {
+        for (const chat of chats) body.appendChild(createChatItemElement(chat, { kind: 'workspace', workspaceId: workspace.id }));
+    }
+    return section;
+}
+
+function renderSpecialGroupElement(kind, chats) {
+    if (!chats.length) return null;
+    const key = kind === 'legacy-comparison' ? 'legacy-comparison' : 'unassigned';
+    const collapsed = !!(state.collapsedWorkspaces && state.collapsedWorkspaces.has(key))
+        && !chats.some(chat => chat.id === state.currentChatId);
+    const bodyId = kind === 'legacy-comparison' ? 'ws-chats-legacy' : 'ws-chats-unassigned';
+    const section = document.createElement('section');
+    section.className = 'workspace-group';
+    section.dataset.workspaceId = '';
+    section.dataset.kind = kind;
+    const isLegacy = kind === 'legacy-comparison';
+    const name = isLegacy ? '旧对比记录' : '未选择工作区';
+    const icon = isLegacy ? 'ph-columns' : 'ph-folder-dashed';
+    const title = isLegacy ? '旧版多模型对比记录（只读）' : '没有绑定工作区的旧对话（含旧「仅对话」与失效工作区）';
+    section.innerHTML = `
+        <header class="workspace-group-header">
+            <button type="button" class="workspace-group-toggle" aria-expanded="${collapsed ? 'false' : 'true'}"
+                    aria-controls="${bodyId}" aria-label="折叠/展开 ${name}" title="折叠/展开">
+                <i class="ph ph-caret-right"></i>
+            </button>
+            <span class="workspace-group-icon" aria-hidden="true"><i class="ph ${icon}"></i></span>
+            <span class="workspace-group-name" title="${title}">${name}</span>
+            ${isLegacy ? '<span class="workspace-group-badge" data-kind="readonly">只读</span>' : ''}
+            <span class="workspace-group-count" aria-label="${chats.length} 个对话">${chats.length}</span>
+        </header>
+        <div class="workspace-group-chats" id="${bodyId}"${collapsed ? ' hidden' : ''}></div>
+    `;
+    const body = section.querySelector('.workspace-group-chats');
+    for (const chat of chats) body.appendChild(createChatItemElement(chat, { kind: isLegacy ? 'legacy-comparison' : 'unassigned', workspaceId: '' }));
+    return section;
+}
+
+function renderChatList() {
+    if (!chatListEl) return;
+    const workspaces = typeof Agent !== 'undefined' && typeof Agent.getSidebarWorkspaces === 'function'
+        ? Agent.getSidebarWorkspaces()
+        : [];
+    const groups = new Map(workspaces.map(ws => [ws.id, []]));
+    const unassigned = [];
+    const legacy = [];
+    for (const chat of state.chats || []) {
+        if (!chat) continue;
+        const group = typeof Agent !== 'undefined' && typeof Agent.sidebarGroupOf === 'function'
+            ? Agent.sidebarGroupOf(chat) : { kind: 'unassigned', workspaceId: '' };
+        if (group.kind === 'legacy-comparison') legacy.push(chat);
+        else if (group.kind === 'workspace' && groups.has(group.workspaceId)) groups.get(group.workspaceId).push(chat);
+        else unassigned.push(chat);
+    }
+    chatListEl.innerHTML = '';
+    for (const ws of workspaces) {
+        chatListEl.appendChild(renderWorkspaceGroupElement(ws, groups.get(ws.id) || []));
+    }
+    const unassignedEl = renderSpecialGroupElement('unassigned', unassigned);
+    if (unassignedEl) chatListEl.appendChild(unassignedEl);
+    const legacyEl = renderSpecialGroupElement('legacy-comparison', legacy);
+    if (legacyEl) chatListEl.appendChild(legacyEl);
+    const addRow = document.createElement('button');
+    addRow.type = 'button';
+    addRow.id = 'add-workspace-row';
+    addRow.className = 'workspace-add-row';
+    addRow.innerHTML = '<i class="ph ph-folder-plus"></i> 添加工作区…';
+    if (typeof isChatBusy === 'function' && isChatBusy()) addRow.disabled = true;
+    chatListEl.appendChild(addRow);
+    const activeEl = chatListEl.querySelector('.chat-item.active');
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+        try { activeEl.scrollIntoView({ block: 'nearest' }); } catch (_) {}
+    }
 }
 
 let chatMenuCloseHandlerInitialized = false;
 function initChatMenuCloseHandler() {
     if (chatMenuCloseHandlerInitialized) return;
     chatMenuCloseHandlerInitialized = true;
-    document.addEventListener('click', () => {
+    document.addEventListener('click', (event) => {
         document.querySelectorAll('.chat-actions-menu.show').forEach(m => m.classList.remove('show'));
+        // v2.1 UI review: the delegated opener (events.js) runs in this same
+        // click dispatch — don't immediately close the group menu it opened.
+        const origin = event && event.target && typeof event.target.closest === 'function' ? event.target : null;
+        if (origin && origin.closest('.workspace-group-more, .workspace-group-menu')) return;
+        document.querySelectorAll('.workspace-group-menu').forEach(menu => {
+            if (menu.hidden) return;
+            menu.hidden = true;
+            const header = menu.closest('.workspace-group-header');
+            if (header) {
+                header.classList.remove('menu-open');
+                const more = header.querySelector('.workspace-group-more');
+                if (more) more.setAttribute('aria-expanded', 'false');
+            }
+        });
     });
 }
 
@@ -547,10 +765,6 @@ function renderMessageItem(role, content, fullMsgObj = null) {
         }
     }
 
-    if (role === 'assistant' && fullMsgObj?.direct) {
-        wrapper.dataset.direct = 'true';
-        htmlContent = '<span class="agent-direct-badge" data-direct="true">直答</span>' + htmlContent;
-    }
     if (fullMsgObj?.error) htmlContent += '<div class="message-error">❌ ' + escapeHtml(fullMsgObj.error) + '</div>';
     if (fullMsgObj?.warning) htmlContent += '<div class="message-warning">' + escapeHtml(fullMsgObj.warning) + '</div>';
     if (fullMsgObj?.status === 'cancelled') htmlContent += '<div class="tool-status">已停止生成</div>';
@@ -745,18 +959,19 @@ function renderMessageItem(role, content, fullMsgObj = null) {
     return wrapper;
 }
 
-function sendMessage(options = {}) {
+function sendMessage() {
     if (isChatBusy()) return;
     const chat = state.chats.find(c => c.id === state.currentChatId);
     if (!chat) return;
-    const direct = !!(options && options.direct === true)
-        || (typeof AgentUi !== 'undefined' && typeof AgentUi.consumeDirectSendIntent === 'function' && AgentUi.consumeDirectSendIntent() === true);
     if (chat.legacyComparison) {
         showNotification('旧模型对比记录为只读，无法继续发送。请新建对话。', 'info', 4000);
         return;
     }
-    if (!direct && !chat.workspaceId && !chat.workspaceSkipped) {
-        showNotification('请先选择工作区，或选择「不选工作区 · 仅对话（不用工具）」。', 'warning', 5000);
+    const workspace = typeof Agent !== 'undefined' && typeof Agent.getWorkspace === 'function' ? Agent.getWorkspace(chat.workspaceId) : null;
+    const cachePopulated = Array.isArray(state.agentWorkspaces) && state.agentWorkspaces.length > 0;
+    const hasWorkspace = !!workspace || (!cachePopulated && !!chat.workspaceId);
+    if (!chat.workspaceSkipped && !hasWorkspace) {
+        showNotification('请先为当前对话选择工作区，或继续仅对话（不用工具）。', 'warning', 5000);
         return;
     }
     const text = messageInput.value.trim();
@@ -796,7 +1011,7 @@ function sendMessage(options = {}) {
             systemPrompt: finalSystemPrompt, messages, chatId: chat.id,
             enableThinking,
             ...Object.fromEntries(['temperature', 'top_p'].filter(key => overrides[key] !== undefined).map(key => [key, overrides[key]])),
-            ...(direct ? { direct: true } : Agent.buildRequestFields(chat, provider, modelName, { agentRunRefs: prepared.runRefs || [] }))
+            ...Agent.buildRequestFields(chat, provider, modelName, { agentRunRefs: prepared.runRefs || [] })
         };
     } catch (error) {
         showNotification(error.message, 'error', 6000);

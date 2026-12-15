@@ -44,8 +44,11 @@ contextBridge.exposeInMainWorld('api', {
     getAgentModelSupport: () => ipcRenderer.invoke('get-agent-model-support'),
     resetAgentModelSupport: (payload) => ipcRenderer.invoke('reset-agent-model-support', payload || {}),
     listAgentWorkspaces: () => ipcRenderer.invoke('list-agent-workspaces'),
+    ensureDefaultWorkspace: () => ipcRenderer.invoke('ensure-default-workspace'),
     addAgentWorkspace: (payload) => ipcRenderer.invoke('add-agent-workspace', payload || {}),
     removeAgentWorkspace: (payload) => ipcRenderer.invoke('remove-agent-workspace', payload),
+    renameAgentWorkspace: (payload) => ipcRenderer.invoke('rename-agent-workspace', payload),
+    openAgentWorkspace: (payload) => ipcRenderer.invoke('open-agent-workspace', payload),
     // PA-B1: permission grade is main-process owned. requestPermissionMode
     // runs the native full-auto confirmation and returns a one-time token;
     // applyPermissionMode sets the authoritative state (full-auto needs it).

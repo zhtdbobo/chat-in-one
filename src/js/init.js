@@ -95,7 +95,11 @@ async function initApp() {
     // 2. Setup UI events
     setupEvents();
     initChatMenuCloseHandler();
+    if (typeof loadCollapsedWorkspaces === 'function') loadCollapsedWorkspaces();
     if (typeof Agent !== 'undefined' && typeof Agent.init === 'function') Agent.init();
+    if (typeof Agent !== 'undefined' && typeof Agent.initWorkspaces === 'function') {
+        try { await Agent.initWorkspaces(); } catch (error) { console.error('Agent.initWorkspaces failed:', error); }
+    }
 
     // Render loaded data
     updateBadge();

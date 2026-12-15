@@ -46,10 +46,13 @@
         <!-- Sidebar -->
         <aside class="sidebar" id="sidebar" style="width: 220px; min-width: 220px;">
             <div class="sidebar-header">
-                <button id="new-chat-btn" class="btn btn-primary btn-block" title="新对话 (Ctrl+N)"
-                    style="margin-bottom: 8px;">
-                    <i class="ph ph-plus-circle"></i> 新对话
-                </button>
+                <div class="sidebar-toolbar">
+                    <span class="sidebar-section-title">工作区</span>
+                    <button type="button" id="add-workspace-btn" class="btn btn-ghost sidebar-tool-btn"
+                        title="添加工作区文件夹（选择文件夹后在该工作区新建对话）">
+                        <i class="ph ph-folder-plus"></i><span>添加工作区</span>
+                    </button>
+                </div>
                 <div id="sidebar-actions-default" style="display: flex; gap: 8px;">
                     <button id="export-chats-btn" class="btn btn-ghost"
                         style="flex: 1; font-size: 13px; padding: 8px 6px;" title="导出对话记录">
@@ -83,7 +86,7 @@
                 </div>
             </div>
 
-            <div class="chat-list" id="chat-list">
+            <div class="chat-list workspace-chat-list" id="chat-list">
                 <!-- Chat history items will be injected here -->
             </div>
 
@@ -130,20 +133,6 @@
                 <span class="agent-full-auto-banner-text" id="agent-full-auto-banner-text">全自动 · 本会话 · 写文件/改文件/执行命令不再确认（非沙箱，可访问工作区外与网络，无回滚）</span>
                 <button type="button" class="agent-link-btn" id="agent-full-auto-banner-revert">切回标准</button>
             </div>
-
-            <!-- Phase A: workspace first-run guide -->
-            <section class="agent-workspace-firstrun" id="agent-workspace-firstrun" hidden aria-labelledby="agent-workspace-firstrun-title">
-                <div class="agent-workspace-firstrun-card">
-                    <div class="agent-workspace-firstrun-icon" aria-hidden="true"><i class="ph ph-folder-open"></i></div>
-                    <h2 class="agent-workspace-firstrun-title" id="agent-workspace-firstrun-title">先选择工作区</h2>
-                    <p class="agent-workspace-firstrun-desc" id="agent-workspace-firstrun-desc">Agent 只能访问所选文件夹内的文件。选择要处理的文件夹，或先不选工作区、只用对话。</p>
-                    <div class="agent-workspace-firstrun-actions">
-                        <button type="button" class="btn btn-primary" id="agent-workspace-firstrun-choose">选择目录…</button>
-                        <button type="button" class="btn btn-ghost" id="agent-workspace-firstrun-skip">不选工作区 · 仅对话（不用工具）</button>
-                    </div>
-                    <p class="agent-workspace-firstrun-note" id="agent-workspace-firstrun-note">不选工作区时模型不会获得工具：文件与命令类工具不可用。</p>
-                </div>
-            </section>
 
             <div class="message-container" id="message-container">
                 <div id="messages-list"></div>
@@ -201,8 +190,9 @@
                     <div class="agent-input-hint" id="agent-input-hint" hidden>
                         <i class="ph ph-warning-circle agent-input-hint-icon" aria-hidden="true"></i>
                         <span class="agent-input-hint-text" id="agent-input-hint-text" role="status" aria-live="polite"></span>
-                        <button type="button" class="agent-link-btn" id="agent-input-choose-btn">选择工作区…</button>
-                        <button type="button" class="agent-link-btn" id="agent-input-skip-btn">仅对话（不用工具）</button>
+                        <button type="button" class="agent-input-hint-primary" id="agent-input-use-default-btn">使用默认工作区</button>
+                        <button type="button" class="agent-link-btn" id="agent-input-choose-btn">选择其他工作区…</button>
+                        <button type="button" class="agent-link-btn" id="agent-input-skip-btn" hidden>继续仅对话（不用工具）</button>
                     </div>
 
                     <!-- Row 1: Input and Send -->
@@ -223,17 +213,6 @@
                             </button>
                             <button id="stop-btn" class="btn btn-icon btn-stop" title="停止" style="display: none;">
                                 <i class="ph-fill ph-stop-circle"></i>
-                            </button>
-                        </div>
-                        <button type="button" id="send-options-btn" class="btn btn-icon send-options-btn" title="发送选项" aria-haspopup="menu" aria-expanded="false" aria-controls="send-options-menu">
-                            <i class="ph ph-caret-down" aria-hidden="true"></i>
-                        </button>
-                        <div class="send-options-menu" id="send-options-menu" role="menu" aria-label="发送选项" hidden>
-                            <button type="button" class="send-option" id="send-option-normal" role="menuitem">
-                                <span class="send-option-label">发送</span><span class="send-option-hint">Enter</span>
-                            </button>
-                            <button type="button" class="send-option" id="send-option-direct" role="menuitem">
-                                <span class="send-option-label">直答（不用工具）</span><span class="send-option-hint">Alt+Enter</span>
                             </button>
                         </div>
                     </div>
@@ -579,16 +558,19 @@
         <div class="agent-workspace-modal" id="agent-workspace-modal" style="display: none;">
             <div class="agent-workspace-dialog">
                 <div class="agent-workspace-header">
-                    <h2>选择工作区</h2>
+                    <h2>切换工作区</h2>
                     <button class="btn btn-icon btn-ghost" id="agent-workspace-close-btn" title="关闭">
                         <i class="ph ph-x"></i>
                     </button>
                 </div>
-                <p class="agent-workspace-hint">Agent 只能访问所选文件夹内的文件；所有文件操作都限定在工作区内。工作区通过系统目录对话框添加。</p>
+                <p class="agent-workspace-hint">当前对话将移动到所选工作区；已有消息的对话会先确认。运行中不能切换。</p>
                 <div id="agent-workspace-list" class="agent-workspace-list"></div>
                 <div class="agent-workspace-footer">
-                    <button type="button" id="agent-add-workspace-btn" class="btn btn-primary">
-                        <i class="ph ph-folder-open"></i> 选择文件夹…
+                    <button type="button" id="agent-add-workspace-btn" class="btn btn-ghost">
+                        <i class="ph ph-folder-plus"></i> 添加工作区…
+                    </button>
+                    <button type="button" id="agent-workspace-new-chat-btn" class="btn btn-primary">
+                        <i class="ph ph-folder-open"></i> 选择文件夹并新建对话…
                     </button>
                 </div>
                 </div>
@@ -633,6 +615,47 @@
                 <div class="agent-full-auto-actions">
                     <button type="button" class="btn btn-ghost" id="agent-full-auto-cancel">取消</button>
                     <button type="button" class="btn btn-primary" id="agent-full-auto-confirm">确认开启</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- v2.1: remove workspace confirmation -->
+        <div class="agent-confirm-overlay" id="agent-workspace-remove-confirm" role="dialog" aria-modal="true"
+             aria-labelledby="agent-workspace-remove-title" hidden>
+            <div class="agent-confirm-dialog">
+                <h2 id="agent-workspace-remove-title">移除工作区？</h2>
+                <p id="agent-workspace-remove-desc">其下 0 个对话将移到「未选择工作区」，不会删除磁盘上的文件夹或文件；历史保留但需重新选择工作区才能继续。</p>
+                <p class="agent-confirm-note" id="agent-workspace-remove-note">对话历史与运行记录保留；权限档将重置为标准。</p>
+                <div class="agent-confirm-actions">
+                    <button type="button" class="btn btn-ghost" id="agent-workspace-remove-cancel">取消</button>
+                    <button type="button" class="btn btn-danger" id="agent-workspace-remove-confirm-btn">移除工作区</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- v2.1: switch workspace confirmation (non-empty chat) -->
+        <div class="agent-confirm-overlay" id="agent-workspace-switch-confirm" role="dialog" aria-modal="true"
+             aria-labelledby="agent-workspace-switch-title" hidden>
+            <div class="agent-confirm-dialog">
+                <h2 id="agent-workspace-switch-title">切换工作区？</h2>
+                <p id="agent-workspace-switch-desc">后续消息将在新工作区执行，历史步骤与记录保留，权限档将重置为标准。</p>
+                <div class="agent-confirm-actions">
+                    <button type="button" class="btn btn-ghost" id="agent-workspace-switch-cancel">取消</button>
+                    <button type="button" class="btn btn-primary" id="agent-workspace-switch-confirm-btn">切换</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- v2.1: default workspace repair confirmation -->
+        <div class="agent-confirm-overlay" id="agent-workspace-repair-confirm" role="dialog" aria-modal="true"
+             aria-labelledby="agent-workspace-repair-title" hidden>
+            <div class="agent-confirm-dialog">
+                <h2 id="agent-workspace-repair-title">默认工作区目录不可用</h2>
+                <p id="agent-workspace-repair-desc">默认工作区目录不可用，是否重新创建文件夹？</p>
+                <p class="agent-confirm-note agent-confirm-path" id="agent-workspace-repair-path"></p>
+                <div class="agent-confirm-actions">
+                    <button type="button" class="btn btn-ghost" id="agent-workspace-repair-cancel">取消</button>
+                    <button type="button" class="btn btn-primary" id="agent-workspace-repair-confirm-btn">重新创建文件夹</button>
                 </div>
             </div>
         </div>
