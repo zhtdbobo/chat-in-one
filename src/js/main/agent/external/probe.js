@@ -1,0 +1,173 @@
+// v2.2 M1: external backend probe — executable discovery, `--version` parsing
+// and a 60s in-memory cache. Read-only: probing never enables a backend and
+// never writes settings.
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { runCapture } = require('./processHost');
+const registry = require('./backendRegistry');
+
+const CACHE_TTL_MS = 60 * 1000;
+const PROBE_TIMEOUT_MS = 5000;
+const VERSION_RE = /(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)/;
+const EXECUTABLE_EXTENSIONS = ['.exe', '.cmd', '.bat'];
+
+let cache = new Map();
+
+function clearProbeCache() { cache = new Map(); }
+
+function cacheKey(backendId, executablePath) {
+    return backendId + '\0' + String(executablePath || '');
+}
+
+function parseVersion(output) {
+    const match = VERSION_RE.exec(String(output || ''));
+    return match ? match[1] : null;
+}
+
+function isFileExecutable(candidate) {
+    if (typeof candidate !== 'string' || !candidate) return false;
+    try {
+        const stat = fs.statSync(candidate);
+        return stat.isFile();
+    } catch (_) {
+        return false;
+    }
+}
+
+// PATH lookup honouring PATHEXT (Windows) — returns an absolute path or null.
+function findOnPath(names, sourceEnv = process.env) {
+    const rawPath = sourceEnv.PATH || sourceEnv.Path || '';
+    const dirs = String(rawPath).split(path.delimiter).filter(Boolean);
+    const exts = process.platform === 'win32'
+        ? String(sourceEnv.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)
+        : [''];
+    for (const dir of dirs) {
+        for (const name of names) {
+            for (const ext of exts) {
+                const candidate = path.join(dir, name + ext);
+                if (isFileExecutable(candidate)) return candidate;
+            }
+        }
+    }
+    return null;
+}
+
+function commonInstallCandidates() {
+    if (process.platform !== 'win32') return [];
+    const out = [];
+    for (const base of [process.env.APPDATA, process.env.LOCALAPPDATA]) {
+        if (!base) continue;
+        out.push(path.win32.join(base, 'npm', 'codex.cmd'));
+        out.push(path.win32.join(base, 'npm', 'codex.exe'));
+    }
+    return out;
+}
+
+// Discovery order: configured path → CHAT_IN_ONE_CODEX_BIN (non-packaged only)
+// → PATH → common install locations. Returns { path, source } or { path: null }.
+function discoverExecutable(backendId, options = {}) {
+    const settings = options.settings && typeof options.settings === 'object' ? options.settings : {};
+    const codex = settings.codexCli && typeof settings.codexCli === 'object' ? settings.codexCli : {};
+    const envOverride = options.envOverride !== undefined ? options.envOverride : process.env.CHAT_IN_ONE_CODEX_BIN;
+    const allowEnv = options.allowEnv !== false;
+    if (typeof codex.executablePath === 'string' && codex.executablePath) {
+        if (isFileExecutable(codex.executablePath)) return { path: codex.executablePath, source: 'configured' };
+        // An explicitly configured but unusable path is reported as configured
+        // (reason not_found) instead of silently falling back to another binary.
+        return { path: null, source: 'configured', configuredPathInvalid: true };
+    }
+    if (allowEnv && typeof envOverride === 'string' && envOverride && isFileExecutable(envOverride)) {
+        return { path: envOverride, source: 'env' };
+    }
+    if (options.searchPath !== false) {
+        const fromPath = findOnPath(['codex'], options.env || process.env);
+        if (fromPath) return { path: fromPath, source: 'path' };
+        for (const candidate of commonInstallCandidates()) {
+            if (isFileExecutable(candidate)) return { path: candidate, source: 'install' };
+        }
+    }
+    return { path: null, source: null };
+}
+
+async function readVersion(executablePath, options = {}) {
+    // Optional extra environment (tests/dev only): merged over the minimal
+    // allow-list so a fake binary can select its behaviour without inheriting
+    // any app secret.
+    let env = options.env;
+    if (options.extraEnv && typeof options.extraEnv === 'object') {
+        const base = env && typeof env === 'object' ? env : require('./processHost').buildMinimalEnvironment();
+        env = { ...base, ...options.extraEnv };
+    }
+    const result = await runCapture(executablePath, ['--version'], {
+        timeoutMs: Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : PROBE_TIMEOUT_MS,
+        env
+    });
+    if (!result.ok) {
+        return { ok: false, code: result.code === 'timeout' ? 'probe_timeout' : 'probe_failed', error: result.error || result.stderr || 'probe failed' };
+    }
+    const version = parseVersion(result.stdout) || parseVersion(result.stderr);
+    if (!version) return { ok: false, code: 'probe_failed', error: '无法从 --version 输出解析版本号' };
+    return { ok: true, version, raw: String(result.stdout || '').trim().slice(0, 200) };
+}
+
+// Full probe for one backend. `options.settings` is the main-process
+// settings.externalEngines segment (never sent to the renderer).
+async function probeExternalBackend(backendId, options = {}) {
+    const backend = registry.getBackend(backendId);
+    if (!backend) return { ok: false, code: 'external_backend_invalid', error: '未知的外部引擎' };
+    const settings = options.settings && typeof options.settings === 'object' ? options.settings : {};
+    const codex = settings.codexCli && typeof settings.codexCli === 'object' ? settings.codexCli : {};
+    const configured = typeof codex.executablePath === 'string' && !!codex.executablePath;
+    const enabled = codex.enabled === true;
+    const base = {
+        backendId: backend.id, id: backend.id, name: backend.name,
+        configured, enabled, protocol: backend.protocol, minVersion: backend.minVersion,
+        level: backend.level, capabilities: { ...backend.capabilities }
+    };
+    const noCache = options.noCache === true;
+    const discovered = discoverExecutable(backendId, {
+        settings,
+        envOverride: options.envOverride,
+        allowEnv: options.allowEnv !== false,
+        searchPath: options.searchPath,
+        env: options.env
+    });
+    if (!discovered.path) {
+        return { ...base, available: false, version: null, reason: discovered.configuredPathInvalid || configured ? 'not_found' : 'not_configured' };
+    }
+    const key = cacheKey(backendId, discovered.path);
+    const now = Date.now();
+    if (!noCache) {
+        const hit = cache.get(key);
+        if (hit && now - hit.at < CACHE_TTL_MS) {
+            return { ...base, ...hit.value, configured, enabled, cached: true };
+        }
+    }
+    const versionInfo = await readVersion(discovered.path, { timeoutMs: options.timeoutMs, env: options.env, extraEnv: options.extraEnv });
+    let value;
+    if (!versionInfo.ok) {
+        value = { available: false, version: null, reason: versionInfo.code, detail: String(versionInfo.error || '').slice(0, 300) };
+    } else if (!registry.isVersionSupported(versionInfo.version)) {
+        value = { available: false, version: versionInfo.version, reason: 'version_too_old' };
+    } else {
+        value = {
+            available: true, version: versionInfo.version, reason: null,
+            versionUnverified: registry.isVersionUnverified(versionInfo.version)
+        };
+    }
+    cache.set(key, { at: now, value });
+    return { ...base, ...value, configured, enabled, cached: false };
+}
+
+module.exports = {
+    CACHE_TTL_MS,
+    PROBE_TIMEOUT_MS,
+    clearProbeCache,
+    parseVersion,
+    findOnPath,
+    discoverExecutable,
+    readVersion,
+    probeExternalBackend
+};

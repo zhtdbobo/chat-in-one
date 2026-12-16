@@ -237,6 +237,12 @@ function setupIpcHandlers() {
         if (settings && settings.agent && typeof settings.agent === 'object') {
             settings.agent = { version: 1, maxSteps: settings.agent.maxSteps };
         }
+        // v2.2 M1: external engine settings are projected — the executable path
+        // must never reach the renderer.
+        if (settings) {
+            try { settings.externalEngines = require('./store').publicExternalEngines(store); }
+            catch (_) { settings.externalEngines = { version: 1, codexCli: { configured: false, enabled: false } }; }
+        }
         return settings;
     });
 
@@ -332,6 +338,13 @@ function setupIpcHandlers() {
         const storedMcpServers = Array.isArray(oldSettings?.mcpServers) ? oldSettings.mcpServers : [];
         delete newSettings.mcpServers;
         newSettings.mcpServers = storedMcpServers;
+        // v2.2 M1: externalEngines is main-process owned too — the renderer's
+        // value (if any) is discarded and the stored section is restored.
+        delete newSettings.externalEngines;
+        const storeModule = require('./store');
+        newSettings.externalEngines = typeof storeModule.normalizeExternalEngines === 'function'
+            ? storeModule.normalizeExternalEngines(oldSettings?.externalEngines)
+            : (oldSettings?.externalEngines || { version: 1, codexCli: { executablePath: '', enabled: false, selectedAt: 0 } });
         store.set('settings', newSettings);
         return true;
     });
@@ -397,11 +410,157 @@ function setupIpcHandlers() {
     });
 
     // Stream Chat API (v2.1): every request goes through the Agent loop; legacy
-    // request flags are ignored.
+    // request flags are ignored. v2.2 M1: `backend:'codex-cli'` (whitelisted)
+    // is routed to the external backend; everything else stays on the builtin
+    // loop unchanged.
     onTrusted('send-message-stream', (event, requestData) => {
+        const requested = requestData && typeof requestData === 'object' ? requestData.backend : undefined;
+        if (requested != null && requested !== '' && requested !== 'builtin') {
+            const externalRegistry = require('./agent/external/backendRegistry');
+            if (externalRegistry.isExternalBackend(requested)) {
+                return require('./agent/external/run').handleExternalAgentRequest(event, requestData);
+            }
+            // Unknown backend ids must fail closed, never silently run builtin.
+            return require('./agent/external/run').handleExternalAgentRequest(event, requestData);
+        }
         return require('./agent/loop').handleAgentRequest(event, requestData);
     });
     handleTrusted('stop-stream', stopStream);
+
+    // ------------------------------------------------------------------
+    // v2.2 M1: external agent backends (all handleTrusted). The executable
+    // path is chosen only through a native dialog and stays in main-process
+    // settings; the renderer receives availability projections only.
+    // ------------------------------------------------------------------
+    handleTrusted('list-external-backends', async () => {
+        try {
+            const externalProbe = require('./agent/external/probe');
+            const externalRegistry = require('./agent/external/backendRegistry');
+            const externalSettings = require('./store').getExternalEngines(getStore());
+            const backends = [];
+            for (const backend of externalRegistry.listBackends()) {
+                const info = await externalProbe.probeExternalBackend(backend.id, { settings: externalSettings });
+                backends.push({
+                    id: info.id, name: info.name, configured: info.configured, enabled: info.enabled,
+                    available: info.available, version: info.version, minVersion: info.minVersion,
+                    protocol: info.protocol, reason: info.reason || null, level: info.level,
+                    capabilities: info.capabilities
+                });
+            }
+            return { ok: true, backends };
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '读取外部引擎失败', backends: [] };
+        }
+    });
+
+    handleTrusted('probe-external-backend', async (event, payload = {}) => {
+        try {
+            const externalRegistry = require('./agent/external/backendRegistry');
+            const backendId = payload?.backendId;
+            if (!externalRegistry.getBackend(backendId)) {
+                return { ok: false, code: 'external_backend_invalid', error: '未知的外部引擎' };
+            }
+            const info = await require('./agent/external/probe').probeExternalBackend(backendId, {
+                settings: require('./store').getExternalEngines(getStore()),
+                noCache: payload?.refresh === true
+            });
+            return {
+                ok: true, backendId: info.id, id: info.id, name: info.name,
+                configured: info.configured, enabled: info.enabled, available: info.available,
+                version: info.version, minVersion: info.minVersion, protocol: info.protocol,
+                reason: info.reason || null, level: info.level, capabilities: info.capabilities
+            };
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '探测外部引擎失败' };
+        }
+    });
+
+    handleTrusted('choose-external-engine-path', async (event, payload = {}) => {
+        try {
+            const externalRegistry = require('./agent/external/backendRegistry');
+            const backendId = payload?.backendId;
+            if (!externalRegistry.getBackend(backendId)) {
+                return { ok: false, code: 'external_backend_invalid', error: '未知的外部引擎' };
+            }
+            const win = event.sender?.getOwnerBrowserWindow?.() || null;
+            const result = await dialog.showOpenDialog(win, {
+                title: '选择外部引擎可执行文件',
+                properties: ['openFile'],
+                filters: [{ name: '可执行文件', extensions: ['exe', 'cmd', 'bat'] }]
+            });
+            if (!result || result.canceled || !result.filePaths || !result.filePaths.length) {
+                return { ok: false, canceled: true };
+            }
+            const candidate = String(result.filePaths[0] || '');
+            let stat = null;
+            try { stat = fs.statSync(candidate); } catch (_) { stat = null; }
+            if (!stat || !stat.isFile() || !path.isAbsolute(candidate)) {
+                return { ok: false, code: 'not_executable', error: '所选路径不是可执行文件' };
+            }
+            const saved = require('./store').setExternalEnginePath('codexCli', candidate, getStore());
+            if (!saved.ok) return saved;
+            require('./agent/external/probe').clearProbeCache();
+            return { ok: true, configured: saved.configured === true };
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '选择外部引擎失败' };
+        }
+    });
+
+    handleTrusted('clear-external-engine-path', (event, payload = {}) => {
+        try {
+            const externalRegistry = require('./agent/external/backendRegistry');
+            if (!externalRegistry.getBackend(payload?.backendId)) {
+                return { ok: false, code: 'external_backend_invalid', error: '未知的外部引擎' };
+            }
+            const result = require('./store').clearExternalEnginePath('codexCli', getStore());
+            require('./agent/external/probe').clearProbeCache();
+            return result;
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '清除外部引擎路径失败' };
+        }
+    });
+
+    handleTrusted('set-external-engine-enabled', (event, payload = {}) => {
+        try {
+            const externalRegistry = require('./agent/external/backendRegistry');
+            if (!externalRegistry.getBackend(payload?.backendId)) {
+                return { ok: false, code: 'external_backend_invalid', error: '未知的外部引擎' };
+            }
+            return require('./store').setExternalEngineEnabled('codexCli', payload?.enabled === true, getStore());
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '切换外部引擎状态失败' };
+        }
+    });
+
+    handleTrusted('test-external-engine', async (event, payload = {}) => {
+        const externalRegistry = require('./agent/external/backendRegistry');
+        const backendId = payload?.backendId;
+        if (!externalRegistry.getBackend(backendId)) {
+            return { ok: false, code: 'external_backend_invalid', error: '未知的外部引擎' };
+        }
+        const probeResult = await require('./agent/external/probe').probeExternalBackend(backendId, {
+            settings: require('./store').getExternalEngines(getStore()), noCache: true
+        });
+        if (!probeResult.available) {
+            return { ok: false, available: false, version: probeResult.version || null, stage: 'probe', code: probeResult.reason || 'probe_failed', message: probeResult.reason || '外部引擎不可用' };
+        }
+        // Optional initialize handshake (bounded); failures keep the probe result.
+        try {
+            const externalSettings = require('./store').getExternalEngines(getStore());
+            const discovered = require('./agent/external/probe').discoverExecutable(backendId, { settings: externalSettings });
+            if (!discovered.path) return { ok: false, available: false, version: probeResult.version || null, stage: 'spawn', code: 'not_found', message: '未找到可执行文件' };
+            const { createCodexAppServer } = require('./agent/external/codexAppServer');
+            const server = createCodexAppServer({ executablePath: discovered.path, onServerRequest: () => ({ error: { code: -32601, message: 'handshake only' } }) });
+            try {
+                await server.initialize({ name: 'chat-in-one', version: '2.2.0' });
+                return { ok: true, available: true, version: probeResult.version, stage: 'initialize' };
+            } finally {
+                try { await server.close(3000); } catch (_) { try { await server.killTree(); } catch (__) { /* ignore */ } }
+            }
+        } catch (error) {
+            return { ok: false, available: true, version: probeResult.version || null, stage: 'initialize', code: 'initialize_failed', message: String(error?.message || error).slice(0, 300) };
+        }
+    });
 
     // Agent API (main-process owned workspaces, approvals, run records)
     handleTrusted('agent-approval-response', (event, payload) => {

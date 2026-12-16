@@ -1,0 +1,268 @@
+// externalEngines.js - v2.2 M1 外部引擎设置页与按对话后端选择
+
+let externalBackends = [];
+let externalBound = false;
+
+function externalBackendStatusText(backend) {
+    if (!backend) return '未知';
+    if (backend.configured !== true) return '未配置';
+    if (backend.enabled !== true) return '已配置（未启用）';
+    if (backend.available !== true) {
+        const reason = backend.reason || 'unavailable';
+        const labels = {
+            not_configured: '未配置可执行文件',
+            not_found: '未找到可执行文件',
+            version_too_old: '版本过低（需要 ' + (backend.minVersion || '') + '）',
+            probe_timeout: '检测超时',
+            not_executable: '不是可执行文件',
+            probe_failed: '检测失败'
+        };
+        return '不可用：' + (labels[reason] || reason);
+    }
+    return '可用' + (backend.version ? '（' + backend.version + '）' : '');
+}
+
+function externalEngineLabel(backendId) {
+    const found = externalBackends.find(item => item.id === backendId);
+    return found ? found.name : '外部引擎';
+}
+
+async function refreshExternalBackends() {
+    try {
+        const result = await window.api.listExternalBackends();
+        externalBackends = result && Array.isArray(result.backends) ? result.backends : [];
+    } catch (_) {
+        externalBackends = [];
+    }
+    return externalBackends;
+}
+
+function renderExternalEngineSettings() {
+    const container = document.getElementById('external-engine-list');
+    if (!container) return;
+    container.innerHTML = '';
+    if (!externalBackends.length) {
+        const empty = document.createElement('div');
+        empty.className = 'external-engine-empty';
+        empty.textContent = '暂无外部引擎。';
+        container.appendChild(empty);
+        return;
+    }
+    for (const backend of externalBackends) {
+        const item = document.createElement('div');
+        item.className = 'external-engine-item';
+        item.dataset.backendId = backend.id;
+        const title = document.createElement('div');
+        title.className = 'external-engine-title';
+        const name = document.createElement('strong');
+        name.textContent = backend.name || backend.id;
+        const badge = document.createElement('span');
+        badge.className = 'external-engine-status';
+        badge.textContent = externalBackendStatusText(backend);
+        badge.dataset.state = backend.available ? 'available' : (backend.configured ? 'unavailable' : 'unconfigured');
+        title.append(name, badge);
+
+        const hint = document.createElement('p');
+        hint.className = 'external-engine-hint';
+        hint.textContent = backend.configured
+            ? '已选择可执行文件（路径只在主进程保存）。版本基线 ' + (backend.minVersion || '') + '。'
+            : '尚未选择 Codex CLI 可执行文件；选择后需测试连接并启用。';
+
+        const actions = document.createElement('div');
+        actions.className = 'external-engine-actions';
+        const chooseBtn = document.createElement('button');
+        chooseBtn.type = 'button';
+        chooseBtn.className = 'btn btn-ghost btn-sm external-engine-choose';
+        chooseBtn.textContent = backend.configured ? '重新选择可执行文件…' : '选择可执行文件…';
+        chooseBtn.addEventListener('click', () => void chooseExternalEnginePath(backend.id));
+
+        const testBtn = document.createElement('button');
+        testBtn.type = 'button';
+        testBtn.className = 'btn btn-ghost btn-sm external-engine-test';
+        testBtn.textContent = '测试连接';
+        testBtn.disabled = backend.configured !== true;
+        testBtn.addEventListener('click', () => void testExternalEngine(backend.id, item));
+
+        const clearBtn = document.createElement('button');
+        clearBtn.type = 'button';
+        clearBtn.className = 'btn btn-ghost btn-sm external-engine-clear';
+        clearBtn.textContent = '清除';
+        clearBtn.disabled = backend.configured !== true;
+        clearBtn.addEventListener('click', () => void clearExternalEnginePath(backend.id));
+
+        const enabledLabel = document.createElement('label');
+        enabledLabel.className = 'external-engine-enabled';
+        const enabledInput = document.createElement('input');
+        enabledInput.type = 'checkbox';
+        enabledInput.className = 'external-engine-enabled-input';
+        enabledInput.checked = backend.enabled === true;
+        enabledInput.disabled = backend.configured !== true;
+        enabledInput.addEventListener('change', () => void setExternalEngineEnabled(backend.id, enabledInput.checked));
+        enabledLabel.append(enabledInput, document.createTextNode(' 启用该外部引擎'));
+
+        actions.append(chooseBtn, testBtn, clearBtn, enabledLabel);
+        const result = document.createElement('div');
+        result.className = 'external-engine-result';
+        result.setAttribute('role', 'status');
+        result.setAttribute('aria-live', 'polite');
+        item.append(title, hint, actions, result);
+        container.appendChild(item);
+    }
+}
+
+async function initExternalEngineSettings() {
+    if (!externalBound) {
+        externalBound = true;
+    }
+    await refreshExternalBackends();
+    renderExternalEngineSettings();
+}
+
+async function chooseExternalEnginePath(backendId) {
+    try {
+        const result = await window.api.chooseExternalEnginePath({ backendId });
+        if (result && result.canceled) return;
+        if (!result || result.ok !== true) {
+            if (typeof showNotification === 'function') showNotification((result && result.error) || '选择可执行文件失败', 'error');
+            return;
+        }
+        await initExternalEngineSettings();
+        if (typeof showNotification === 'function') showNotification('已保存外部引擎路径（仅主进程可见）', 'success', 3000);
+    } catch (error) {
+        if (typeof showNotification === 'function') showNotification('选择失败：' + (error && error.message ? error.message : error), 'error');
+    }
+}
+
+async function clearExternalEnginePath(backendId) {
+    try {
+        const result = await window.api.clearExternalEnginePath({ backendId });
+        if (!result || result.ok !== true) {
+            if (typeof showNotification === 'function') showNotification((result && result.error) || '清除失败', 'error');
+            return;
+        }
+        await initExternalEngineSettings();
+    } catch (error) {
+        if (typeof showNotification === 'function') showNotification('清除失败：' + (error && error.message ? error.message : error), 'error');
+    }
+}
+
+async function setExternalEngineEnabled(backendId, enabled) {
+    try {
+        const result = await window.api.setExternalEngineEnabled({ backendId, enabled: enabled === true });
+        if (!result || result.ok !== true) {
+            if (typeof showNotification === 'function') {
+                showNotification(result && result.code === 'not_configured' ? '请先选择可执行文件再启用' : ((result && result.error) || '切换失败'), 'warning', 4000);
+            }
+        }
+        await initExternalEngineSettings();
+        if (typeof Agent !== 'undefined' && typeof Agent.syncHeader === 'function') Agent.syncHeader();
+    } catch (error) {
+        if (typeof showNotification === 'function') showNotification('切换失败：' + (error && error.message ? error.message : error), 'error');
+    }
+}
+
+async function testExternalEngine(backendId, item) {
+    const out = item && item.querySelector ? item.querySelector('.external-engine-result') : null;
+    if (out) { out.textContent = '测试中…'; out.className = 'external-engine-result'; }
+    try {
+        const result = await window.api.testExternalEngine({ backendId });
+        const ok = !!(result && result.ok === true);
+        const text = ok
+            ? '连接成功 · 版本 ' + (result.version || '未知') + ' · 握手 ' + (result.stage || 'initialize')
+            : '连接失败：' + ((result && (result.message || result.code)) || '未知错误');
+        if (out) { out.textContent = text; out.className = 'external-engine-result ' + (ok ? 'ok' : 'fail'); }
+        await initExternalEngineSettings();
+    } catch (error) {
+        if (out) { out.textContent = '测试失败：' + (error && error.message ? error.message : error); out.className = 'external-engine-result fail'; }
+    }
+}
+
+// --- per-chat backend selection ---------------------------------------------
+
+function currentChatBackend() {
+    const chat = (state.chats || []).find(item => item && item.id === state.currentChatId);
+    return chat && chat.backend === 'codex-cli' ? 'codex-cli' : 'builtin';
+}
+
+// Switch the current chat backend. Empty chats switch immediately; chats with
+// messages need confirmation because the old transcript stays builtin-only.
+function selectChatBackend(backendId, options = {}) {
+    const chat = (state.chats || []).find(item => item && item.id === state.currentChatId);
+    if (!chat) return false;
+    if (chat.legacyComparison) {
+        if (typeof showNotification === 'function') showNotification('旧对比记录为只读，不能切换引擎。', 'info', 4000);
+        return false;
+    }
+    const target = backendId === 'codex-cli' ? 'codex-cli' : 'builtin';
+    if ((chat.backend || 'builtin') === target) return true;
+    if (typeof isChatBusy === 'function' && isChatBusy()) {
+        if (typeof showNotification === 'function') showNotification('任务运行中，结束后才能切换引擎。', 'warning', 4000);
+        return false;
+    }
+    const apply = () => {
+        chat.backend = target;
+        // Old external thread must not be reused after a backend switch.
+        if (target === 'builtin') delete chat.externalThreads;
+        if (typeof saveChats === 'function') { try { void saveChats(); } catch (_) {} }
+        if (typeof Agent !== 'undefined' && typeof Agent.syncHeader === 'function') Agent.syncHeader();
+        if (typeof AgentUi !== 'undefined' && typeof AgentUi.syncPermissionUi === 'function') AgentUi.syncPermissionUi();
+        if (typeof renderChatList === 'function') renderChatList();
+        if (typeof showNotification === 'function') {
+            showNotification(target === 'codex-cli' ? '本对话已切换到外部引擎（Codex）' : '本对话已切换到内置 Agent', 'info', 3000);
+        }
+        return true;
+    };
+    const hasMessages = Array.isArray(chat.messages) && chat.messages.length > 0;
+    if (!hasMessages || options.confirmed === true) return apply();
+    const message = target === 'codex-cli'
+        ? '切换到外部引擎（Codex）？\n\n已有消息会保留为历史；外部引擎从新会话开始，不接收本客户端的历史与工具配置，也不会使用本客户端的 API Key。'
+        : '切换回内置 Agent？\n\n已有消息会保留为历史；后续消息由内置 Agent 处理。';
+    if (typeof showConfirmDialog === 'function') {
+        showConfirmDialog(message, () => { void selectChatBackend(target, { confirmed: true }); }, null, { confirmText: '切换' });
+        return true;
+    }
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function' && window.confirm(message)) return apply();
+    return false;
+}
+
+// Failure fallback: explicitly retry the last user message with the builtin
+// Agent. The failed external assistant message (and the user message it
+// answered) are removed so the retry does not duplicate the transcript; the
+// external engine's side effects are never replayed.
+function retryWithBuiltinAgent() {
+    const chat = (state.chats || []).find(item => item && item.id === state.currentChatId);
+    if (!chat) return false;
+    let lastUserIndex = -1;
+    for (let i = chat.messages.length - 1; i >= 0; i--) {
+        if (chat.messages[i] && chat.messages[i].role === 'user') { lastUserIndex = i; break; }
+    }
+    if (lastUserIndex < 0) return false;
+    const lastUser = chat.messages[lastUserIndex];
+    const text = typeof lastUser.content === 'string'
+        ? lastUser.content
+        : (lastUser.content && typeof lastUser.content.content === 'string' ? lastUser.content.content : '');
+    chat.messages.splice(lastUserIndex);
+    chat.backend = 'builtin';
+    delete chat.externalThreads;
+    if (typeof saveChats === 'function') { try { void saveChats(); } catch (_) {} }
+    if (typeof Agent !== 'undefined' && typeof Agent.syncHeader === 'function') Agent.syncHeader();
+    if (typeof AgentUi !== 'undefined' && typeof AgentUi.syncPermissionUi === 'function') AgentUi.syncPermissionUi();
+    syncExternalFallback();
+    if (typeof renderMessages === 'function') renderMessages(chat.messages);
+    if (typeof messageInput !== 'undefined' && messageInput) messageInput.value = text || '';
+    if (typeof showNotification === 'function') showNotification('已切换为内置 Agent 并恢复输入；请确认后重新发送（外部引擎已执行的操作不会重放）。', 'info', 6000);
+    return true;
+}
+
+// Show the "retry with builtin Agent" entry when the last assistant message
+// failed while running on an external backend.
+function syncExternalFallback() {
+    const banner = document.getElementById('agent-external-fallback');
+    if (!banner) return;
+    const chat = (state.chats || []).find(item => item && item.id === state.currentChatId);
+    const messages = chat && Array.isArray(chat.messages) ? chat.messages : [];
+    const last = messages.length ? messages[messages.length - 1] : null;
+    const externalFailed = !!(last && last.role === 'assistant' && last.status === 'error'
+        && last.agent && last.agent.backend && last.agent.backend !== 'builtin');
+    banner.hidden = !externalFailed || !!(chat && chat.legacyComparison);
+}

@@ -45,6 +45,17 @@ function cloneWorkspace(workspace) {
     };
 }
 
+// v2.2: bounded external-backend metadata for run headers. Only known fields
+// are persisted; nothing here is user-supplied free text beyond ids/versions.
+function cloneExternal(external) {
+    if (!external || typeof external !== 'object') return null;
+    const out = {};
+    for (const key of ['backend', 'protocol', 'threadId', 'model', 'backendVersion', 'startedWith', 'level']) {
+        if (external[key] != null && external[key] !== '') out[key] = String(external[key]).slice(0, 200);
+    }
+    return Object.keys(out).length ? out : null;
+}
+
 function summarizeArgs(args) {
     const out = {};
     if (!args || typeof args !== 'object' || Array.isArray(args)) return out;
@@ -524,6 +535,9 @@ class RunStore {
             permissionMode: input.permissionMode || 'standard',
             permissionModeGrantId: input.permissionModeGrantId ? String(input.permissionModeGrantId) : null,
             permissionModeConfirmedAt: Number(input.permissionModeConfirmedAt) || null,
+            // v2.2: optional external-backend metadata (absent for builtin runs).
+            ...(input.backend && input.backend !== 'builtin' ? { backend: String(input.backend) } : {}),
+            ...(input.external && typeof input.external === 'object' ? { external: cloneExternal(input.external) } : {}),
             ...(input.continuationOf ? { continuationOf: String(input.continuationOf) } : {})
         };
         this.activeRunIds.add(header.runId);

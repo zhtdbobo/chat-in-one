@@ -266,6 +266,9 @@ function syncMcpSelector() {
     if (!control) return;
     const chat = (state.chats || []).find(item => item && item.id === state.currentChatId) || null;
     if (!chat || chat.legacyComparison) { control.hidden = true; return; }
+    // v2.2 M1 (PRD §14): external engine chats hide the per-chat MCP selector —
+    // the external engine manages its own tools, chat-in-one MCP is not forwarded.
+    if (chat.backend === 'codex-cli') { control.hidden = true; return; }
     control.hidden = false;
     const enabled = (mcpSelectorServers || []).filter(s => s && s.enabled !== false);
     const ids = new Set(enabled.map(s => String(s.id)));

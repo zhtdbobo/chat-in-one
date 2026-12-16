@@ -462,6 +462,9 @@ function openSettings() {
     if (typeof initMCPSettings === 'function') {
         initMCPSettings();
     }
+    if (typeof initExternalEngineSettings === 'function') {
+        void initExternalEngineSettings();
+    }
 
     renderProvidersSidebar();
     renderProviderDetail();

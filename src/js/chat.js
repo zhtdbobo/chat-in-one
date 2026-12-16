@@ -218,6 +218,7 @@ function switchChat(chatId) {
         renderMessages(chat.messages);
         if (typeof Agent !== 'undefined' && typeof Agent.syncHeader === 'function') Agent.syncHeader();
         if (typeof syncMcpSelector === 'function') { try { syncMcpSelector(); } catch (_) {} }
+        if (typeof syncExternalFallback === 'function') { try { syncExternalFallback(); } catch (_) {} }
         if (typeof AgentUi !== 'undefined' && typeof AgentUi.syncRecoveryBanner === 'function') {
             try { AgentUi.syncRecoveryBanner(); } catch (error) { console.error('AgentUi.syncRecoveryBanner failed:', error); }
         }
@@ -990,8 +991,23 @@ function sendMessage() {
     if (skill?.prompt) finalSystemPrompt = skill.prompt;
     const [providerId, modelName] = String(chat.model || '').split('|');
     const provider = (state.settings.providers || []).find(p => p.id === providerId);
+    // v2.2 M1: an external backend chat does not use chat-in-one credentials,
+    // history or tools; it only forwards the current user text plus the
+    // whitelisted backend id and the workspace id.
+    const chatBackend = (typeof Agent !== 'undefined' && typeof Agent.getChatBackend === 'function')
+        ? Agent.getChatBackend(chat) : 'builtin';
     let request;
     try {
+        if (chatBackend === 'codex-cli') {
+            request = {
+                requestId: generateId(), chatId: chat.id,
+                backend: 'codex-cli',
+                providerId: providerId || '', modelName: modelName || '',
+                messages: [{ role: 'user', content: messageContent }],
+                workspaceId: workspace ? workspace.id : (chat.workspaceId || null),
+                permissionMode: (typeof Agent.getPermissionMode === 'function' ? Agent.getPermissionMode(chat) : 'standard') === 'readonly' ? 'readonly' : 'standard'
+            };
+        } else {
         if (!provider || !modelName || !provider.endpoint || !provider.apiKey) {
             throw new Error('请先配置当前模型的服务商、API Key 和模型 ID。');
         }
@@ -1014,6 +1030,7 @@ function sendMessage() {
             ...Object.fromEntries(['temperature', 'top_p'].filter(key => overrides[key] !== undefined).map(key => [key, overrides[key]])),
             ...Agent.buildRequestFields(chat, provider, modelName, { agentRunRefs: prepared.runRefs || [] })
         };
+        }
     } catch (error) {
         showNotification(error.message, 'error', 6000);
         return;

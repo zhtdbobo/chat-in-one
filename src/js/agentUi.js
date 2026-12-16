@@ -376,6 +376,7 @@ const AgentUi = {
                     const result = originalSync.apply(this, args);
                     try { AgentUi.syncInputHint(); } catch (_) {}
                     try { AgentUi.syncRecoveryBanner(); } catch (_) {}
+                    try { if (typeof syncExternalFallback === 'function') syncExternalFallback(); } catch (_) {}
                     return result;
                 } finally {
                     AgentUi._wrappingSync = false;
@@ -621,15 +622,27 @@ const AgentUi = {
             }
             mode = 'standard';
         }
+        // v2.2 M1: external engines never run full-auto; downgrade the view.
+        if (mode === 'full-auto' && chat.backend === 'codex-cli') {
+            this.setChatPermissionMode(chat, 'standard');
+            if (typeof Agent !== 'undefined' && typeof Agent.clearPermissionMode === 'function') {
+                try { void Agent.clearPermissionMode(chat.id); } catch (_) {}
+            }
+            mode = 'standard';
+        }
         if (select) {
             if (select.value !== mode) select.value = mode;
             const fullOption = select.querySelector('option[value="full-auto"]');
+            // v2.2 M1: external backends never get full-auto.
+            const externalBackend = chat && chat.backend === 'codex-cli';
             if (fullOption) {
-                fullOption.disabled = !hasWorkspace;
-                fullOption.textContent = hasWorkspace ? '全自动' : '全自动（需先选工作区）';
+                fullOption.disabled = !hasWorkspace || externalBackend;
+                fullOption.textContent = externalBackend
+                    ? '全自动（外部引擎不支持）'
+                    : (hasWorkspace ? '全自动' : '全自动（需先选工作区）');
             }
             select.setAttribute('aria-label', 'Agent 权限档位：' + (mode === 'readonly' ? '只读' : mode === 'full-auto' ? '全自动' : '标准（默认）'));
-            select.title = hasWorkspace ? '' : '未选择工作区时不能使用全自动';
+            select.title = externalBackend ? '外部引擎不支持全自动权限' : (hasWorkspace ? '' : '未选择工作区时不能使用全自动');
         }
         if (banner) banner.hidden = !(chat && mode === 'full-auto');
         if (chatArea) chatArea.dataset.permissionMode = mode;

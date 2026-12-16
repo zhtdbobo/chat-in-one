@@ -111,6 +111,7 @@
             <header class="chat-header">
                 <div class="chat-title" id="current-chat-title" style="flex: 1;">新建对话</div>
                 <div class="agent-header-controls" id="agent-header-controls">
+                    <span class="agent-backend-badge" id="agent-backend-badge" hidden title="本对话使用的执行引擎">内置 Agent</span>
                     <button type="button" class="agent-workspace-chip" id="agent-workspace-chip" style="display: none;" title="选择工作区">
                         <i class="ph ph-folder"></i>
                         <span id="agent-workspace-name">选择工作区</span>
@@ -206,6 +207,12 @@
                         <button type="button" class="agent-input-hint-primary" id="agent-input-use-default-btn">使用默认工作区</button>
                         <button type="button" class="agent-link-btn" id="agent-input-choose-btn">选择其他工作区…</button>
                         <button type="button" class="agent-link-btn" id="agent-input-skip-btn" hidden>继续仅对话（不用工具）</button>
+                    </div>
+
+                    <div class="agent-external-fallback" id="agent-external-fallback" hidden>
+                        <i class="ph ph-warning-circle" aria-hidden="true"></i>
+                        <span>外部引擎本次执行失败；本客户端不会重放它已执行的操作。</span>
+                        <button type="button" class="agent-input-hint-primary" id="agent-external-fallback-retry">改用自带 Agent 重试</button>
                     </div>
 
                     <!-- Row 1: Input and Send -->
@@ -486,6 +493,10 @@
                         <i class="ph ph-cube"></i>
                         <span>MCP 服务器</span>
                     </div>
+                    <div class="settings-tab" data-tab="tab-external">
+                        <i class="ph ph-plugs-connected"></i>
+                        <span>外部引擎</span>
+                    </div>
                 </div>
 
                 <div class="settings-panel">
@@ -578,6 +589,18 @@
                             <div id="mcp-servers-container">
                                 <!-- MCP servers will be listed here -->
                             </div>
+                        </div>
+
+                        <!-- v2.2 M1: external engine tab -->
+                        <div id="tab-external" class="tab-pane">
+                            <div class="settings-section-title">外部引擎（实验性）</div>
+                            <p class="external-engine-note">
+                                外部引擎是本机独立程序（当前支持 Codex CLI app-server），使用它自己的登录与配置，
+                                不使用本客户端的服务商 API Key。外部引擎拥有当前用户权限，沙箱只限制写入效果，不保证读取范围；请仅在可信仓库使用。
+                            </p>
+                            <div id="external-engine-list" class="external-engine-list"></div>
+                            <p class="external-engine-note">外部模式暂不支持全自动权限；工具与审批由外部引擎自行管理，本客户端不展示其步骤与审批。</p>
+                            <p class="external-engine-note">外部引擎对话不支持「继续执行」（无断点续跑）；中断后请直接发送新消息，由外部引擎在同一会话中继续。外部模式下按对话 MCP 选择器隐藏（外部引擎使用其自身工具配置）。</p>
                         </div>
 
                     </form>
@@ -712,6 +735,7 @@
     <script src="src/js/ui.js"></script>
     <script src="src/js/settings.js"></script>
     <script src="src/js/mcp.js"></script>
+    <script src="src/js/externalEngines.js"></script>
     <script src="src/js/export.js"></script>
     <script src="renderer.js"></script>
 </body>

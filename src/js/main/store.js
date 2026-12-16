@@ -44,6 +44,99 @@ function getAgentSettings() {
     return normalizeAgentSettings(getStore()?.get('settings')?.agent);
 }
 
+// v2.2 M1: settings.externalEngines is main-process owned. The executable path
+// never leaves the main process; the renderer only sees a projection.
+const DEFAULT_EXTERNAL_ENGINES = Object.freeze({
+    version: 1,
+    codexCli: Object.freeze({ executablePath: '', enabled: false, selectedAt: 0 })
+});
+
+function defaultExternalEngines() {
+    return { version: 1, codexCli: { executablePath: '', enabled: false, selectedAt: 0 } };
+}
+
+function normalizeExternalEngines(raw) {
+    const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const codex = source.codexCli && typeof source.codexCli === 'object' && !Array.isArray(source.codexCli) ? source.codexCli : {};
+    return {
+        version: 1,
+        codexCli: {
+            executablePath: typeof codex.executablePath === 'string' ? codex.executablePath : '',
+            enabled: codex.enabled === true,
+            selectedAt: Number(codex.selectedAt) || 0
+        }
+    };
+}
+
+function getExternalEngines(storeOverride) {
+    try {
+        const store = storeOverride || getStore();
+        return normalizeExternalEngines(store?.get('settings')?.externalEngines);
+    } catch (_) {
+        return defaultExternalEngines();
+    }
+}
+
+// Renderer-safe projection: no path, no args, no env.
+function publicExternalEngines(storeOverride) {
+    const external = getExternalEngines(storeOverride);
+    return {
+        version: external.version,
+        codexCli: {
+            configured: !!external.codexCli.executablePath,
+            enabled: external.codexCli.enabled === true
+        }
+    };
+}
+
+// Atomic write of one backend's executable path (main process only).
+// `storeOverride` lets IPC pass the store it already resolved (keeps unit tests
+// able to inject a fake store without touching module internals).
+function setExternalEnginePath(backendKey, executablePath, storeOverride) {
+    const store = storeOverride || getStore();
+    if (!store) return { ok: false, code: 'store_unavailable' };
+    const settings = JSON.parse(JSON.stringify(store.get('settings') || {}));
+    const external = normalizeExternalEngines(settings.externalEngines);
+    if (backendKey === 'codexCli') {
+        external.codexCli.executablePath = typeof executablePath === 'string' ? executablePath : '';
+        external.codexCli.selectedAt = Date.now();
+        if (!external.codexCli.executablePath) external.codexCli.enabled = false;
+    } else {
+        return { ok: false, code: 'invalid_backend' };
+    }
+    settings.externalEngines = external;
+    store.set('settings', settings);
+    return { ok: true, configured: !!external.codexCli.executablePath, enabled: external.codexCli.enabled };
+}
+
+function setExternalEngineEnabled(backendKey, enabled, storeOverride) {
+    const store = storeOverride || getStore();
+    if (!store) return { ok: false, code: 'store_unavailable' };
+    const settings = JSON.parse(JSON.stringify(store.get('settings') || {}));
+    const external = normalizeExternalEngines(settings.externalEngines);
+    if (backendKey !== 'codexCli') return { ok: false, code: 'invalid_backend' };
+    if (enabled === true && !external.codexCli.executablePath) {
+        return { ok: false, code: 'not_configured' };
+    }
+    external.codexCli.enabled = enabled === true;
+    settings.externalEngines = external;
+    store.set('settings', settings);
+    return { ok: true, enabled: external.codexCli.enabled };
+}
+
+function clearExternalEnginePath(backendKey, storeOverride) {
+    const store = storeOverride || getStore();
+    if (!store) return { ok: false, code: 'store_unavailable' };
+    const settings = JSON.parse(JSON.stringify(store.get('settings') || {}));
+    const external = normalizeExternalEngines(settings.externalEngines);
+    if (backendKey !== 'codexCli') return { ok: false, code: 'invalid_backend' };
+    external.codexCli.executablePath = '';
+    external.codexCli.enabled = false;
+    settings.externalEngines = external;
+    store.set('settings', settings);
+    return { ok: true, configured: false, enabled: false };
+}
+
 function protectApiKey(apiKey) {
     const value = String(apiKey || '');
     if (!value || value.startsWith(ENCRYPTED_API_KEY_PREFIX)) return value;
@@ -186,7 +279,10 @@ async function initStore() {
         ],
         // PB-A4: no default third-party MCP server is installed or spawned
         // automatically. Users explicitly configure servers via the main process.
-        mcpServers: []
+        mcpServers: [],
+        // v2.2 M1: external engine settings are main-process owned (path never
+        // leaves the main process; renderer gets a projection only).
+        externalEngines: defaultExternalEngines()
     };
 
     try {
@@ -242,6 +338,19 @@ async function initStore() {
     if (!currentSettings.skills || currentSettings.skills.length === 0) {
         currentSettings.skills = defaultSettings.skills;
         settingsChanged = true;
+    }
+
+    // v2.2 M1: lazily add the main-process owned external engine section. An
+    // existing value is normalized but never rewritten with a different path.
+    if (!currentSettings.externalEngines || typeof currentSettings.externalEngines !== 'object' || Array.isArray(currentSettings.externalEngines)) {
+        currentSettings.externalEngines = defaultExternalEngines();
+        settingsChanged = true;
+    } else {
+        const normalized = normalizeExternalEngines(currentSettings.externalEngines);
+        if (JSON.stringify(normalized) !== JSON.stringify(currentSettings.externalEngines)) {
+            currentSettings.externalEngines = normalized;
+            settingsChanged = true;
+        }
     }
 
     // Agent settings: only fill missing keys, never overwrite user values.
@@ -302,5 +411,13 @@ module.exports = {
     resolveStoredProvider,
     DEFAULT_AGENT_SETTINGS,
     normalizeAgentSettings,
-    getAgentSettings
+    getAgentSettings,
+    DEFAULT_EXTERNAL_ENGINES,
+    defaultExternalEngines,
+    normalizeExternalEngines,
+    getExternalEngines,
+    publicExternalEngines,
+    setExternalEnginePath,
+    setExternalEngineEnabled,
+    clearExternalEnginePath
 };

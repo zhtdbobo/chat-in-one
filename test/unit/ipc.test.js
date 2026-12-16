@@ -231,8 +231,10 @@ describe('IPC Module', () => {
         const result = handler(trustedEvent, newSettings);
 
         // p1 and p2 should have their keys restored from old settings; p3 should keep its new key
+        // v2.2 M1: externalEngines is main-process owned and restored on save.
         expect(getStore().set).toHaveBeenCalledWith('settings', {
             mcpServers: [],
+            externalEngines: { version: 1, codexCli: { executablePath: '', enabled: false, selectedAt: 0 } },
             providers: [
                 { id: 'p1', name: 'Provider 1', apiKey: 'real-key-1' },
                 { id: 'p2', name: 'Provider 2', apiKey: 'real-key-2' },

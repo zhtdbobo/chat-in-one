@@ -290,6 +290,19 @@ function setupEvents() {
             if (typeof Agent !== 'undefined' && typeof Agent.continueOnlyChatForCurrentChat === 'function') Agent.continueOnlyChatForCurrentChat();
             return;
         }
+        if (target.closest('#agent-external-fallback-retry')) {
+            event.preventDefault();
+            if (typeof retryWithBuiltinAgent === 'function') retryWithBuiltinAgent();
+            return;
+        }
+        if (target.closest('#agent-backend-badge')) {
+            event.preventDefault();
+            // Toggle between builtin and codex-cli for the current chat.
+            if (typeof selectChatBackend === 'function') {
+                selectChatBackend(currentChatBackend() === 'codex-cli' ? 'builtin' : 'codex-cli');
+            }
+            return;
+        }
         if (target.closest('#agent-workspace-remove-cancel')) {
             event.preventDefault();
             if (typeof Agent !== 'undefined' && typeof Agent.closeRemoveWorkspaceConfirm === 'function') Agent.closeRemoveWorkspaceConfirm();

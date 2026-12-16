@@ -1,0 +1,92 @@
+# chat-in-one v2.2 里程碑 M1：外部 Agent 后端骨架（Codex CLI app-server）实施记录
+
+- 日期：2026-12-16/17
+- 基线：v2.1.1（HEAD `78f0b19`），未提交工作树
+- 依据：`docs/agent-v2.2-arch.md` §2（外部引擎后端架构）、§5（数据兼容）、§8（M1 范围）；`docs/agent-v2.2-external-harness-arch.md` §1.2（Codex app-server 协议事实）、§3.1–§3.9
+- 范围：**仅 M1**。未做 M2（`eventMap` 结构化事件映射、`approvalBridge` 审批桥）与 M3（todo、审批打磨）
+
+## 1. 新增模块（`src/js/main/agent/external/`）
+
+| 文件 | 职责 |
+|---|---|
+| `backendRegistry.js` | 后端目录（仅 `codex-cli`）、能力声明、`normalizeBackendId`/`isExternalBackend`、权限档映射（外部只 `readonly`/`standard`，`full-auto` → `standard` + `unsupportedFullAuto`）、`codexPolicyFor`（readonly→`read-only`+`never`，standard→`read-only`+`on-request`）、版本比较/最低版本 `0.147.0`/同主次版本校验、`validateSelection`、固定参数 `['app-server','--listen','stdio://']` |
+| `probe.js` | 可执行文件发现（已配置 path → `CHAT_IN_ONE_CODEX_BIN`（可关）→ `PATH`+`PATHEXT` → 常见安装位置）、`--version` 解析（5s 超时）、60s 内存缓存（`clearProbeCache`）、`reason` 码 `not_configured/not_found/version_too_old/probe_timeout/probe_failed`、`versionUnverified` |
+| `processHost.js` | spawn（`.cmd/.bat` 走 `cmd.exe /d /s /c` + 外层引号，`windowsHide`）、JSONL 逐行分帧（半行/CRLF/多行）、单行 8MB 上限、坏行计数回调、stderr 32KB 环形缓冲、`writeLine`（drain 语义）、`killTree`（Windows `taskkill /T /F`）、`close(graceMs)`、`runCapture`（`--version` 用）、`buildMinimalEnvironment` 白名单（不继承 `CHAT_IN_ONE_*`/`OPENAI_API_KEY`/任意密钥；`CODEX_HOME` 仅在父进程已有时透传） |
+| `jsonRpcClient.js` | 自增 id 请求-响应关联（乱序响应 OK）、超时、错误响应映射 `external_rpc_error`、通知分发、服务端请求回调（未知/未处理 → `-32601` fail-closed，不挂起）、`close` 拒绝所有 pending |
+| `codexAppServer.js` | `initialize`（15s）/`thread/start`（20s）/`thread/resume`（20s）/`turn/start`（20s）/`turn/interrupt`（5s）/`close` 封装，固定 app-server 参数 |
+| `run.js` | `handleExternalAgentRequest()`：校验（后端白名单/已配置/已启用/工作区/并发上限/同对话单 run）→ 权限映射（full-auto 降级 + notice）→ 探活（缓存）→ spawn → initialize → `thread/resume`（失败回退 `thread/start` + notice）→ `turn/start` → L1 文本流 → 终态（`stream-end`/`stream-error`）→ `run-end`；`turn/interrupt` + 杀树；空闲看门狗（默认 180s，`CHAT_IN_ONE_STREAM_IDLE_TIMEOUT_MS`）；全局并发上限（默认 3，`CHAT_IN_ONE_EXTERNAL_MAX_RUNS`）；`activeExternalRuns` 注册到 `loop.registerExternalRunShutdown` |
+
+复用（未改内部逻辑）：`agent/events.js createAgentEmitter`、`agent/session.js RunStore`（`createRun` 新增可选 `backend`/`external`）、`agent/workspaces.js resolveWorkspace`、`agent/permissionState.js`、`agent/loop.js` 的 `activeChatControllers` 守卫（新增 `isChatControllerActive`/`acquireChatController`/`releaseChatController` 导出）。
+
+## 2. 配置与存储
+
+- `settings.externalEngines`（主进程独占）：`{ version:1, codexCli:{ executablePath, enabled, selectedAt } }`。
+  - `store.js`：`defaultExternalEngines/normalizeExternalEngines/getExternalEngines/publicExternalEngines/setExternalEnginePath/setExternalEngineEnabled/clearExternalEnginePath`；`initStore` 懒补齐并归一化（不重写已有路径）。
+  - `get-settings`：只下发投影 `{ version:1, codexCli:{ configured, enabled } }`，**永不含路径**。
+  - `save-settings`：渲染层提交的 `externalEngines` 一律丢弃并按 store 归一化回填（与 `mcpServers` 同口径）。
+  - 路径只能由 `choose-external-engine-path` 的原生 `showOpenDialog({properties:['openFile']})` 写入；校验绝对路径 + `statSync().isFile()`；返回 `{ok, configured}` 不含路径。
+
+## 3. IPC / preload / 路由
+
+新增全部 `handleTrusted`：
+
+| channel | 说明 |
+|---|---|
+| `list-external-backends` | `{ok, backends:[{id,name,configured,enabled,available,version,minVersion,protocol,reason,level,capabilities}]}`（无路径） |
+| `probe-external-backend` | `{backendId, refresh?}` → 单后端投影 |
+| `choose-external-engine-path` | `{backendId}` → 原生对话框 → `{ok, configured}` |
+| `clear-external-engine-path` | `{backendId}` → `{ok, configured:false, enabled:false}` |
+| `set-external-engine-enabled` | `{backendId, enabled}` → `{ok, enabled}`（未配置时 `not_configured`） |
+| `test-external-engine` | `{backendId}` → 探活 + 一次 `initialize` 握手 → `{ok, available, version, stage}` |
+
+`send-message-stream` 路由：`backend` 缺省/`'builtin'` → `agent/loop.handleAgentRequest`（原样）；`backend === 'codex-cli'` → `agent/external/run.handleExternalAgentRequest`；**未知 backend id 也走外部 handler**（fail-closed，返回 `external_backend_invalid`），绝不静默回落内置。
+
+preload 新增：`listExternalBackends`、`probeExternalBackend`、`chooseExternalEnginePath`、`clearExternalEnginePath`、`setExternalEngineEnabled`、`testExternalEngine`。
+
+## 4. 渲染层最小接线
+
+- `chat.backend`（`'builtin'` 缺省 / `'codex-cli'`）；`chat.externalThreads` 预留（切换后端/失败回退时清除）。
+- `chat.js sendMessage`：外部对话只发 `{ requestId, chatId, backend:'codex-cli', providerId, modelName, messages:[当前用户消息], workspaceId, permissionMode }`，**不**构造内置 transcript、不带 `mcpServerIds`/`agentRunRefs`/`modelCapabilities`/`systemPrompt`；也不要求配置 chat-in-one 服务商。
+- `agent.js`：`getChatBackend(chat)`；`buildRequestFields` 对外部对话只输出 `backend`+`workspaceId`+收紧后的 `permissionMode`；`handleEvent('agent-run-start')` 读 `backend/external` 并把 `maxSteps` 置 null；`buildSummary` 追加 `backend`/`external{threadId,model,level}`；`statusText` 外部显示「外部引擎 · L1」而非步骤计数；`syncHeader` 维护 `#agent-backend-badge`（内置 Agent / Codex（L1），点击切换）。
+- `agentUi.js`：外部对话权限选择器禁用「全自动（外部引擎不支持）」；`full-auto` 状态自动回退 standard；`syncExternalFallback` 挂在 `Agent.syncHeader` 包装里。
+- 新增 `src/js/externalEngines.js`：设置页「外部引擎」页签（引擎名/检测状态/版本、选择可执行文件、测试连接、清除、启用开关、说明文案）、`selectChatBackend`（空对话直接切；有消息弹确认；运行中拒绝；切回内置清 `externalThreads`）、`retryWithBuiltinAgent`（去掉最后一条用户消息与失败回复、切 builtin、回填输入框，不静默重放）。
+- `index.html`：`#agent-backend-badge`、`#agent-external-fallback`(+`-retry`)、`tab-external` 页签与 `#external-engine-list`；`src/assets/css/sidebar-v21.css` 追加外部引擎/徽标/回退条样式。
+- `events.js`：委托 `#agent-external-fallback-retry`、`#agent-backend-badge`。
+- `settings.js`：打开设置时 `initExternalEngineSettings()`。
+
+## 5. 安全约束落地
+
+1. **最小环境变量**：`buildMinimalEnvironment` 只透传 `PATH/SystemRoot/windir/SystemDrive/ComSpec/PATHEXT/TEMP/TMP/HOME/USERPROFILE/LANG/APPDATA/LOCALAPPDATA/NUMBER_OF_PROCESSORS` + 父进程已有的 `CODEX_HOME` + `NoDefaultCurrentDirectoryInExePath=1`；单测断言不含 `CHAT_IN_ONE_AGENT_TEST`/`OPENAI_API_KEY`/`DEEPSEEK_API_KEY`/自定义密钥。
+2. **不注入 chat-in-one 凭据**：外部 run 只从 `settings.externalEngines` 取路径；`resolveStoredProvider` 结果不进入子进程（外部请求也不调用它）。
+3. **cwd 主进程校验**：只用 `workspaces.resolveWorkspace(workspaceId)` 的真实路径；渲染层传入的路径字段一律忽略；无工作区 → `external_workspace_required` 且不 spawn。
+4. **不可信输出**：外部文本只经 `stream-chunk`/`agent-notice` 的字符串字段下发（渲染层走既有 `textContent`/`renderMarkdownSafe` 管线）；notice 文本去控制字符并截断 600 字。
+5. **协议边界**：单行 8MB 上限（超限终止）；坏行回调；未知服务端请求一律 `-32601` 拒绝 + notice；stderr 只进环形缓冲，不上屏全文。
+6. **权限语义**：外部只 `readonly`/`standard`；`full-auto` 强制降级 + `agent-notice{code:'external_full_auto_unsupported'}`；L1 期间任何审批类服务端请求直接拒绝 + `external_approval_unsupported` notice。
+7. **超时与杀树**：initialize 15s / thread 20s / turn ack 20s / interrupt 5s / 优雅退出 3s 后 `taskkill /T /F`；空闲看门狗 180s。
+8. **数据只增不改**：`chat.backend`、`chat.externalThreads`、`message.agent.backend`、`run-header.backend/external`；`schemaVersion:2` 不变；旧数据不重写。
+
+## 6. 测试
+
+新增：
+- `test/unit/agent-external-process.test.js`（26 项）：backendRegistry 目录/白名单/权限映射/版本比较/选择校验；probe 版本解析/发现顺序/缓存/旧版本/缺失；processHost 最小环境、`.cmd` 包装、分帧、坏行、超限行、`runCapture` 超时、stderr 环；jsonRpcClient 乱序关联/超时/错误/通知/服务端请求 fail-closed/坏消息/close。
+- `test/unit/agent-external-ipc.test.js`（13 项）：`get-settings` 投影不含路径、`save-settings` 回填、path helpers、6 个 IPC（含原生对话框与非法路径）、`send-message-stream` 路由（builtin/缺省/codex-cli/未知）、外部 run 的 L1 文本流 + run header `external` + 无步骤/工具/审批事件、full-auto 降级、崩溃终态、空消息拒绝。
+- `test/fixtures/fake-codex-app-server.cjs`（模拟 JSONL JSON-RPC：initialize/thread/turn/delta/turn-completed/interrupt/crash/hang）、`test/fixtures/fake-codex.cjs`（`--version` + app-server 转发）。
+
+改动既有测试（仅期望随契约更新）：`test/unit/ipc.test.js` 的 `save-settings` 期望增加 `externalEngines` 回填字段。
+
+最终结果（清除 `ELECTRON_RUN_AS_NODE`）：
+- `npm test`：**33 套件 / 407 项**全过（v2.1.1 基线 31/368 → +2 套件 / +39 项）
+- `npm run test:electron`：passed 60
+- `npm run test:agent`：main 48 + crash 1 + verify 3
+- `npm run test:stress`：long-text 7 + agent-stress 1
+- `npm run test:agent-only`：passed 27
+
+## 7. 遗留与后续（M2/M3 范围，本次未做）
+
+- **未实现结构化事件映射**（`eventMap.js`）：外部工具卡片、`agent-step-start`、usage、`turn/plan/updated` 均未映射；L1 只发文本流 + notice。因此 `backendRegistry` 对 codex-cli 声明 `capabilities.structuredEvents:false`、`level:'l1'`，UI 徽标显示「Codex（L1）」并提示不展示步骤/审批。
+- **未实现审批桥**（`approvalBridge.js`）：L1 期间所有服务端审批请求直接拒绝（fail-closed）。
+- 未新增 `test/electron/agent-external.cjs` 真实链路 E2E（架构 §7.1 建议 M1/M2 各阶段补；本轮用真实子进程的单测覆盖了 spawn/协议/终态/崩溃）。
+- 未做 `chat.externalThreads` 的 UI 展示与切换工作区时的自动清理（run header 已为权威来源，`findPreviousThread` 按 workspaceId 过滤）。
+- 未接 `continueFromRunId`（架构 §2.10 明确外部 run 不支持「继续执行」）。
+- 未做真实 Codex 冒烟（`CHAT_IN_ONE_CODEX_SMOKE=1` 脚本），因此 `standard` 权限映射（read-only 沙箱 + on-request）尚未在真实 Codex 上验证，与架构 §9 的风险项一致。
+- `docs/` 既有文档未改（按要求）；`package.json` version 未改；未 git commit。

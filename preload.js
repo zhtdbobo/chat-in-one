@@ -64,6 +64,14 @@ contextBridge.exposeInMainWorld('api', {
     setPermissionModeAuthoritative: (payload) => ipcRenderer.invoke('set-agent-permission-mode', payload || {}),
     getPermissionModeConfirmation: () => ipcRenderer.invoke('get-permission-mode-confirmation'),
 
+    // v2.2 M1: external agent backends (path is main-process owned)
+    listExternalBackends: () => ipcRenderer.invoke('list-external-backends'),
+    probeExternalBackend: (payload) => ipcRenderer.invoke('probe-external-backend', payload || {}),
+    chooseExternalEnginePath: (payload) => ipcRenderer.invoke('choose-external-engine-path', payload || {}),
+    clearExternalEnginePath: (payload) => ipcRenderer.invoke('clear-external-engine-path', payload || {}),
+    setExternalEngineEnabled: (payload) => ipcRenderer.invoke('set-external-engine-enabled', payload || {}),
+    testExternalEngine: (payload) => ipcRenderer.invoke('test-external-engine', payload || {}),
+
     // Listeners
     onStreamStart: (callback) => ipcRenderer.on('stream-start', (event, data) => callback(data)),
     onStreamChunk: (callback) => ipcRenderer.on('stream-chunk', (event, data) => callback(data)),

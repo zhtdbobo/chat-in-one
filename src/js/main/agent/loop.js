@@ -1314,10 +1314,23 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
     }
 }
 
+// v2.2 M1: external backends share the same cancellation/graceful-shutdown
+// registries. They register a kill hook here so shutdownAgentRuns also
+// terminates their child processes.
+const externalShutdownHooks = new Set();
+function registerExternalRunShutdown(fn) {
+    if (typeof fn !== 'function') return () => {};
+    externalShutdownHooks.add(fn);
+    return () => externalShutdownHooks.delete(fn);
+}
+
 async function shutdownAgentRuns(timeoutMs = 2000) {
     const runs = Array.from(activeRuns.values());
     for (const entry of runs) {
         try { entry.controller.abort(); } catch (_) {}
+    }
+    for (const hook of externalShutdownHooks) {
+        try { hook(); } catch (_) { /* best-effort */ }
     }
     try { closeAllApprovals(); } catch (_) {}
     if (!runs.length) return;
@@ -1334,6 +1347,24 @@ async function shutdownAgentRuns(timeoutMs = 2000) {
 
 function getActiveAgentRunCount() {
     return activeRuns.size;
+}
+
+// v2.2 M1: shared per-chat run guard so builtin and external backends can
+// never run two tasks in the same conversation at once.
+function isChatControllerActive(chatId) {
+    return !!(typeof chatId === 'string' && chatId && activeChatControllers.has(chatId));
+}
+
+function acquireChatController(chatId, controller) {
+    if (typeof chatId !== 'string' || !chatId) return false;
+    if (activeChatControllers.has(chatId)) return false;
+    activeChatControllers.set(chatId, controller);
+    return true;
+}
+
+function releaseChatController(chatId, controller) {
+    if (typeof chatId !== 'string' || !chatId) return;
+    if (activeChatControllers.get(chatId) === controller) activeChatControllers.delete(chatId);
 }
 
 // PA-A2: main-process audit for permission-grade changes on a chat's active
@@ -1367,6 +1398,10 @@ function notePermissionModeChange(chatId, change = {}) {
 module.exports = {
     handleAgentRequest,
     shutdownAgentRuns,
+    registerExternalRunShutdown,
+    isChatControllerActive,
+    acquireChatController,
+    releaseChatController,
     getActiveAgentRunCount,
     notePermissionModeChange,
     MAX_TOOL_CALLS_PER_RUN,

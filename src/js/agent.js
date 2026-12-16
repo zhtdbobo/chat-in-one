@@ -308,6 +308,20 @@ const Agent = {
             if (chip.dataset) chip.dataset.workspaceState = valid ? 'selected' : (invalid ? 'invalid' : 'empty');
             if ('disabled' in chip) chip.disabled = busy;
         }
+        // v2.2 M1: backend badge (builtin / Codex) + full-auto disabled for
+        // external chats.
+        const badge = document.getElementById('agent-backend-badge');
+        if (badge) {
+            const external = !!(chat && chat.backend === 'codex-cli');
+            badge.hidden = !chat || !!chat.legacyComparison;
+            if (!badge.hidden) {
+                badge.textContent = external ? 'Codex（L1）' : '内置 Agent';
+                badge.dataset.backend = external ? 'codex-cli' : 'builtin';
+                badge.title = external
+                    ? '本对话由外部引擎执行；外部引擎自行管理工具与权限，不展示其步骤与审批'
+                    : '本对话由内置 Agent 执行';
+            }
+        }
     },
 
     getWorkspace(id) {
@@ -774,22 +788,40 @@ const Agent = {
         // v2 Phase A4: per-chat MCP server selection only (no old global box).
         const mcpServerIds = (Array.isArray(chat.mcpServerIds) ? chat.mcpServerIds : [])
             .map(String).filter(Boolean).slice(0, 32);
+        // v2.2 M1: external backend selection is a whitelisted id only — the
+        // renderer never sends paths, args, env or cwd.
+        const backend = chat && chat.backend === 'codex-cli' ? 'codex-cli' : 'builtin';
+        const externalFields = backend === 'codex-cli'
+            ? {
+                backend,
+                // External engines get only the current user text; no chat-in-one
+                // history/tools/MCP/system prompt are forwarded.
+                permissionMode: this.getPermissionMode(chat) === 'readonly' ? 'readonly' : 'standard'
+            }
+            : {
+                ...(hasOverride ? { agent: { maxSteps: override } } : {}),
+                modelCapabilities: {
+                    tools: capabilities.tools !== false,
+                    reasoning: capabilities.reasoning === true,
+                    vision: capabilities.vision === true
+                },
+                ...(contextWindowTokens ? { contextWindowTokens } : {}),
+                permissionMode: this.getPermissionMode(chat),
+                ...(chat.workspaceSkipped === true ? { noTools: true } : {}),
+                ...(mcpServerIds.length ? { mcpServerIds } : {})
+            };
         return {
             workspaceId,
-            ...(hasOverride ? { agent: { maxSteps: override } } : {}),
-            modelCapabilities: {
-                tools: capabilities.tools !== false,
-                reasoning: capabilities.reasoning === true,
-                vision: capabilities.vision === true
-            },
-            ...(contextWindowTokens ? { contextWindowTokens } : {}),
-            permissionMode: this.getPermissionMode(chat),
-            ...(chat.workspaceSkipped === true ? { noTools: true } : {}),
-            ...(mcpServerIds.length ? { mcpServerIds } : {}),
+            ...externalFields,
             agentRunRefs: Array.isArray(options?.agentRunRefs)
                 ? options.agentRunRefs.filter(ref => ref && Number.isInteger(ref.index) && typeof ref.runId === 'string').slice(0, 64)
                 : []
         };
+    },
+
+    // v2.2 M1: chat backend id (missing/invalid → builtin).
+    getChatBackend(chat) {
+        return chat && chat.backend === 'codex-cli' ? 'codex-cli' : 'builtin';
     },
 
     // --- Normalisation helpers (pure) -------------------------------------------
@@ -894,6 +926,12 @@ const Agent = {
         const agent = request?.agentState;
         if (!agent) return '';
         const parts = [];
+        if (agent.backend && agent.backend !== 'builtin') {
+            // v2.2 M1: external engines have no model step budget.
+            parts.push(agent.external && agent.external.level === 'l1' ? '外部引擎 · L1' : '外部引擎');
+            if (request.phase) parts.push(request.phase);
+            return parts.filter(Boolean).join(' · ');
+        }
         if (agent.maxSteps) parts.push('步骤 ' + Math.min(agent.currentStep || 1, agent.maxSteps) + '/' + agent.maxSteps);
         const calls = agent.toolOrder.map(id => agent.toolCalls[id]).filter(Boolean);
         if (calls.length) {
@@ -926,7 +964,14 @@ const Agent = {
                 agent.continuationOf = data.continuationOf || null;
                 agent.workspace = data.workspace || null;
                 if (data.permissionMode) agent.permissionMode = data.permissionMode;
-                agent.maxSteps = this.clampSteps(data.maxSteps, agent.maxSteps || AGENT_DEFAULT_MAX_STEPS);
+                // v2.2 M1: external runs have no model step budget (maxSteps null).
+                if (data.backend && data.backend !== 'builtin') {
+                    agent.backend = data.backend;
+                    agent.external = data.external && typeof data.external === 'object' ? data.external : null;
+                    agent.maxSteps = null;
+                } else {
+                    agent.maxSteps = this.clampSteps(data.maxSteps, agent.maxSteps || AGENT_DEFAULT_MAX_STEPS);
+                }
                 request.phase = '正在准备';
                 break;
             case 'agent-context-loaded':
@@ -1633,6 +1678,15 @@ const Agent = {
     };
         if (data.usageTotal) summary.usageTotal = data.usageTotal;
         if (data.stepsTruncated) summary.stepsTruncated = true;
+        // v2.2 M1: external backend markers (absent for builtin runs).
+        if (data.backend && data.backend !== 'builtin') summary.backend = data.backend;
+        if (data.external && typeof data.external === 'object') {
+            summary.external = {
+                ...(data.external.threadId ? { threadId: String(data.external.threadId).slice(0, 200) } : {}),
+                ...(data.external.model ? { model: String(data.external.model).slice(0, 200) } : {}),
+                ...(data.external.level ? { level: String(data.external.level).slice(0, 8) } : {})
+            };
+        }
         return this.boundSummary(summary);
     },
 
