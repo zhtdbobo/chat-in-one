@@ -33,6 +33,8 @@ jobs:
           git remote add gitee git@gitee.com:${{ secrets.GITEE_USER }}/${{ github.event.repository.name }}.git
           git push gitee --all --force
 
+  # 只镜像代码、tag 与 Release 说明；不上传安装包附件
+  # （Gitee Release 附件上限 100 MB，安装包约 109 MB 必失败，v2.0.0–v2.1.1 三次均因此红）
   release:
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
@@ -57,14 +59,7 @@ jobs:
           git remote add gitee git@gitee.com:${{ secrets.GITEE_USER }}/${{ github.event.repository.name }}.git
           git push gitee ${{ github.event.release.tag_name }} --force || echo "Tag may already exist on Gitee"
 
-      - name: Download GitHub Release Assets
-        run: |
-          mkdir assets
-          for url in $(echo '${{ toJson(github.event.release.assets) }}' | jq -r '.[].browser_download_url'); do
-            wget -P assets $url
-          done
-
-      - name: Create/Update Gitee Release and Upload Assets
+      - name: Create/Update Gitee Release (notes only, no binaries)
         uses: nicennnnnnnlee/action-gitee-release@master
         with:
           gitee_action: create_release
@@ -75,6 +70,3 @@ jobs:
           gitee_release_name: ${{ github.event.release.name }}
           gitee_release_body: ${{ github.event.release.body }}
           gitee_target_commitish: master
-          gitee_upload_retry_times: 3
-          gitee_files: |
-            assets/*
