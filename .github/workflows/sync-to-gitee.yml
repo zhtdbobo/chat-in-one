@@ -28,13 +28,29 @@ jobs:
           chmod 600 ~/.ssh/id_rsa
           ssh-keyscan gitee.com >> ~/.ssh/known_hosts
 
+      # Gitee 鉴权服务偶发 i/o timeout（authunicorn.gitee-prod:3000 内网不可达），
+      # 属对方服务抖动，重试即可恢复；三次都失败才判红。
       - name: Push to Gitee
         run: |
           git remote add gitee git@gitee.com:${{ secrets.GITEE_USER }}/${{ github.event.repository.name }}.git
-          git push gitee --all --force
+          for attempt in 1 2 3; do
+            echo "::group::Push attempt $attempt"
+            if git push gitee --all --force; then
+              echo "::endgroup::"
+              echo "Pushed to Gitee on attempt $attempt"
+              exit 0
+            fi
+            echo "::endgroup::"
+            if [ "$attempt" -lt 3 ]; then
+              echo "Attempt $attempt failed, retrying in 30s..."
+              sleep 30
+            fi
+          done
+          echo "::error::All 3 push attempts to Gitee failed"
+          exit 1
 
-  # 只镜像代码、tag 与 Release 说明；不上传安装包附件
-  # （Gitee Release 附件上限 100 MB，安装包约 109 MB 必失败，v2.0.0–v2.1.1 三次均因此红）
+  # 只镜像代码与 tag；不建 Gitee Release、不上传安装包附件
+  # （Gitee Release 附件上限 100 MB，安装包约 109 MB 必失败；用户已确认只同步代码）
   release:
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
@@ -57,16 +73,18 @@ jobs:
       - name: Push release tag to Gitee
         run: |
           git remote add gitee git@gitee.com:${{ secrets.GITEE_USER }}/${{ github.event.repository.name }}.git
-          git push gitee ${{ github.event.release.tag_name }} --force || echo "Tag may already exist on Gitee"
-
-      - name: Create/Update Gitee Release (notes only, no binaries)
-        uses: nicennnnnnnlee/action-gitee-release@master
-        with:
-          gitee_action: create_release
-          gitee_owner: ${{ secrets.GITEE_USER }}
-          gitee_repo: ${{ github.event.repository.name }}
-          gitee_token: ${{ secrets.GITEE_TOKEN }}
-          gitee_tag_name: ${{ github.event.release.tag_name }}
-          gitee_release_name: ${{ github.event.release.name }}
-          gitee_release_body: ${{ github.event.release.body }}
-          gitee_target_commitish: master
+          for attempt in 1 2 3; do
+            echo "::group::Tag push attempt $attempt"
+            if git push gitee ${{ github.event.release.tag_name }} --force; then
+              echo "::endgroup::"
+              echo "Tag ${{ github.event.release.tag_name }} pushed on attempt $attempt"
+              exit 0
+            fi
+            echo "::endgroup::"
+            if [ "$attempt" -lt 3 ]; then
+              echo "Attempt $attempt failed, retrying in 30s..."
+              sleep 30
+            fi
+          done
+          echo "::warning::Tag push failed after 3 attempts; the mirror job still syncs code on every push"
+          exit 0
