@@ -1,21 +1,41 @@
-# chat-in-one 续作说明（v2.2 进行中 · 2026-12-17 00:20 快照）
+# chat-in-one 续作说明（v2.2 进行中 · 2026-12-18 00:25 快照）
 
-- 性质：**中断交接**。用户于 00:37 定时停止全部 Bot，本文记录停止瞬间的准确状态，供下次开工零猜测接手。
+- 性质：**中断交接**。用户于 00:53:36 定时停止全部 Bot（先收尾最小任务、写续作交接，再停止），本文记录停止瞬间的准确状态，供下次开工零猜测接手。
 - 基线：v2.1.1 已发布（tag `v2.1.1`，Release 已上线）
-- 当前 HEAD：`3e1ac2f docs(v2.2/v2.3): PRD, architecture, UI spec, sandbox research and subagent plan`
+- 当前 HEAD：`a802051 test(v2.2): clear guard timer in external process suite (no open handles left)`
 - 远程：`origin/master` 与 HEAD 一致
+
+---
+
+## 0. 2026-12-18 00:25 更新（本节最新，优先看）
+
+**已提交并推送**：
+- `a180fe5 feat(v2.2): M1 external agent backend skeleton (Codex CLI app-server, L1)` — M1 主体：`agent/external/` 六模块、6 个 IPC、设置页外部引擎区、按对话后端切换与失败回退、L1 文本流式；测试 33 套件 / 407 项
+- `a802051 test(v2.2): clear guard timer in external process suite` — 修复外部引擎测试的 guard timer 泄漏，`--detectOpenHandles` 干净，全量 407/407
+- 交接文档：`docs/handoff/v2.2-*.md`（九个 Bot）、`docs/agent-v2.2-project-handoff.md`、`docs/agent-v2.2-m1-handoff.md`
+- `1825f80 ci(gitee)`：Gitee 只同步代码与 tag（去掉 Gitee Release 创建），推送 3 次重试
+
+**进行中（本次停止前在收尾，产物未提交）**：
+- 客户端开发：真实 Codex 0.147.0 冒烟 + `test/electron/agent-external.cjs` E2E，产物 `docs/agent-v2.2-m1-smoke-report.md`
+- 安全工程师：M1 安全评审，产物 `docs/reviews/security-review-v2.2-m1.md`
+- 测试工程师：M1 独立验收（AC-1..AC-11 + AC-26），产物 `docs/agent-v2.2-m1-acceptance-report.md` 与 `test/unit/agent-v2.2-m1-acceptance.test.js`（未跟踪）
+- 这三项在 00:53:36 停止前应已落盘；若未落盘，按各 Bot 交接文档的「下次开工」继续
+
+**其他已确认事实**：
+- 本地已删除 `dist-release/`、`dist-release-v21/`、`dist/win-unpacked/` 残留；`dist/` 保留 v2.1.1 三件发布产物
+- 用户尝试安装 v2.1.1 时遇到「不能打开要写入的文件 uninstallericon.ico」；排查显示目标目录不存在、无进程占用、权限/磁盘/Defender 均正常，判断为瞬时占用，重试即可（未最终确认安装成功）
 
 ---
 
 ## 1. 一句话状态
 
-**规划阶段全部完成并已推送；v2.2 M1（外部 Agent 后端骨架）代码完成约七成，未验证、未提交，留在工作区。**
+**v2.2 M1 已实现并提交（`a180fe5`）、测试全绿（33 套件 / 407 项）；真实 Codex 冒烟、M1 安全评审、M1 独立验收三条线在 2026-12-18 00:53 停止前收尾，产物可能未提交，需按交接文档继续。**
 
 ---
 
-## 2. 已完成并已提交（`3e1ac2f`）
+## 2. 已完成并已提交
 
-六份规划文档，2316 行新增：
+**规划文档（`3e1ac2f`）**：
 
 | 文档 | 内容 | 状态 |
 |---|---|---|
@@ -26,60 +46,31 @@
 | `docs/agent-v2.3-subagent-arch.md` | 子智能体运行时、委派工具 schema、权限继承（更严格者胜、full-auto 永不继承）、预算并发、父子取消、数据模型、嵌套 UI、四阶段 10–14 人日 | ✅ 定稿 |
 | `docs/agent-v2.1-v2.2-roadmap.md` | 子 Agent 排期 **v2.4**（9–15 人日）、新增 v2.3/v2.4 版本行、前置依赖、边界 | ✅ 定稿 |
 
-另有 `78f0b19 ci(gitee)`：Gitee 镜像改为 release 只同步 tag 与说明，不再上传安装包（Gitee 附件上限 100MB，安装包约 109MB 必失败）。
+**M1 实现（`a180fe5`）**：`agent/external/` 六模块（backendRegistry / probe / processHost / jsonRpcClient / codexAppServer / run）、6 个 `handleTrusted` IPC、设置页外部引擎区、按对话后端切换与失败回退、L1 文本流式；新增 `test/fixtures/` 两个模拟引擎夹具与 `agent-external-process.test.js`（26 项）、`agent-external-ipc.test.js`（13 项）；测试 33 套件 / 407 项。
+
+**其他**：
+- `a802051` 修复外部引擎测试 guard timer 泄漏，`--detectOpenHandles` 干净
+- `1825f80 ci(gitee)`：Gitee 只同步代码与 tag，去掉 Gitee Release 创建，推送 3 次重试
+- 本地已删 `dist-release/`、`dist-release-v21/`、`dist/win-unpacked/`；`dist/` 保留 v2.1.1 三件产物
 
 ---
 
-## 3. 未提交的在途工作：v2.2 M1 外部后端骨架
+## 3. M1 收尾中（停止前在跑，产物未提交）
 
-### 3.1 新增文件
+| 线 | Bot | 产物 |
+|---|---|---|
+| 真实 Codex 0.147.0 冒烟 + `test/electron/agent-external.cjs` E2E | 客户端开发 | `docs/agent-v2.2-m1-smoke-report.md` |
+| M1 安全评审 | 安全工程师 | `docs/reviews/security-review-v2.2-m1.md` |
+| M1 独立验收（AC-1..AC-11 + AC-26） | 测试工程师 | `docs/agent-v2.2-m1-acceptance-report.md`、`test/unit/agent-v2.2-m1-acceptance.test.js` |
 
-```
-src/js/main/agent/external/
-  backendRegistry.js    5.1 KB  后端目录/能力声明/选择校验/权限档映射
-  probe.js              7.6 KB  可执行文件发现 + --version 解析 + 缓存
-  processHost.js       11.7 KB  spawn、JSONL 分帧、缓冲、超时、killTree、退出码
-  jsonRpcClient.js      5.8 KB  自增 id 关联、通知分发、服务端请求、未知方法 fail-closed
-  codexAppServer.js     3.7 KB  initialize / thread/start / turn/start / turn/interrupt
-  run.js               19.4 KB  handleExternalAgentRequest()，L1 文本流式 + 停止 + 错误回退
-src/js/externalEngines.js       渲染层外部引擎配置 UI 逻辑
-test/fixtures/
-  fake-codex-app-server.cjs     模拟 JSONL JSON-RPC 引擎（测试夹具）
-  fake-codex.cjs                模拟可执行文件（--version 探测用）
-test/unit/agent-external-process.test.js
-test/unit/agent-external-ipc.test.js
-```
+若上述产物在 00:53 停止前未落盘，按各 Bot 交接文档的「下次开工」继续。
 
-### 3.2 修改文件（`git diff --stat`，+497/−18）
-
-| 文件 | 改动 |
-|---|---|
-| `src/js/main/ipc.js` | +160：六个外部引擎 IPC（`list-external-backends` / `probe-external-backend` / `choose-external-engine-path` / `clear-external-engine-path` / `set-external-engine-enabled` / `test-external-engine`），`send-message-stream` 按 `requestData.backend` 白名单路由 |
-| `src/js/main/store.js` | +120：`settings.externalEngines` 主进程独占段、默认值与规范化 |
-| `src/js/agent.js` | +76：请求字段带 `backend`、外部引擎状态 |
-| `src/js/main/agent/loop.js` | +35：外部相关的最小接线 |
-| `src/assets/css/sidebar-v21.css` | +27：外部引擎设置区样式 |
-| `index.html` | +23：设置页外部引擎配置区 DOM |
-| `src/js/agentUi.js` | +19：引擎标识展示 |
-| `src/js/chat.js` | +17：`chat.backend` 字段 |
-| `src/js/main/agent/session.js` | +14：`run-header` 可选 `backend` / `external` 字段 |
-| `src/js/events.js` | +13：外部引擎相关事件绑定 |
-| `preload.js` | +8：六个新 API 暴露 |
-| `src/js/settings.js` | +3：设置页入口 |
-
-### 3.3 验证状态
-
-- ⚠️ **未跑过任何完整测试**。`npm test` / `npm run test:electron` / `npm run test:agent` 的通过情况**未知**。
-- 客户端开发在中断前正在跑单测，未回报结果。
-- **接手第一件事就是跑测试**，不要假设它能过。
-
-### 3.4 已知风险点（接手必查）
-
-1. `ipc.js` 的 +160 行改动最大，路由白名单与六个 IPC 的 `handleTrusted` 校验需逐条核对。
-2. `store.js` 的 +120 行涉及 `save-settings` 回填与 `get-settings` 不下发路径——这是安全边界，必须验证「渲染层拿不到引擎路径」。
-3. 外部禁用 full-auto（强制降 standard + notice）是否真的实现，需 grep 确认。
-4. 外部模式下隐藏 MCP 选择器（`#agent-mcp-control`）是否已做。
-5. `run.js` 的 L1 是否**没有**伪造步骤卡与审批（M1 范围不含 M2 的结构化事件与审批桥）。
+**已知未验证/风险**：
+1. 真实 `codex app-server` 是否跑通 `initialize/thread/turn` 未确认；`standard` 权限映射（read-only 沙箱 + on-request）需冒烟通过才开放，未过则只开放只读
+2. M1 安全评审与独立验收结论未出
+3. `test/electron/agent-external.cjs` 未写
+4. `chat.externalThreads` 仅预留，未做 UI 展示
+5. 外部 run 不支持「继续执行」（已拍板接受）
 
 ---
 
@@ -92,12 +83,15 @@ $env:ELECTRON_RUN_AS_NODE = $null
 # 1. 先确认工作区状态与 M1 改动仍在
 cd D:\Program\Compiler\GitFile\chat-in-one
 git status --short
-git log --oneline -1        # 应为 3e1ac2f
+git log --oneline -1        # 应为 a802051
 
-# 2. 跑单测，看 M1 改动的真实影响面
+# 2. 先看三份 M1 收尾产物是否已落盘
+Test-Path docs/agent-v2.2-m1-smoke-report.md, docs/reviews/security-review-v2.2-m1.md, docs/agent-v2.2-m1-acceptance-report.md
+
+# 3. 跑单测
 npm test -- --ci --runInBand
 
-# 3. 依次跑其余三条
+# 4. 依次跑其余三条
 npm run test:electron
 npm run test:agent
 npm run test:agent-only
@@ -106,8 +100,9 @@ npm run test:agent-only
 然后按顺序：
 
 1. 读 `docs/agent-v2.2-arch.md` §2（外部引擎后端架构全节）与 `docs/agent-v2.2-prd.md` §6.1–6.2（AC-1..AC-11）
-2. 读 `docs/agent-v2.2-m1-handoff.md`（客户端开发写的实现级交接，若已生成）
-3. 修复测试失败
+2. 读 `docs/agent-v2.2-m1-handoff.md` 与 `docs/handoff/v2.2-客户端开发.md`（实现级交接）
+3. 读三份收尾产物：冒烟报告、安全评审、独立验收报告；未落盘则重跑对应任务
+4. 处理评审/验收发现的阻断与应修项
 4. 补齐 PRD 中 M1 未覆盖的验收项
 5. M1 完成 → 派测试工程师独立验收 + 安全工程师安全评审
 6. M1 通过 → 开始 M2（结构化事件 + 审批桥）
@@ -142,7 +137,7 @@ npm run test:agent-only
 
 | 版本 | 主题 | 估算 | 状态 |
 |---|---|---|---|
-| v2.2 | 外部 Agent 后端（Codex L2）+ 审批打磨 + todo 只读清单 | 10–14 人日 | **M1 进行中** |
+| v2.2 | 外部 Agent 后端（Codex L2）+ 审批打磨 + todo 只读清单 | 10–14 人日 | **M1 实现已提交，验收/评审收尾中** |
 | v2.3 | 模型接入层核心（15–25）+ MCP v2.2（7.5–12） | 22–37 人日 | 未开始，需拆内部里程碑 |
 | v2.4 | 子智能体（Subagent） | 9–15 人日（PM）/ 10–14（架构师） | 未开始，4 阶段 |
 
