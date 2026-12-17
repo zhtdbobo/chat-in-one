@@ -19,6 +19,7 @@
     "test:stress": "electron test/electron/long-text-stress.cjs && electron test/electron/agent-stress.cjs",
     "test:agent-stress": "electron test/electron/agent-stress.cjs",
     "test:agent-only": "electron test/electron/agent-only.cjs",
+    "test:external": "electron test/electron/agent-external.cjs",
     "pretest:agent": "npm run build:assets",
     "pretest:stress": "npm run build:assets",
     "pretest:electron": "npm run build:assets",

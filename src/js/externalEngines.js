@@ -2,6 +2,23 @@
 
 let externalBackends = [];
 let externalBound = false;
+let externalBackendsLoaded = false;
+
+// Readiness of the codex-cli engine as last seen by the main-process probe.
+// Returns { known, ready, reason } — `known` is false until the first list
+// call so the renderer never blocks a switch on stale/unknown data.
+function externalBackendReadiness(backendId = 'codex-cli') {
+    if (!externalBackendsLoaded) return { known: false, ready: true, reason: '' };
+    const backend = externalBackends.find(item => item && item.id === backendId);
+    if (!backend) return { known: true, ready: false, reason: '外部引擎未配置：请先在 设置 → 外部引擎 选择可执行文件并启用。' };
+    if (backend.configured !== true) return { known: true, ready: false, reason: '外部引擎未配置：请先在 设置 → 外部引擎 选择可执行文件并启用。' };
+    if (backend.enabled !== true) return { known: true, ready: false, reason: '外部引擎未启用：请在 设置 → 外部引擎 打开启用开关。' };
+    if (backend.available !== true) {
+        const labels = { not_found: '未找到可执行文件', version_too_old: '版本过低', probe_timeout: '检测超时', probe_failed: '检测失败' };
+        return { known: true, ready: false, reason: '外部引擎不可用：' + (labels[backend.reason] || backend.reason || '未知原因') + '。请到 设置 → 外部引擎 检查。' };
+    }
+    return { known: true, ready: true, reason: '' };
+}
 
 function externalBackendStatusText(backend) {
     if (!backend) return '未知';
@@ -31,8 +48,10 @@ async function refreshExternalBackends() {
     try {
         const result = await window.api.listExternalBackends();
         externalBackends = result && Array.isArray(result.backends) ? result.backends : [];
+        externalBackendsLoaded = true;
     } catch (_) {
         externalBackends = [];
+        externalBackendsLoaded = false;
     }
     return externalBackends;
 }
@@ -116,6 +135,10 @@ async function initExternalEngineSettings() {
     }
     await refreshExternalBackends();
     renderExternalEngineSettings();
+    if (typeof Agent !== 'undefined' && typeof Agent.syncHeader === 'function') {
+        try { Agent.syncHeader(); } catch (_) { /* ignore */ }
+    }
+    syncExternalFallback();
 }
 
 async function chooseExternalEnginePath(backendId) {
@@ -199,6 +222,23 @@ function selectChatBackend(backendId, options = {}) {
         if (typeof showNotification === 'function') showNotification('任务运行中，结束后才能切换引擎。', 'warning', 4000);
         return false;
     }
+    // AC-1/AC-7/AC-17: do not switch to an external engine that is not ready.
+    // A2/AC-19: an already-external chat may still be switched back to builtin.
+    if (target === 'codex-cli') {
+        const workspace = (typeof Agent !== 'undefined' && typeof Agent.getWorkspace === 'function')
+            ? Agent.getWorkspace(chat.workspaceId) : null;
+        const cachePopulated = Array.isArray(state.agentWorkspaces) && state.agentWorkspaces.length > 0;
+        const hasWorkspace = !!workspace || (!cachePopulated && !!chat.workspaceId);
+        if (!hasWorkspace) {
+            if (typeof showNotification === 'function') showNotification('外部引擎需要工作区：请先为当前对话选择工作区。', 'warning', 6000);
+            return false;
+        }
+        const readiness = externalBackendReadiness('codex-cli');
+        if (readiness.known && !readiness.ready) {
+            if (typeof showNotification === 'function') showNotification(readiness.reason, 'warning', 6000);
+            return false;
+        }
+    }
     const apply = () => {
         chat.backend = target;
         // Old external thread must not be reused after a backend switch.
@@ -206,6 +246,8 @@ function selectChatBackend(backendId, options = {}) {
         if (typeof saveChats === 'function') { try { void saveChats(); } catch (_) {} }
         if (typeof Agent !== 'undefined' && typeof Agent.syncHeader === 'function') Agent.syncHeader();
         if (typeof AgentUi !== 'undefined' && typeof AgentUi.syncPermissionUi === 'function') AgentUi.syncPermissionUi();
+        if (typeof renderSearchableModelSelect === 'function') { try { renderSearchableModelSelect(); } catch (_) {} }
+        if (typeof syncMcpSelector === 'function') { try { syncMcpSelector(); } catch (_) {} }
         if (typeof renderChatList === 'function') renderChatList();
         if (typeof showNotification === 'function') {
             showNotification(target === 'codex-cli' ? '本对话已切换到外部引擎（Codex）' : '本对话已切换到内置 Agent', 'info', 3000);
@@ -215,7 +257,7 @@ function selectChatBackend(backendId, options = {}) {
     const hasMessages = Array.isArray(chat.messages) && chat.messages.length > 0;
     if (!hasMessages || options.confirmed === true) return apply();
     const message = target === 'codex-cli'
-        ? '切换到外部引擎（Codex）？\n\n已有消息会保留为历史；外部引擎从新会话开始，不接收本客户端的历史与工具配置，也不会使用本客户端的 API Key。'
+        ? '切换到外部引擎（Codex）？\n\n历史步骤保留可见；外部引擎从新会话开始，Codex 不继承本对话之前的上下文，也不接收本客户端的工具配置，也不会使用本客户端的 API Key。'
         : '切换回内置 Agent？\n\n已有消息会保留为历史；后续消息由内置 Agent 处理。';
     if (typeof showConfirmDialog === 'function') {
         showConfirmDialog(message, () => { void selectChatBackend(target, { confirmed: true }); }, null, { confirmText: '切换' });
@@ -247,6 +289,8 @@ function retryWithBuiltinAgent() {
     if (typeof saveChats === 'function') { try { void saveChats(); } catch (_) {} }
     if (typeof Agent !== 'undefined' && typeof Agent.syncHeader === 'function') Agent.syncHeader();
     if (typeof AgentUi !== 'undefined' && typeof AgentUi.syncPermissionUi === 'function') AgentUi.syncPermissionUi();
+    if (typeof renderSearchableModelSelect === 'function') { try { renderSearchableModelSelect(); } catch (_) {} }
+    if (typeof syncMcpSelector === 'function') { try { syncMcpSelector(); } catch (_) {} }
     syncExternalFallback();
     if (typeof renderMessages === 'function') renderMessages(chat.messages);
     if (typeof messageInput !== 'undefined' && messageInput) messageInput.value = text || '';
@@ -258,11 +302,24 @@ function retryWithBuiltinAgent() {
 // failed while running on an external backend.
 function syncExternalFallback() {
     const banner = document.getElementById('agent-external-fallback');
-    if (!banner) return;
     const chat = (state.chats || []).find(item => item && item.id === state.currentChatId);
-    const messages = chat && Array.isArray(chat.messages) ? chat.messages : [];
-    const last = messages.length ? messages[messages.length - 1] : null;
-    const externalFailed = !!(last && last.role === 'assistant' && last.status === 'error'
-        && last.agent && last.agent.backend && last.agent.backend !== 'builtin');
-    banner.hidden = !externalFailed || !!(chat && chat.legacyComparison);
+    if (banner) {
+        const messages = chat && Array.isArray(chat.messages) ? chat.messages : [];
+        const last = messages.length ? messages[messages.length - 1] : null;
+        const externalFailed = !!(last && last.role === 'assistant' && last.status === 'error'
+            && last.agent && last.agent.backend && last.agent.backend !== 'builtin');
+        banner.hidden = !externalFailed || !!(chat && chat.legacyComparison);
+    }
+    // AC-19: an existing external chat whose engine became unavailable still
+    // shows history and can switch back to the builtin Agent.
+    const unavailableBanner = document.getElementById('agent-external-unavailable');
+    if (!unavailableBanner) return;
+    const isExternal = !!(chat && chat.backend === 'codex-cli' && !chat.legacyComparison);
+    const readiness = externalBackendReadiness('codex-cli');
+    const unavailable = isExternal && readiness.known && !readiness.ready;
+    unavailableBanner.hidden = !unavailable;
+    if (unavailable) {
+        const text = unavailableBanner.querySelector('.agent-external-unavailable-text');
+        if (text) text.textContent = '当前外部引擎不可用：' + readiness.reason + '历史消息仍可查看与导出，可切回自带 Agent 继续对话。';
+    }
 }

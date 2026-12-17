@@ -103,6 +103,11 @@ async function initApp() {
     if (typeof initMcpSelector === 'function') {
         try { await initMcpSelector(); } catch (error) { console.error('initMcpSelector failed:', error); }
     }
+    // v2.2 M1: load external engine readiness once so the backend badge and
+    // AC-19 unavailable hint are accurate before the settings page is opened.
+    if (typeof refreshExternalBackends === 'function') {
+        try { await refreshExternalBackends(); } catch (_) { /* keep builtin default */ }
+    }
 
     // Render loaded data
     updateBadge();

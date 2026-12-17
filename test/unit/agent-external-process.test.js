@@ -47,7 +47,7 @@ describe('backendRegistry', () => {
             minVersion: '0.147.0', level: 'l1'
         });
         expect(codex.capabilities).toMatchObject({ structuredEvents: false, approvalBridge: false });
-        expect(codex.permissionModes).toEqual(['readonly', 'standard']);
+        expect(codex.permissionModes).toEqual(['readonly']);
         expect(registry.CODEX_APP_SERVER_ARGS).toEqual(['app-server', '--listen', 'stdio://']);
     });
 
@@ -62,17 +62,17 @@ describe('backendRegistry', () => {
         expect(registry.isExternalBackend('nope')).toBe(false);
     });
 
-    test('full-auto is downgraded to standard with the unsupported flag', () => {
-        expect(registry.mapPermissionMode('codex-cli', 'full-auto')).toEqual({ mode: 'standard', downgraded: true, unsupportedFullAuto: true });
+    test('full-auto and standard are clamped to readonly while only readonly is exposed', () => {
+        expect(registry.mapPermissionMode('codex-cli', 'full-auto')).toEqual({ mode: 'readonly', downgraded: true, unsupportedFullAuto: true });
         expect(registry.mapPermissionMode('codex-cli', 'readonly')).toEqual({ mode: 'readonly', downgraded: false, unsupportedFullAuto: false });
-        expect(registry.mapPermissionMode('codex-cli', 'standard')).toEqual({ mode: 'standard', downgraded: false, unsupportedFullAuto: false });
-        expect(registry.mapPermissionMode('codex-cli', 'bogus')).toEqual({ mode: 'standard', downgraded: false, unsupportedFullAuto: false });
+        expect(registry.mapPermissionMode('codex-cli', 'standard')).toEqual({ mode: 'readonly', downgraded: true, unsupportedFullAuto: false, unsupportedMode: 'standard' });
+        expect(registry.mapPermissionMode('codex-cli', 'bogus')).toEqual({ mode: 'readonly', downgraded: true, unsupportedFullAuto: false, unsupportedMode: 'standard' });
         expect(registry.mapPermissionMode('builtin', 'full-auto').mode).toBe('standard');
     });
 
     test('codex sandbox policy: readonly=never, standard=read-only+on-request', () => {
-        expect(registry.codexPolicyFor('readonly')).toEqual({ sandbox: 'read-only', approvalPolicy: 'never' });
-        expect(registry.codexPolicyFor('standard')).toEqual({ sandbox: 'read-only', approvalPolicy: 'on-request' });
+        expect(registry.codexPolicyFor('readonly')).toEqual({ sandbox: 'read-only', sandboxPolicy: { type: 'readOnly' }, approvalPolicy: 'never' });
+        expect(registry.codexPolicyFor('standard')).toEqual({ sandbox: 'read-only', sandboxPolicy: { type: 'readOnly' }, approvalPolicy: 'on-request' });
     });
 
     test('version compare / support / unverified flags', () => {

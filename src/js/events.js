@@ -295,6 +295,11 @@ function setupEvents() {
             if (typeof retryWithBuiltinAgent === 'function') retryWithBuiltinAgent();
             return;
         }
+        if (target.closest('#agent-external-unavailable-switch')) {
+            event.preventDefault();
+            if (typeof selectChatBackend === 'function') selectChatBackend('builtin');
+            return;
+        }
         if (target.closest('#agent-backend-badge')) {
             event.preventDefault();
             // Toggle between builtin and codex-cli for the current chat.

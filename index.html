@@ -215,6 +215,12 @@
                         <button type="button" class="agent-input-hint-primary" id="agent-external-fallback-retry">改用自带 Agent 重试</button>
                     </div>
 
+                    <div class="agent-external-fallback" id="agent-external-unavailable" hidden>
+                        <i class="ph ph-warning-circle" aria-hidden="true"></i>
+                        <span class="agent-external-unavailable-text">当前外部引擎不可用；历史消息仍可查看与导出，可切回自带 Agent 继续对话。</span>
+                        <button type="button" class="agent-input-hint-primary" id="agent-external-unavailable-switch">切回自带 Agent</button>
+                    </div>
+
                     <!-- Row 1: Input and Send -->
                     <div class="input-row-main" style="position: relative;">
                         <div style="position: relative; flex: 1;">

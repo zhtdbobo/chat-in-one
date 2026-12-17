@@ -1,4 +1,4 @@
-# chat-in-one v2.2 里程碑 M1：外部 Agent 后端骨架（Codex CLI app-server）实施记录
+﻿# chat-in-one v2.2 里程碑 M1：外部 Agent 后端骨架（Codex CLI app-server）实施记录
 
 - 日期：2026-12-16/17
 - 基线：v2.1.1（HEAD `78f0b19`），未提交工作树
@@ -90,3 +90,31 @@ preload 新增：`listExternalBackends`、`probeExternalBackend`、`chooseExtern
 - 未接 `continueFromRunId`（架构 §2.10 明确外部 run 不支持「继续执行」）。
 - 未做真实 Codex 冒烟（`CHAT_IN_ONE_CODEX_SMOKE=1` 脚本），因此 `standard` 权限映射（read-only 沙箱 + on-request）尚未在真实 Codex 上验证，与架构 §9 的风险项一致。
 - `docs/` 既有文档未改（按要求）；`package.json` version 未改；未 git commit。
+
+## 8. 2026-12-18 收尾：真实 Codex 冒烟 + Electron 外部 E2E
+
+### 8.1 真实冒烟（详见 docs/agent-v2.2-m1-smoke-report.md）
+- 环境：真实 codex-cli 0.147.0（`codex.cmd`）；本机 `codex login status` 为 Not logged in（认证来自用户级 env，按安全约束子进程不继承），冒烟用**临时 CODEX_HOME**（不碰用户 `~/.codex`）；中转站 403 无额度，文本由本机 127.0.0.1 Responses 桩产生，codex 进程/协议/线程/取消/审批请求/沙箱均为真实。
+- 通过：probe（0.147.0）/ `test-external-engine` initialize / 只读档文本流 / 停止（turn/interrupt） / 崩溃与坏路径回退 / full-auto 降档 / thread/resume 第二轮。
+- 发现并修复：
+  1. `turn/start` 的 `sandboxPolicy` 必须是对象 `{type:'readOnly'}`（原代码传字符串 → 真实 codex -32600）；
+  2. `turn/interrupt` 必须带 `turnId`（原代码只传 threadId）；
+  3. `startedWith` 在 resume 失败回退 start 时改为 `thread/start`；
+  4. 安全评审 B1：`shutdownAgentRuns` 现在等待外部 shutdown hook（直接 killTree），并纳入同一超时预算；
+  5. **按 PRD §2.3/§14 把外部权限收成只读**：`backendRegistry.permissionModes=['readonly']`；`mapPermissionMode` 把 standard/full-auto 都收成 readonly（full-auto 带 `unsupportedFullAuto`，standard 带 `unsupportedMode`）；`run.js` 发 `external_full_auto_unsupported` / `external_mode_downgraded` notice；`chat.js`/`agent.js` 外部分支固定发 `permissionMode:'readonly'`；`agentUi.js` 外部对话禁用「标准」「全自动」并标「待验证」。
+- `standard` 档结论：**暂不开放**。真实 codex 在 read-only + on-request 下只读命令直接执行、写操作被沙箱拒绝、只有显式 `sandbox_permissions=require_escalated` 才发 `item/commandExecution/requestApproval`；M1（L1）无审批桥只能 fail-closed 拒绝。审批请求协议本身已在真实 codex 上验证可用（字段与架构 §3.5 一致），等 M2 审批桥落地并复测后再开放 standard。
+
+### 8.2 Electron 外部链路 E2E（新增 `test/electron/agent-external.cjs`，`npm run test:external`）
+9 项检查全过：配置（原生对话框 mock → choose + enable）→ 设置页/投影不泄露路径 → 选后端 + UI 发送 L1 文本流（徽标/模型只读标签/MCP 隐藏/请求只带当前用户消息/固定只读/run-header external）→ 停止（turn/interrupt + cancelled）→ 崩溃回退（失败条 + 改用自带 Agent 重试）→ full-auto 降档 notice → 无泄漏。
+
+### 8.3 测试结果（清 ELECTRON_RUN_AS_NODE）
+- `npm test`：34 套件 / 419 项全过
+- `npm run test:electron`：passed 60
+- `npm run test:agent`：main 48 + crash 1 + verify 3
+- `npm run test:stress`：long-text 7 + agent-stress 1
+- `npm run test:agent-only`：passed 27
+- `npm run test:external`：passed 9
+
+### 8.4 其它渲染层收尾
+- 徽标改为「Codex · 实验性 · 仅文本」；外部对话隐藏模型下拉并显示只读标签「Codex · 当前模型」（`ui.js`）；切换/回退时同步刷新模型选择器与 MCP 选择器；切换确认文案补充「历史步骤保留可见 / Codex 不继承本对话之前的上下文」。
+- 未改：`package.json` version（仍 2.1.1）、未 git commit、未改 docs 既有文档。

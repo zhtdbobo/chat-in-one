@@ -7,7 +7,30 @@ let modelSearchQuery = '';
 function renderSearchableModelSelect() {
     const container = document.getElementById('model-select-wrapper') || document.querySelector('.tools-right');
     if (!container) return;
-    
+
+    // v2.2 M1 (PRD §2.1/§8): external chats do not use chat-in-one models; the
+    // selector is replaced by a read-only label (Codex uses its own login/quota).
+    const activeChatForBackend = (state.chats || []).find(c => c.id === state.currentChatId);
+    const externalChat = !!(activeChatForBackend && activeChatForBackend.backend === 'codex-cli');
+    const existingSelect = document.getElementById('model-searchable-select');
+    if (externalChat) {
+        if (existingSelect) existingSelect.remove();
+        let label = document.getElementById('external-model-label');
+        if (!label) {
+            label = document.createElement('span');
+            label.id = 'external-model-label';
+            label.className = 'external-model-label';
+            container.appendChild(label);
+        }
+        const external = activeChatForBackend.agent && activeChatForBackend.agent.external;
+        const model = (external && external.model) || '当前模型';
+        label.textContent = 'Codex · ' + model;
+        label.title = '由 Codex 执行，使用其自身登录与额度；本客户端不转发自己的模型与服务商配置';
+        return;
+    }
+    const staleLabel = document.getElementById('external-model-label');
+    if (staleLabel) staleLabel.remove();
+
     // Check if it already exists
     let searchableSelect = document.getElementById('model-searchable-select');
     if (!searchableSelect) {

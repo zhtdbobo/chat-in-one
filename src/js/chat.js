@@ -1005,7 +1005,9 @@ function sendMessage() {
                 providerId: providerId || '', modelName: modelName || '',
                 messages: [{ role: 'user', content: messageContent }],
                 workspaceId: workspace ? workspace.id : (chat.workspaceId || null),
-                permissionMode: (typeof Agent.getPermissionMode === 'function' ? Agent.getPermissionMode(chat) : 'standard') === 'readonly' ? 'readonly' : 'standard'
+                // v2.2 M1: external engines only expose readonly (standard needs
+                // the approval bridge, which is M2). The renderer can never widen it.
+                permissionMode: 'readonly'
             };
         } else {
         if (!provider || !modelName || !provider.endpoint || !provider.apiKey) {

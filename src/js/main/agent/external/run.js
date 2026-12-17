@@ -184,7 +184,9 @@ async function handleExternalAgentRequest(event, requestData = {}) {
         const mapped = registry.mapPermissionMode(backendId, requestedMode);
         const permissionMode = mapped.mode;
         if (mapped.unsupportedFullAuto) {
-            emitNotice('external_full_auto_unsupported', '外部引擎不支持全自动权限，本次已按标准权限运行。', 'warn');
+            emitNotice('external_full_auto_unsupported', '外部引擎不支持全自动权限，本次已按' + (permissionMode === 'readonly' ? '只读' : '标准') + '权限运行。', 'warn');
+        } else if (mapped.unsupportedMode) {
+            emitNotice('external_mode_downgraded', '外部引擎当前仅开放只读权限，本次已按只读权限运行。', 'warn');
         }
 
         // --- probe (cached 60s; no spawn of the app-server yet) ---
@@ -201,11 +203,12 @@ async function handleExternalAgentRequest(event, requestData = {}) {
 
         // --- run + process lifecycle ---
         const previousThreadId = findPreviousThread(chatId, workspaceId, runStore);
-        const startedWith = previousThreadId ? 'thread/resume' : 'thread/start';
+        let startedWith = previousThreadId ? 'thread/resume' : 'thread/start';
         controller.runId = null;
 
         const policy = registry.codexPolicyFor(permissionMode);
         let threadId = previousThreadId || null;
+        let turnId = null;
         let turnCompleted = false;
         let turnStatus = null;
         let turnError = null;
@@ -224,7 +227,12 @@ async function handleExternalAgentRequest(event, requestData = {}) {
                     }
                     return;
                 }
+                if (method === 'turn/started' && params && params.turn && params.turn.id) {
+                    turnId = String(params.turn.id);
+                    return;
+                }
                 if (method === 'turn/completed') {
+                    if (params && params.turn && params.turn.id) turnId = String(params.turn.id);
                     turnCompleted = true;
                     turnStatus = params && params.turn && params.turn.status ? params.turn.status : 'completed';
                     if (params && params.turn && params.turn.error) turnError = params.turn.error;
@@ -252,6 +260,12 @@ async function handleExternalAgentRequest(event, requestData = {}) {
         releaseShutdown = loopRuntime.registerExternalRunShutdown(() => {
             cancelled = true;
             try { controller.abort(); } catch (_) { /* ignore */ }
+            // B1: the shutdown hook must finish the teardown itself (bounded),
+            // so before-quit never leaves the child process tree running. The
+            // quit budget is ~1.5s, so kill the tree directly instead of
+            // waiting for turn/interrupt + a graceful exit.
+            try { server.client.close('app-quit'); } catch (_) { /* ignore */ }
+            return Promise.resolve(server.killTree()).catch(() => {});
         });
 
         emitter.emit('stream-start');
@@ -271,7 +285,10 @@ async function handleExternalAgentRequest(event, requestData = {}) {
                 threadResult = null;
             }
         }
-        if (!threadResult) threadResult = await server.startThread(threadParams);
+        if (!threadResult) {
+            if (previousThreadId) startedWith = 'thread/start';
+            threadResult = await server.startThread(threadParams);
+        }
         if (threadResult && threadResult.thread && threadResult.thread.id) threadId = String(threadResult.thread.id);
         if (!threadId) throw Object.assign(new Error('external_thread_missing'), { code: 'external_protocol_error' });
 
@@ -308,13 +325,14 @@ async function handleExternalAgentRequest(event, requestData = {}) {
 
         const userText = extractUserText(data.messages);
         if (!userText) throw Object.assign(new Error('外部引擎请求缺少用户消息'), { code: 'external_invalid_request' });
-        await server.startTurn({
+        const turnResult = await server.startTurn({
             threadId,
             input: [{ type: 'text', text: userText }],
             cwd: resolved.workspace.path,
             approvalPolicy: policy.approvalPolicy,
-            sandboxPolicy: policy.sandbox
+            sandboxPolicy: policy.sandboxPolicy
         });
+        if (turnResult && turnResult.turn && turnResult.turn.id) turnId = String(turnResult.turn.id);
 
         // Wait for the turn terminal notification, process exit, or cancel.
         await new Promise(resolve => {
@@ -330,7 +348,9 @@ async function handleExternalAgentRequest(event, requestData = {}) {
 
         if (cancelled || controller.signal.aborted) {
             terminalStatus = 'cancelled';
-            await server.interruptTurn({ threadId });
+            // Real codex requires threadId + turnId for turn/interrupt; without a
+            // turn id there is nothing to interrupt (closing the process is enough).
+            if (turnId) await server.interruptTurn({ threadId, turnId });
             recordAssistant(runStore, run.runId, assistantText);
             try { runStore.appendRecord(run.runId, { type: 'step-end', step: 1, finishReason: 'interrupted', toolCallCount: 0 }); } catch (_) { /* ignore */ }
             emitTerminalEnd({ cancelled: true });

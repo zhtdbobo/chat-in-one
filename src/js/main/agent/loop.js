@@ -1329,15 +1329,23 @@ async function shutdownAgentRuns(timeoutMs = 2000) {
     for (const entry of runs) {
         try { entry.controller.abort(); } catch (_) {}
     }
+    // B1 (v2.2 M1 security review): external runs register a hook that aborts
+    // and tears down the child process. Awaited here, within the same timeout
+    // budget as the builtin runs, so quitting cannot leave an external
+    // app-server (or its command tree) running in the background.
+    const externalShutdowns = [];
     for (const hook of externalShutdownHooks) {
-        try { hook(); } catch (_) { /* best-effort */ }
+        try {
+            const result = hook();
+            if (result && typeof result.then === 'function') externalShutdowns.push(Promise.resolve(result).catch(() => {}));
+        } catch (_) { /* best-effort */ }
     }
     try { closeAllApprovals(); } catch (_) {}
-    if (!runs.length) return;
+    if (!runs.length && !externalShutdowns.length) return;
     let timer;
     try {
         await Promise.race([
-            Promise.all(runs.map(entry => entry.done)),
+            Promise.all([...runs.map(entry => entry.done), ...externalShutdowns]),
             new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, Number(timeoutMs) || 0)); })
         ]);
     } finally {

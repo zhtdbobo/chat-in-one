@@ -315,11 +315,16 @@ const Agent = {
             const external = !!(chat && chat.backend === 'codex-cli');
             badge.hidden = !chat || !!chat.legacyComparison;
             if (!badge.hidden) {
-                badge.textContent = external ? 'Codex（L1）' : '内置 Agent';
+                const readiness = (typeof externalBackendReadiness === 'function')
+                    ? externalBackendReadiness('codex-cli') : { known: false, ready: true, reason: '' };
+                const engineReady = !readiness.known || readiness.ready;
+                badge.textContent = external ? 'Codex · 实验性 · 仅文本' : '内置 Agent';
                 badge.dataset.backend = external ? 'codex-cli' : 'builtin';
+                badge.dataset.engineReady = engineReady ? 'true' : 'false';
+                badge.setAttribute('aria-disabled', external || engineReady ? 'false' : 'true');
                 badge.title = external
-                    ? '本对话由外部引擎执行；外部引擎自行管理工具与权限，不展示其步骤与审批'
-                    : '本对话由内置 Agent 执行';
+                    ? '本对话由外部引擎（Codex）执行：实验性 · 仅文本输出；外部引擎自行管理工具与权限，本客户端不展示其步骤与审批'
+                    : (engineReady ? '本对话由内置 Agent 执行（点击切换到外部引擎 Codex）' : readiness.reason + '（点击查看）');
             }
         }
     },
@@ -795,8 +800,9 @@ const Agent = {
             ? {
                 backend,
                 // External engines get only the current user text; no chat-in-one
-                // history/tools/MCP/system prompt are forwarded.
-                permissionMode: this.getPermissionMode(chat) === 'readonly' ? 'readonly' : 'standard'
+                // history/tools/MCP/system prompt are forwarded. M1 only exposes
+                // readonly (standard needs the M2 approval bridge).
+                permissionMode: 'readonly'
             }
             : {
                 ...(hasOverride ? { agent: { maxSteps: override } } : {}),

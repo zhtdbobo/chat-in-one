@@ -29,7 +29,11 @@ const BACKENDS = Object.freeze({
             threadResume: true,
             tools: true
         },
-        permissionModes: Object.freeze(['readonly', 'standard'])
+        // v2.2 M1: real-codex smoke showed the app-server approval protocol
+        // works, but M1 (L1) has no approval bridge — every approval request is
+        // fail-closed. Opening `standard` would silently auto-decline writes
+        // and commands, so only `readonly` is exposed until M2 lands the bridge.
+        permissionModes: Object.freeze(['readonly'])
     }
 });
 
@@ -52,17 +56,19 @@ function isExternalBackend(id) {
     return !!getBackend(id);
 }
 
-// External engines never get full-auto: it is downgraded to standard with a
-// notice. readonly/standard pass through; anything else becomes standard.
+// External engines never get full-auto and, while M1 only exposes readonly,
+// anything wider is clamped to the strictest allowed grade. `unsupportedMode`
+// names the requested-but-unavailable grade so run.js can explain the clamp.
 function mapPermissionMode(backendId, mode) {
     const backend = getBackend(backendId);
     if (!backend) return { mode: 'standard', downgraded: false, unsupportedFullAuto: false };
     const normalized = ['readonly', 'standard', 'full-auto'].includes(mode) ? mode : 'standard';
     if (normalized === 'full-auto') {
-        return { mode: 'standard', downgraded: true, unsupportedFullAuto: true };
+        const allowed = backend.permissionModes.includes('standard') ? 'standard' : (backend.permissionModes[0] || 'readonly');
+        return { mode: allowed, downgraded: true, unsupportedFullAuto: true };
     }
     if (!backend.permissionModes.includes(normalized)) {
-        return { mode: 'standard', downgraded: true, unsupportedFullAuto: false };
+        return { mode: backend.permissionModes[0] || 'readonly', downgraded: true, unsupportedFullAuto: false, unsupportedMode: normalized };
     }
     return { mode: normalized, downgraded: false, unsupportedFullAuto: false };
 }
@@ -70,9 +76,14 @@ function mapPermissionMode(backendId, mode) {
 // Codex sandbox/approval parameters per chat-in-one grade (arch §3.6).
 // `standard` deliberately uses the read-only sandbox so any write/command needs
 // an approval request instead of silently running.
+// `thread/start` takes `sandbox` as a SandboxMode string; `turn/start` takes
+// `sandboxPolicy` as an internally tagged object ({ type: 'readOnly' }) —
+// verified against real codex-cli 0.147.0 (string form is rejected with -32600).
 function codexPolicyFor(mode) {
-    if (mode === 'readonly') return { sandbox: 'read-only', approvalPolicy: 'never' };
-    return { sandbox: 'read-only', approvalPolicy: 'on-request' };
+    if (mode === 'readonly') {
+        return { sandbox: 'read-only', sandboxPolicy: { type: 'readOnly' }, approvalPolicy: 'never' };
+    }
+    return { sandbox: 'read-only', sandboxPolicy: { type: 'readOnly' }, approvalPolicy: 'on-request' };
 }
 
 function compareVersions(a, b) {

@@ -622,27 +622,34 @@ const AgentUi = {
             }
             mode = 'standard';
         }
-        // v2.2 M1: external engines never run full-auto; downgrade the view.
-        if (mode === 'full-auto' && chat.backend === 'codex-cli') {
-            this.setChatPermissionMode(chat, 'standard');
+        // v2.2 M1: external engines never run full-auto and (until the M2
+        // approval bridge is verified) only expose readonly; clamp the view.
+        const externalBackend = !!(chat && chat.backend === 'codex-cli');
+        if (externalBackend && mode !== 'readonly') {
+            this.setChatPermissionMode(chat, 'readonly');
             if (typeof Agent !== 'undefined' && typeof Agent.clearPermissionMode === 'function') {
                 try { void Agent.clearPermissionMode(chat.id); } catch (_) {}
             }
-            mode = 'standard';
+            mode = 'readonly';
         }
         if (select) {
             if (select.value !== mode) select.value = mode;
             const fullOption = select.querySelector('option[value="full-auto"]');
-            // v2.2 M1: external backends never get full-auto.
-            const externalBackend = chat && chat.backend === 'codex-cli';
+            const standardOption = select.querySelector('option[value="standard"]');
             if (fullOption) {
                 fullOption.disabled = !hasWorkspace || externalBackend;
                 fullOption.textContent = externalBackend
                     ? '全自动（外部引擎不支持）'
                     : (hasWorkspace ? '全自动' : '全自动（需先选工作区）');
             }
+            if (standardOption) {
+                standardOption.disabled = externalBackend;
+                standardOption.textContent = externalBackend ? '标准（外部引擎待验证）' : '标准（默认）';
+            }
             select.setAttribute('aria-label', 'Agent 权限档位：' + (mode === 'readonly' ? '只读' : mode === 'full-auto' ? '全自动' : '标准（默认）'));
-            select.title = externalBackend ? '外部引擎不支持全自动权限' : (hasWorkspace ? '' : '未选择工作区时不能使用全自动');
+            select.title = externalBackend
+                ? '外部引擎当前仅开放只读权限（标准档需审批桥，待验证）'
+                : (hasWorkspace ? '' : '未选择工作区时不能使用全自动');
         }
         if (banner) banner.hidden = !(chat && mode === 'full-auto');
         if (chatArea) chatArea.dataset.permissionMode = mode;

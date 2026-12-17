@@ -315,7 +315,7 @@ describe('external run handler (L1)', () => {
         expect(info.status).toBe('completed');
     });
 
-    test('full-auto requests are downgraded to standard with a notice', async () => {
+    test('full-auto requests are downgraded to readonly with a notice', async () => {
         const exe = makeFakeExecutable('codex-run-fa');
         mockState.settings.externalEngines.codexCli = { executablePath: exe, enabled: true, selectedAt: 1 };
         const event = makeEvent();
@@ -325,7 +325,7 @@ describe('external run handler (L1)', () => {
         });
         expect(noticesOf(event.events).some(notice => notice.code === 'external_full_auto_unsupported')).toBe(true);
         const start = event.events.find(item => item.channel === 'agent-event' && item.data.type === 'agent-run-start').data;
-        expect(start.permissionMode).toBe('standard');
+        expect(start.permissionMode).toBe('readonly');
     });
 
     test('a crash mid-turn ends with stream-error and records the failure', async () => {

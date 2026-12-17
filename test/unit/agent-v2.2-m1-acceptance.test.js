@@ -200,7 +200,7 @@ describe('v2.2 M1 静态门禁与配置边界', () => {
         const backends = externalRegistry.listBackends();
         expect(backends).toHaveLength(1);
         expect(backends[0]).toMatchObject({ id: 'codex-cli', level: 'l1', capabilities: { structuredEvents: false, approvalBridge: false } });
-        expect(backends[0].permissionModes).toEqual(['readonly', 'standard']);
+        expect(backends[0].permissionModes).toEqual(['readonly']);
         const runSource = fs.readFileSync(path.join(repoRoot, 'src/js/main/agent/external/run.js'), 'utf8');
         expect(runSource).not.toContain("emit('agent-step-start'");
         expect(runSource).not.toContain("emit('agent-tool-call'");
@@ -297,15 +297,17 @@ describe('v2.2 M1 AC-8 cwd / AC-9 只读 / AC-11 full-auto / L1 诚实性（真�
         const threadStart = log.find(e => e.kind === 'request' && e.method === 'thread/start');
         expect(threadStart).toBeTruthy();
         expect(path.resolve(threadStart.params.cwd).toLowerCase()).toBe(path.resolve(realWorkspace).toLowerCase());
-        expect(threadStart.params).toMatchObject({ approvalPolicy: 'on-request', sandbox: 'read-only' });
+        // v2.2 M1 smoke result: only readonly is exposed until the M2 approval
+        // bridge lands, so an omitted/standard request is clamped to readonly.
+        expect(threadStart.params).toMatchObject({ approvalPolicy: 'never', sandbox: 'read-only' });
         const turnStart = log.find(e => e.kind === 'request' && e.method === 'turn/start');
         expect(turnStart).toBeTruthy();
         expect(path.resolve(turnStart.params.cwd).toLowerCase()).toBe(path.resolve(realWorkspace).toLowerCase());
-        expect(turnStart.params).toMatchObject({ approvalPolicy: 'on-request', sandboxPolicy: { type: 'readOnly' } });
+        expect(turnStart.params).toMatchObject({ approvalPolicy: 'never', sandboxPolicy: { type: 'readOnly' } });
         expect(turnStart.params.input).toEqual([{ type: 'text', text: 'hello external' }]);
 
         const info = session.getDefaultRunStore().getRunInfo(terminal.data.agentRunId);
-        expect(info.header).toMatchObject({ v: 1, backend: 'codex-cli', permissionMode: 'standard' });
+        expect(info.header).toMatchObject({ v: 1, backend: 'codex-cli', permissionMode: 'readonly' });
         expect(info.header.external).toMatchObject({ backend: 'codex-cli', protocol: 'codex-app-server', level: 'l1', startedWith: 'thread/start' });
         expect(info.header.external.threadId).toBeTruthy();
         expect(info.header.workspace.path.toLowerCase()).toBe(path.resolve(realWorkspace).toLowerCase());
@@ -382,7 +384,7 @@ process.stdin.on('end', () => process.exit(0));
         expect(info.header.permissionMode).toBe('readonly');
     });
 
-    test('AC-11 主进程侧：full-auto 强制降为 standard + external_full_auto_unsupported notice，实际发给引擎的仍是 standard 策略', async () => {
+    test('AC-11 主进程侧：full-auto 强制降为只读 + external_full_auto_unsupported notice，实际发给引擎的仍是只读策略', async () => {
         const logPath = path.join(tmpRoot, 'fullauto.log.jsonl');
         const exe = makeFakeExe('codex-fullauto', { logPath, scenario: 'happy' });
         seedEngine(exe, true);
@@ -396,12 +398,12 @@ process.stdin.on('end', () => process.exit(0));
         const notices = noticesOf(event.events);
         expect(notices.some(n => n.code === 'external_full_auto_unsupported')).toBe(true);
         const start = agentEvents(event.events).find(e => e.type === 'agent-run-start');
-        expect(start.permissionMode).toBe('standard');
+        expect(start.permissionMode).toBe('readonly');
         const info = session.getDefaultRunStore().getRunInfo(terminal.data.agentRunId);
-        expect(info.header.permissionMode).toBe('standard');
+        expect(info.header.permissionMode).toBe('readonly');
         const log = readLog(logPath);
         const threadStart = log.find(e => e.kind === 'request' && e.method === 'thread/start');
-        expect(threadStart.params).toMatchObject({ approvalPolicy: 'on-request', sandbox: 'read-only' });
+        expect(threadStart.params).toMatchObject({ approvalPolicy: 'never', sandbox: 'read-only' });
     });
 
     test('AC-17 主进程侧：版本过低 → external_unavailable(version_too_old) 且不启动 app-server', async () => {
@@ -444,6 +446,31 @@ process.stdin.on('end', () => process.exit(0));
         const info = session.getDefaultRunStore().getRunInfo(terminal.data.agentRunId);
         expect(info.status).toBe('cancelled');
         expect((global.activeStreamControllers || []).some(c => c.requestId === 'req-stop')).toBe(false);
+    });
+
+    test('B1 退出：shutdownAgentRuns 在超时预算内等待并终止外部子进程（不残留）', async () => {
+        const loop = require('../../src/js/main/agent/loop');
+        const exe = makeFakeExe('codex-hang', { scenario: 'hang' });
+        seedEngine(exe, true);
+        const event = makeEvent();
+        const pending = externalRun.handleExternalAgentRequest(event, {
+            requestId: 'req-hang', chatId: 'chat-hang', backend: 'codex-cli', workspaceId: 'ws-accept',
+            permissionMode: 'readonly', messages: [{ role: 'user', content: 'hang please' }]
+        });
+        const deadline = Date.now() + 10000;
+        while (Date.now() < deadline && externalRun.getActiveExternalRunCount() === 0) {
+            await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        expect(externalRun.getActiveExternalRunCount()).toBe(1);
+        const startedAt = Date.now();
+        await loop.shutdownAgentRuns(1500);
+        expect(Date.now() - startedAt).toBeLessThan(4000);
+        await pending;
+        const terminal = terminalOf(event.events);
+        expect(terminal).toBeTruthy();
+        expect(terminal.channel === 'stream-end' || terminal.channel === 'stream-error').toBe(true);
+        expect(externalRun.getActiveExternalRunCount()).toBe(0);
+        expect((global.activeStreamControllers || []).some(c => c.requestId === 'req-hang')).toBe(false);
     });
 });
 
@@ -511,7 +538,10 @@ describe('v2.2 M1 AC-26 数据兼容与渲染层 externalEngines 行为（VM）'
 
     test('AC-2/AC-3/AC-4/AC-5 渲染层：空对话直接切、有消息弹确认（取消不变/确认生效）、运行中拒绝、切回内置清 externalThreads', () => {
         const { c, notifications, confirms, calls } = setupExternalRenderer();
-        c.state.chats = [{ id: 'empty', messages: [] }];
+        // AC-1/AC-7: a switch to codex-cli now requires a workspace. The VM
+        // fixture has no Agent.getWorkspace and an empty workspace cache, so a
+        // chat with workspaceId satisfies hasWorkspace.
+        c.state.chats = [{ id: 'empty', messages: [], workspaceId: 'ws-a' }];
         c.state.currentChatId = 'empty';
         expect(c.selectChatBackend('codex-cli')).toBe(true);
         expect(c.state.chats[0].backend).toBe('codex-cli');
@@ -519,7 +549,7 @@ describe('v2.2 M1 AC-26 数据兼容与渲染层 externalEngines 行为（VM）'
         expect(calls.saveChats).toBeGreaterThan(0);
         expect(calls.syncHeader).toBeGreaterThan(0);
 
-        c.state.chats.push({ id: 'with-msg', backend: 'builtin', messages: [{ role: 'user', content: { content: 'hi' } }] });
+        c.state.chats.push({ id: 'with-msg', backend: 'builtin', workspaceId: 'ws-a', messages: [{ role: 'user', content: { content: 'hi' } }] });
         c.state.currentChatId = 'with-msg';
         expect(c.selectChatBackend('codex-cli')).toBe(true);
         expect(confirms).toHaveLength(1);
