@@ -1,35 +1,41 @@
-# chat-in-one 续作说明（v2.2 进行中 · 2026-12-18 00:25 快照）
+# chat-in-one 续作说明（v2.2 进行中 · 2026-12-18 00:44 快照）
 
 - 性质：**中断交接**。用户于 00:53:36 定时停止全部 Bot（先收尾最小任务、写续作交接，再停止），本文记录停止瞬间的准确状态，供下次开工零猜测接手。
 - 基线：v2.1.1 已发布（tag `v2.1.1`，Release 已上线）
-- 当前 HEAD：`a802051 test(v2.2): clear guard timer in external process suite (no open handles left)`
-- 远程：`origin/master` 与 HEAD 一致
+- 当前 HEAD：`ddcaece docs(v2.2): M1 security review (No-Go, 2 blockers), acceptance report and 11-case acceptance suite`
+- 远程：**本地领先 origin 1 个 commit（`ddcaece` 未推送）**——停止时本机代理 7890 不通、直连 GitHub 也超时，下次开工先 `git push origin master` 补推
 
 ---
 
-## 0. 2026-12-18 00:25 更新（本节最新，优先看）
+## 0. 2026-12-18 00:44 更新（本节最新，优先看）
 
-**已提交并推送**：
-- `a180fe5 feat(v2.2): M1 external agent backend skeleton (Codex CLI app-server, L1)` — M1 主体：`agent/external/` 六模块、6 个 IPC、设置页外部引擎区、按对话后端切换与失败回退、L1 文本流式；测试 33 套件 / 407 项
-- `a802051 test(v2.2): clear guard timer in external process suite` — 修复外部引擎测试的 guard timer 泄漏，`--detectOpenHandles` 干净，全量 407/407
-- 交接文档：`docs/handoff/v2.2-*.md`（九个 Bot）、`docs/agent-v2.2-project-handoff.md`、`docs/agent-v2.2-m1-handoff.md`
-- `1825f80 ci(gitee)`：Gitee 只同步代码与 tag（去掉 Gitee Release 创建），推送 3 次重试
+**已提交（`ddcaece`，待推送）**：
+- `docs/reviews/security-review-v2.2-m1.md` — M1 安全评审：**No-Go**，2 阻断（B1 退出不等外部子进程、B2 turn/start sandboxPolicy 类型）、13 应修（R1–R13）、10 建议
+- `docs/agent-v2.2-m1-acceptance-report.md` — M1 独立验收：**有条件通过**（可内部试用，不建议对外发布）；AC 12 条 = 通过 3 / 部分 7 / 未通过 1（AC-7）/ 未验证 1（AC-10，M2 范围）；阻断 1（B1 冒烟缺失但 standard 已开放）、应修 3、低优先 8
+- `test/unit/agent-v2.2-m1-acceptance.test.js` — 11 项独立验收测试，加入后 **34 套件 / 418 项**
+- 各 Bot 交接文档刷新 + `docs/test-change-log-v2.md` §16
 
-**进行中（本次停止前在收尾，产物未提交）**：
-- 客户端开发：真实 Codex 0.147.0 冒烟 + `test/electron/agent-external.cjs` E2E，产物 `docs/agent-v2.2-m1-smoke-report.md`
-- 安全工程师：M1 安全评审，产物 `docs/reviews/security-review-v2.2-m1.md`
-- 测试工程师：M1 独立验收（AC-1..AC-11 + AC-26），产物 `docs/agent-v2.2-m1-acceptance-report.md` 与 `test/unit/agent-v2.2-m1-acceptance.test.js`（未跟踪）
-- 这三项在 00:53:36 停止前应已落盘；若未落盘，按各 Bot 交接文档的「下次开工」继续
+**工作区未提交（客户端开发 00:44 仍在收尾）**：
+- `src/js/main/agent/external/backendRegistry.js` — B2 修复：`codexPolicyFor` 返回 `{ sandbox:'read-only', sandboxPolicy:{type:'readOnly'}, approvalPolicy }`（turn/start 要对象，thread/start 要字符串）
+- `src/js/main/agent/external/run.js` — B2 配套 + `startedWith` 回退修正 + `turnId` 传给 `turn/interrupt`（真实 codex 要求 threadId+turnId）
+- `test/unit/agent-external-process.test.js` — 同步断言
+- `docs/reviews/security-review-v2.2-m1.md`、`docs/handoff/v2.2-安全工程师.md` — 安全工程师补充 R13（错误 notice 泄露可执行路径）与应修 12→13
+
+**未落盘（客户端开发 00:44 仍未产出）**：
+- `docs/agent-v2.2-m1-smoke-report.md`（真实 Codex 0.147.0 冒烟报告）
+- `test/electron/agent-external.cjs`（Electron 外部链路 E2E）
+- B1 修复（退出时等待并 killTree 外部子进程）尚未在工作区看到改动
 
 **其他已确认事实**：
 - 本地已删除 `dist-release/`、`dist-release-v21/`、`dist/win-unpacked/` 残留；`dist/` 保留 v2.1.1 三件发布产物
 - 用户尝试安装 v2.1.1 时遇到「不能打开要写入的文件 uninstallericon.ico」；排查显示目标目录不存在、无进程占用、权限/磁盘/Defender 均正常，判断为瞬时占用，重试即可（未最终确认安装成功）
+- Gitee 镜像自 `1825f80` 起只同步代码与 tag（不建 Release、不传安装包），推送 3 次重试
 
 ---
 
 ## 1. 一句话状态
 
-**v2.2 M1 已实现并提交（`a180fe5`）、测试全绿（33 套件 / 407 项）；真实 Codex 冒烟、M1 安全评审、M1 独立验收三条线在 2026-12-18 00:53 停止前收尾，产物可能未提交，需按交接文档继续。**
+**v2.2 M1 已实现并提交（`a180fe5`）；安全评审 No-Go（B2 已在工作区修、B1 未修）、独立验收有条件通过；真实 Codex 冒烟与 Electron E2E 未落盘；HEAD `ddcaece` 待推送。**
 
 ---
 
