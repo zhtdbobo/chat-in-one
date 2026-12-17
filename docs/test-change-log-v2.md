@@ -1,4 +1,4 @@
-# v2「纯 Agent 化」测试变更总账（test-change-log-v2）· 定稿 v1.0
+﻿# v2「纯 Agent 化」测试变更总账（test-change-log-v2）· 定稿 v1.0
 
 - 状态：**定稿 v1.0（B4 独立验收完成）**
 - 定稿时间：2026-12-16 01:10（Asia/Shanghai）
@@ -507,3 +507,19 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
 
 本轮后：**31 套件 / 368 项**；test:electron 60；test:agent main 48+3；test:stress 7+1；test:agent-only 27。
 
+---
+
+## 16. v2.2 M1 外部 Agent 后端骨架 测试变更（2026-12-17/18）
+
+| 文件:用例 | 处置 | 原因 |
+|---|---|---|
+| 新增 test/unit/agent-external-process.test.js（26 项，客户端开发） | 新增：registry 目录/L1 能力/权限映射/full-auto 降级/版本比较/选择校验；probe 版本解析/发现顺序/缓存/旧版本/缺失；processHost 最小环境/.cmd 包装/分帧/坏行/超限行/超时/stderr 环；jsonRpcClient 乱序/超时/错误/通知/服务端请求 fail-closed/坏消息/close | v2.2 M1 外部后端骨架 |
+| 新增 test/unit/agent-external-ipc.test.js（13 项，客户端开发） | 新增：settings.externalEngines 独占（get 投影/save 回填/path helpers）、6 个 IPC（含原生对话框/非法路径/取消）、send-message-stream 路由（builtin/缺省/codex-cli/未知）、外部 run 拒绝链、L1 文本流+run-header external+无步骤/工具/审批事件、full-auto 降级、崩溃终态、空消息拒绝 | v2.2 M1 |
+| test/unit/ipc.test.js | save-settings 期望增加 externalEngines 回填字段（契约变更，非放宽） | v2.2 M1 契约 |
+| 新增 test/fixtures/fake-codex-app-server.cjs、test/fixtures/fake-codex.cjs | 新增：模拟 JSONL JSON-RPC app-server（happy/crash/hang/no-turn-end）与 --version 假可执行文件，供单测与后续 E2E 使用 | v2.2 M1 夹具 |
+| 新增 test/unit/agent-v2.2-m1-acceptance.test.js（11 项，测试工程师独立验收） | 新增：静态门禁（6 IPC handleTrusted/preload/无持久授权/L1 能力/无伪造事件）、路径只主进程、路由 fail-closed、AC-8 cwd 与 env 白名单实测、AC-9 只读审批 fail-closed、AC-11 full-auto 降级、版本过低不启动、停止 turn/interrupt、AC-26 导出/导入、AC-2/3/4/5 渲染层切换、AC-18 回退雏形 | v2.2 M1 独立验收 |
+
+本轮后：**34 套件 / 418 项**（含独立验收 11 项；客户端自报 33 套件 / 407 项）；test:electron 60；test:agent main 48+3；test:stress 7+1；test:agent-only 27。
+
+- 审核结论：无删测试、无 .skip/.only、未放宽既有断言；客户端两套单测覆盖 registry/probe/processHost/rpc/路由/拒绝链/L1/降级/崩溃，但缺 cwd 实测、只读审批响应、停止路径、渲染层切换/回退、导出兼容与真实 env 集合断言，已由独立验收套件补齐。
+- 独立验收发现：阻断 1（真实 Codex 冒烟缺失但 standard 已开放）、应修 3（入口无禁用态/提示、AC-19 缺提示、外部模式未隐藏模型选择器）、低优先 8，详见 docs/agent-v2.2-m1-acceptance-report.md。
