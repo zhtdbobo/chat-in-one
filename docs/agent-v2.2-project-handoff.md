@@ -2,31 +2,34 @@
 
 - 性质：**中断交接**。用户于 00:53:36 定时停止全部 Bot（先收尾最小任务、写续作交接，再停止），本文记录停止瞬间的准确状态，供下次开工零猜测接手。
 - 基线：v2.1.1 已发布（tag `v2.1.1`，Release 已上线）
-- 当前 HEAD：`b3a4d17 docs(v2.2): finalize M1 security review (13 should-fix) and security handoff`
-- 远程：**本地领先 origin 3 个 commit（`ddcaece`、`b105d95`、`b3a4d17` 未推送）**——停止时本机代理 7890 不通、直连 GitHub 也超时，下次开工先 `git push origin master` 补推
+- 当前 HEAD：`2e58d30 fix(v2.2): M1 real-Codex protocol fixes, B1 shutdown wait, readonly-only external mode`
+- 远程：**本地领先 origin 5 个 commit 未推送**（`ddcaece`、`b105d95`、`b3a4d17`、`be67975`、`2e58d30`）——停止时本机代理 7890 不通、直连 GitHub 被重置/超时，下次开工先 `git push origin master` 补推（若代理恢复用默认配置，否则 `git -c http.proxy= -c https.proxy= push origin master` 重试）
 
 ---
 
 ## 0. 2026-12-18 00:44 更新（本节最新，优先看）
 
-**已提交（`ddcaece`，待推送）**：
+**已提交（`ddcaece`、`b3a4d17`，待推送）**：
 - `docs/reviews/security-review-v2.2-m1.md` — M1 安全评审：**No-Go**，2 阻断（B1 退出不等外部子进程、B2 turn/start sandboxPolicy 类型）、13 应修（R1–R13）、10 建议
 - `docs/agent-v2.2-m1-acceptance-report.md` — M1 独立验收：**有条件通过**（可内部试用，不建议对外发布）；AC 12 条 = 通过 3 / 部分 7 / 未通过 1（AC-7）/ 未验证 1（AC-10，M2 范围）；阻断 1（B1 冒烟缺失但 standard 已开放）、应修 3、低优先 8
-- `test/unit/agent-v2.2-m1-acceptance.test.js` — 11 项独立验收测试，加入后 **34 套件 / 418 项**
+- `test/unit/agent-v2.2-m1-acceptance.test.js` — 独立验收测试（现 12 项，含 B1 退出用例）
 - 各 Bot 交接文档刷新 + `docs/test-change-log-v2.md` §16
 
-**工作区未提交（客户端开发 00:44 仍在收尾）**：
-- `src/js/main/agent/external/backendRegistry.js` — B2 修复：`codexPolicyFor` 返回 `{ sandbox:'read-only', sandboxPolicy:{type:'readOnly'}, approvalPolicy }`（turn/start 要对象，thread/start 要字符串）
-- `src/js/main/agent/external/run.js` — B2 配套 + `startedWith` 回退修正 + `turnId` 传给 `turn/interrupt`（真实 codex 要求 threadId+turnId）
-- `test/unit/agent-external-process.test.js` — 同步断言
-- `docs/reviews/security-review-v2.2-m1.md`、`docs/handoff/v2.2-安全工程师.md` — 安全工程师补充 R13（错误 notice 泄露可执行路径）与应修 12→13
+**已提交（`2e58d30`，待推送）— M1 收尾修复**：
+- `backendRegistry.js` / `run.js` — B2 修复（`sandboxPolicy` 对象化、`turnId` 传 `turn/interrupt`、`startedWith` 回退修正）；**外部权限收成只读**（`permissionModes:['readonly']`，standard/full-auto 都降 readonly 并发 notice）
+- `loop.js` — **B1 修复**：`shutdownAgentRuns` 等待外部 shutdown hook 返回的 Promise（直接 `killTree`），与内置 run 同一超时预算
+- `externalEngines.js` / `ui.js` / `agent.js` / `agentUi.js` / `chat.js` / `events.js` / `init.js` / `index.html` — A1（入口禁用态+提示）、A3（外部模式模型选择器换只读标签）、MCP 选择器隐藏
+- `docs/agent-v2.2-m1-smoke-report.md` — **真实 Codex 0.147.0 冒烟报告**（真实进程/协议/线程/取消/审批请求全跑通；模型输出由本机桩产生，因中转站 403 无额度）
+- `test/electron/agent-external.cjs` + `package.json` 的 `test:external` — Electron 外部链路 E2E（9 项）
+- 测试：`npm test` 34 套件 / **419 项**；`test:external` 9 项
 
-**未落盘（客户端开发 00:44 仍未产出）**：
-- `docs/agent-v2.2-m1-smoke-report.md`（真实 Codex 0.147.0 冒烟报告）
-- `test/electron/agent-external.cjs`（Electron 外部链路 E2E）
-- B1 修复（退出时等待并 killTree 外部子进程）尚未在工作区看到改动
+**⚠️ 停止时网络异常**：本机代理 7890 不通、直连 GitHub 被重置/超时，5 个 commit 未推送。下次开工先补推。
 
-**安全评审已定稿（`b3a4d17`）**：最终版 165 行，No-Go，阻断 2 / 应修 13（新增 R13 错误 notice 泄露可执行路径）/ 建议 10；安全工程师交接已同步（48 行）。
+**M1 遗留（未修，按评审/验收报告）**：
+- 安全评审应修 R1–R13 中：B1/B2 已修；R3/R4/R5/R6/R7/R12 等未修（详见 `docs/reviews/security-review-v2.2-m1.md` 与交接）
+- 验收低优先 L1–L8 未修
+- `standard` 档暂不开放（等 M2 审批桥）
+- 真实模型文本未验证（中转站无额度，仅本机桩）
 
 **其他已确认事实**：
 - 本地已删除 `dist-release/`、`dist-release-v21/`、`dist/win-unpacked/` 残留；`dist/` 保留 v2.1.1 三件发布产物
@@ -37,7 +40,7 @@
 
 ## 1. 一句话状态
 
-**v2.2 M1 已实现并提交（`a180fe5`）；安全评审 No-Go（B2 已在工作区修、B1 未修）、独立验收有条件通过；真实 Codex 冒烟与 Electron E2E 未落盘；HEAD `ddcaece` 待推送。**
+**v2.2 M1 已完成收尾（`2e58d30`）：真实 Codex 冒烟通过、B1/B2 已修、外部权限收成只读、测试 34 套件 / 419 项全过；安全评审 No-Go 的应修项 R1–R13 多数未修；5 个 commit 未推送（网络异常）。**
 
 ---
 
