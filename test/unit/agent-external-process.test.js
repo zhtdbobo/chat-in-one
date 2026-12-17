@@ -225,7 +225,17 @@ describe('processHost', () => {
             executablePath: process.execPath, args: [script], maxLineBytes: 4096,
             onLine: () => {}, onError: error => errors.push(error)
         });
-        await Promise.race([host.exited, new Promise(resolve => setTimeout(resolve, 4000))]);
+        // Guard the wait with a timer we always clear: an uncleared timer keeps Jest's
+        // worker alive after the suite ends (detected via --detectOpenHandles).
+        let guardTimer = null;
+        try {
+            await Promise.race([
+                host.exited,
+                new Promise(resolve => { guardTimer = setTimeout(resolve, 4000); })
+            ]);
+        } finally {
+            if (guardTimer) clearTimeout(guardTimer);
+        }
         expect(errors.some(error => error.code === 'external_protocol_line_too_long')).toBe(true);
         await host.killTree();
     });
