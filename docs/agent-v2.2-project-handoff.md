@@ -2,8 +2,8 @@
 
 - 性质：**中断交接**。用户于 00:53:36 定时停止全部 Bot（先收尾最小任务、写续作交接，再停止），本文记录停止瞬间的准确状态，供下次开工零猜测接手。
 - 基线：v2.1.1 已发布（tag `v2.1.1`，Release 已上线）
-- 当前 HEAD：`ddcaece docs(v2.2): M1 security review (No-Go, 2 blockers), acceptance report and 11-case acceptance suite`
-- 远程：**本地领先 origin 1 个 commit（`ddcaece` 未推送）**——停止时本机代理 7890 不通、直连 GitHub 也超时，下次开工先 `git push origin master` 补推
+- 当前 HEAD：`b3a4d17 docs(v2.2): finalize M1 security review (13 should-fix) and security handoff`
+- 远程：**本地领先 origin 3 个 commit（`ddcaece`、`b105d95`、`b3a4d17` 未推送）**——停止时本机代理 7890 不通、直连 GitHub 也超时，下次开工先 `git push origin master` 补推
 
 ---
 
@@ -25,6 +25,8 @@
 - `docs/agent-v2.2-m1-smoke-report.md`（真实 Codex 0.147.0 冒烟报告）
 - `test/electron/agent-external.cjs`（Electron 外部链路 E2E）
 - B1 修复（退出时等待并 killTree 外部子进程）尚未在工作区看到改动
+
+**安全评审已定稿（`b3a4d17`）**：最终版 165 行，No-Go，阻断 2 / 应修 13（新增 R13 错误 notice 泄露可执行路径）/ 建议 10；安全工程师交接已同步（48 行）。
 
 **其他已确认事实**：
 - 本地已删除 `dist-release/`、`dist-release-v21/`、`dist/win-unpacked/` 残留；`dist/` 保留 v2.1.1 三件发布产物
