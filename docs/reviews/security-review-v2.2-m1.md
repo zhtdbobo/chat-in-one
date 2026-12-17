@@ -1,7 +1,7 @@
 # chat-in-one v2.2 M1 安全评审（外部 Agent 后端骨架）
 
 - 评审日期：2026-12-18
-- 评审对象：HEAD `a802051`（M1 实现提交 `a180fe5` + 测试修复 `a802051`）。**行号均指 HEAD `a802051`**；评审期间工作区另有未提交改动（`backendRegistry.js`/`run.js`/`test/unit/agent-external-process.test.js` 等，见 §5 末尾说明），不影响本报告对 HEAD 的结论。
+- 评审对象：HEAD `a802051`（M1 实现提交 `a180fe5` + 测试修复 `a802051`）。**行号均指 HEAD `a802051`**；评审期间工作区另有未提交改动（`backendRegistry.js`/`run.js`/`test/unit/agent-external-process.test.js` 等，见 §2 B2 末尾「评审期间进展」），不影响本报告对 HEAD 的结论。
 - 评审范围：`src/js/main/agent/external/{backendRegistry,probe,processHost,jsonRpcClient,codexAppServer,run}.js`、`src/js/main/ipc.js`、`src/js/main/store.js`、`src/js/main/agent/loop.js`、`src/js/main/agent/session.js`、`src/js/externalEngines.js`、`src/js/agent.js`、`src/js/agentUi.js`、`src/js/mcp.js`、`src/js/chat.js`、`src/js/export.js`、`preload.js`、`index.html`
 - 依据：`docs/handoff/v2.2-安全工程师.md`（10 项检查点）、`docs/agent-v2.2-arch.md` §2、`docs/agent-v2.2-prd.md` §6.1–6.2（AC-1..AC-11）、`docs/agent-v2.2-external-harness-arch.md` §1.2/§3.3/§3.5/§3.6、`docs/agent-v2.2-m1-notes.md`
 - 说明：本次只评审、只写文档，未改 `src/`、未提交。为核实协议字段，用本机 `codex-cli 0.147.0` 做了最小 app-server 探测（见 §5），未运行完整业务。
@@ -15,7 +15,7 @@ M1 的安全设计主体方向正确（配置主进程独占、最小环境变�
 1. **B1（安全/生命周期）退出时不等待、不终止外部子进程**：`shutdownAgentRuns` 只对内置 run 等待，外部 run 只被 `abort()` 后立即返回；`before-quit` 有 1.6s 上限，之后 `app.quit()`，外部子进程（以及它派生的命令树）可能残留。
 2. **B2（真实协议不可用）`turn/start` 的 `sandboxPolicy` 类型错误**：代码传字符串 `'read-only'`，Codex 0.147.0 schema 与实测均要求对象；真实引擎下**每次外部 run 都会在 `turn/start` 被拒**（`-32600`），M1 从未在真实 Codex 上跑通，单测夹具不校验字段类型所以没暴露。修法必须保留 `thread/start` 的 `sandbox:'read-only'` 或在 `turn/start` 传对象，**不得**为了“跑通”删掉沙箱字段。
 
-另有 **12 项应修**（并发上限 TOCTOU、主进程未以 `chat.backend` 为权威、permissionMode 未取更严、`CHAT_IN_ONE_CODEX_BIN` 打包版仍生效、probe/test 可 spawn 未配置二进制、进程错误泄露可执行路径、坏行/超长行未接入 run、取消后仍 spawn 并起 turn、`runCapture` 超时只杀直接子进程、外部 run 未登记工作区占用、恢复/继续执行对外部 run 误用、AC-11 降档无原因提示）和若干建议项。
+另有 **13 项应修**（R1 并发上限 TOCTOU、R2 主进程未以 `chat.backend` 为权威、R3 permissionMode 未取更严、R4 `CHAT_IN_ONE_CODEX_BIN` 打包版仍生效、R5 probe/test 可 spawn 未配置二进制、R6 坏行/超长行未接入 run、R7 取消后仍 spawn 并起 turn、R8 `runCapture` 超时只杀直接子进程、R9 外部 run 未登记工作区占用、R10 恢复/继续执行对外部 run 误用、R11 AC-11 降档无原因提示、R12 `request-agent-permission-mode` 可为外部对话授予 full-auto、R13 进程/协议错误 notice 可能泄露可执行文件路径）和 10 项建议（S1–S10）。
 
 ## 1. 10 项检查点逐条结论
 
@@ -126,6 +126,12 @@ M1 的安全设计主体方向正确（配置主进程独占、最小环境变�
 - **证据**：`ipc.js:815-892` 只校验 chat 存在、workspace 匹配、原生确认，不校验 `chat.backend`；确认后写入主进程权威态 `grantFullAuto`（`ipc.js:917`）。外部 run 会把 full-auto 映射回 standard（`backendRegistry.js:61-63`），所以不会直接漏进外部 run；但授权会留在主进程，若用户之后把对话切回内置，full-auto 授权立即生效（虽已确认过），且 UI 在外部模式下禁用了全自动，用户不会预期存在这个授权。
 - **修复**：`request-agent-permission-mode` 读取 store 该 chat 的 `backend`，为 `codex-cli` 时返回 `{ok:false, code:'external_full_auto_unsupported', error:'外部引擎不支持全自动权限'}`；`set-agent-permission-mode` 同样拒绝（防 token 被重放）。
 
+### R13 进程/协议错误 notice 可能泄露可执行文件路径
+
+- **证据**：`run.js:249` `onProcessError: error => emitNotice('external_process_error', '外部引擎进程错误：' + (error?.message || error), 'warn')`；`run.js:248` `onProtocolError` 同理；`run.js:359` catch 分支直接 `emitTerminalError(error?.code || 'external_error', error?.message || String(error))`。`processHost.js:144-146` 透传 Node spawn 原始 error（`ENOENT` 消息含完整路径），`truncateNotice`（`run.js:45-48`）只去控制字符不脱敏路径。`arch §2.2` 要求 `executablePath` 永不出主进程（`docs/agent-v2.2-arch.md:87`）。
+- **场景**：spawn 失败（路径被删/权限/杀软拦截）时，`agent-notice` 与 `stream-error` 的 `error` 文本被推给渲染层并写入 run JSONL 的 `notice`/`run-end.error`；渲染层被注入或用户导出 run 记录时，本机用户名/目录结构（如 `C:\Users\<name>\AppData\Roaming\npm\codex.cmd`）外泄。属于纵深问题（渲染层已可信边界内），但违反“路径不出主进程”的既定约束。
+- **修复**：新增 `sanitizeErrorForRenderer(text)`：把已配置的 `executablePath`（及其父目录）替换为 `<external-engine>`，并剥离 `C:\Users\<user>` 类路径前缀；`onProcessError`/`onProtocolError`/`catch` 统一走它后再 `emitNotice`/`emitTerminalError`；测试断言 notice 文本不含 `executablePath`。
+
 ## 4. 建议（可后续版本处理）
 
 - **S1** `run.js:309-310` 空用户文本校验在 `createCodexAppServer`/`createRun` 之后：仅附件/空文本请求会先 spawn 并建 run，再报 `external_invalid_request`。建议把 `extractUserText` 与校验前移到 `run.js:166` 附近（spawn 之前）。
@@ -155,5 +161,5 @@ M1 的安全设计主体方向正确（配置主进程独占、最小环境变�
 
 1. B1：`shutdownAgentRuns` 等待外部 run 的 `done` 并在预算内 `killTree`，有「挂起引擎 + 退出」测试。
 2. B2：`turn/start` 传对象形 `sandboxPolicy`（或保留 thread sandbox 并省略该字段），且 fake fixture 校验字段类型、真实 Codex 冒烟通过；`thread/start` 的 `sandbox` 仍为 `read-only`，`approvalPolicy` 仍为 `never`/`on-request`。
-3. R1–R12 中至少 R1/R2/R3/R4/R5/R6/R7 已修并有单测；R8–R12 给出修复或明确的延期记录。
+3. R1–R13 中至少 R1/R2/R3/R4/R5/R6/R7 已修并有单测；R8–R13 给出修复或明确的延期记录。
 4. 复跑 `npm test`（33 套件/407 项基线）、`npm run test:agent`、`npm run test:electron` 全绿，新增测试覆盖上述攻击路径。
