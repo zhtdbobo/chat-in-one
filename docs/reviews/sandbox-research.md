@@ -259,15 +259,15 @@ ToolResult.err = { code: 'sandbox_denied'|'runner_error'|'SANDBOX_UNAVAILABLE'
 
 ### 4.1 v2.2 最小加固验收勾选表（逐条可验证）
 
-- [ ] 本文档 `docs/reviews/sandbox-research.md` 存在并被评审引用（威胁模型/方案对比/失败模式齐全）。
-- [ ] `classifyCommandRisk` 5 类标签有单测正负例，命中仅影响 `impact`/`displayArgs`，不影响 `executeCommand` 的 spawn 参数。
-- [ ] 审批卡片上能看到：完整 command、cwd（相对 + 绝对）、timeout_ms、原 `impact` + 「风险提示（启发式，未拦截）」。
-- [ ] `minimalEnvironment()` 断言含路径/系统变量、不含哨兵密钥、`NoDefaultCurrentDirectoryInExePath==='1'`。
-- [ ] `AGENT_GUIDANCE` 新增「run_command 以当前用户权限运行，不是沙箱」条目。
-- [ ] `FULL_AUTO_CONFIRMATION_FACTS` 含「不是沙箱」「可访问工作区外」「可访问网络」「无回滚」；无任何「full-auto 受沙箱保护」的正面表述。
-- [ ] `readonly` 对 `run_command` 返回 `permission_mode_denied` 且不进入 broker（`permissions.js:58-66`）。
-- [ ] run header / summary 的 `sandboxMode:'none'`、`enforcement:'none'` 字段存在；旧记录按 none 显示。
-- [ ] 现有 `npm test`、`test:electron`、`test:agent`、`test:stress` 全绿；不增依赖；文件/搜索/抓取边界测试未改坏。
+- [x] 本文档 `docs/reviews/sandbox-research.md` 存在并被评审引用（威胁模型/方案对比/失败模式齐全）。
+- [x] `classifyCommandRisk` 5 类标签有单测正负例，命中仅影响 `impact`/`displayArgs`，不影响 `executeCommand` 的 spawn 参数。
+- [x] 审批卡片上能看到：完整 command、cwd（相对 + 绝对）、timeout_ms、原 `impact` + 「风险提示（启发式，未拦截）」。
+- [x] `minimalEnvironment()` 断言含路径/系统变量、不含哨兵密钥、`NoDefaultCurrentDirectoryInExePath==='1'`。
+- [x] `AGENT_GUIDANCE` 新增「run_command 以当前用户权限运行，不是沙箱」条目。
+- [x] `FULL_AUTO_CONFIRMATION_FACTS` 含「不是沙箱」「可访问工作区外」「可访问网络」「无回滚」；无任何「full-auto 受沙箱保护」的正面表述。
+- [x] `readonly` 对 `run_command` 返回 `permission_mode_denied` 且不进入 broker（`permissions.js:58-66`）。
+- [x] run header / summary 的 `sandboxMode:'none'`、`enforcement:'none'` 字段存在；旧记录按 none 显示。
+- [x] 现有 `npm test`、`test:electron`、`test:agent`、`test:stress` 全绿；不增依赖；文件/搜索/抓取边界测试未改坏。
 
 ---
 

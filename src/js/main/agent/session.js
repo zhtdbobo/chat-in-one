@@ -11,6 +11,11 @@ const RUN_ID_PATTERN = /^[a-z0-9-]{8,}$/;
 const MAX_STORED_RESULT_CHARS = 2 * 1024 * 1024;
 const MAX_SUMMARY_BYTES = 64 * 1024;
 const MAX_FINAL_TEXT_IN_RUN_END = 32000;
+// v2.2 sandbox minimal hardening: this version has no OS sandbox. These
+// display fields are always 'none'; old records without them are read as
+// 'none' too (never backfilled as true/full).
+const SANDBOX_MODE_NONE = 'none';
+const ENFORCEMENT_NONE = 'none';
 const RECORD_TYPES = new Set([
     'step-start', 'assistant', 'tool-call', 'tool-start', 'approval-request', 'approval-decision',
     'tool-result', 'step-end', 'notice', 'permission-mode', 'run-end', 'todo-updated'
@@ -346,6 +351,8 @@ function buildRunSummary(parsed, runId) {
         stepCount: steps.length,
         toolCallCount: countSummaryCalls(steps),
         permissionMode: header.permissionMode || 'standard',
+        sandboxMode: SANDBOX_MODE_NONE,
+        enforcement: ENFORCEMENT_NONE,
         ...(header.backend && header.backend !== 'builtin' ? { backend: header.backend } : {}),
         ...(header.external && typeof header.external === 'object' ? {
             external: {
@@ -467,7 +474,13 @@ class RunStore {
             try { parsed = JSON.parse(line); }
             catch (_) { badLines++; continue; } // includes a truncated tail line after a crash
             if (!parsed || typeof parsed !== 'object') { badLines++; continue; }
-            if (!header && parsed.type === 'run-header') { header = parsed; continue; }
+            if (!header && parsed.type === 'run-header') {
+                // v2.2 sandbox minimal hardening: old records without these
+                // fields are read as 'none' (never backfilled as isolated).
+                // v2.2 has no sandbox backend: every run reads as 'none'.
+                header = { ...parsed, sandboxMode: SANDBOX_MODE_NONE, enforcement: ENFORCEMENT_NONE };
+                continue;
+            }
             if (parsed.type === 'run-header') continue;
             records.push(parsed);
         }
@@ -496,6 +509,8 @@ class RunStore {
                 toolCallCount: toolCalls.length,
                 modelName: parsed.header.modelName || '',
                 permissionMode: parsed.header.permissionMode || 'standard',
+                sandboxMode: SANDBOX_MODE_NONE,
+                enforcement: ENFORCEMENT_NONE,
                 ...(parsed.header.continuationOf ? { continuationOf: parsed.header.continuationOf } : {})
             };
         }
@@ -571,6 +586,8 @@ class RunStore {
             maxSteps: Number(input.maxSteps) || 20,
             mode: 'agent',
             permissionMode: input.permissionMode || 'standard',
+            sandboxMode: SANDBOX_MODE_NONE,
+            enforcement: ENFORCEMENT_NONE,
             permissionModeGrantId: input.permissionModeGrantId ? String(input.permissionModeGrantId) : null,
             permissionModeConfirmedAt: Number(input.permissionModeConfirmedAt) || null,
             // v2.2: optional external-backend metadata (absent for builtin runs).
@@ -586,6 +603,8 @@ class RunStore {
             chatId: header.chatId, status: 'running', startedAt: header.startedAt, updatedAt: header.startedAt,
             stepCount: 0, toolCallCount: 0, modelName: header.modelName,
             permissionMode: header.permissionMode,
+            sandboxMode: SANDBOX_MODE_NONE,
+            enforcement: ENFORCEMENT_NONE,
             ...(header.backend ? { backend: header.backend } : {}),
             ...(header.continuationOf ? { continuationOf: header.continuationOf } : {})
         };
@@ -802,6 +821,8 @@ class RunStore {
                 stepCount: entry.stepCount || 0, toolCallCount: entry.toolCallCount || 0,
                 modelName: entry.modelName || '',
                 permissionMode: entry.permissionMode || 'standard',
+                sandboxMode: SANDBOX_MODE_NONE,
+                enforcement: ENFORCEMENT_NONE,
                 ...(entry.backend ? { backend: entry.backend } : {}),
                 ...(entry.continuationOf ? { continuationOf: entry.continuationOf } : {})
             }))

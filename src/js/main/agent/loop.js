@@ -160,6 +160,14 @@ function displayArgsFor(toolName, args, source = '') {
             replace_all: args.replace_all === true
         };
     }
+    // v2.2 sandbox minimal hardening: display-only heuristic risk tags for
+    // run_command (the approval request uses prepared.displayArgs instead).
+    if (toolName === 'run_command' && typeof args.command === 'string') {
+        try {
+            const risk = require('./tools/shell').classifyCommandRisk(args.command);
+            return { ...args, riskTags: risk.tags, riskLevel: risk.level };
+        } catch (_) { /* display-only: never fail the call */ }
+    }
     return args;
 }
 
@@ -383,6 +391,8 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             totalDurationMs: Date.now() - startedAt, finishReason: lastFinishReason,
             time: formatTime(), agentRunId: run?.runId, agentStatus: terminalStatus,
             permissionMode,
+            sandboxMode: 'none',
+            enforcement: 'none',
             steps: bounded.steps,
             ...(bounded.truncated ? { stepsTruncated: true } : {}),
             usageTotal: { ...usageTotal },
@@ -459,6 +469,10 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             workspace: workspace ? { id: workspace.id, name: workspace.name, path: workspace.path } : null,
             startedAt, maxSteps, mode: 'agent', permissionMode,
             permissionModeGrantId, permissionModeConfirmedAt,
+            // v2.2 sandbox minimal hardening: no OS sandbox exists. Always
+            // written explicitly (never omitted / never "full") so readers
+            // cannot mistake the run for sandboxed.
+            sandboxMode: 'none', enforcement: 'none',
             ...(continueFromRunId ? { continuationOf: continueFromRunId } : {})
         });
         controller.runId = run.runId;
@@ -473,6 +487,8 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             capabilities: modelCapabilities && typeof modelCapabilities === 'object' ? modelCapabilities : null,
             ...(contextWindowTokens ? { contextWindowTokens } : {}),
             permissionMode,
+            sandboxMode: 'none',
+            enforcement: 'none',
             permissionModeGrantId,
             permissionModeConfirmedAt,
             ...(noTools ? { noTools: true } : {}),
@@ -504,6 +520,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         }
         runStore.appendRecord(run.runId, {
             type: 'permission-mode', mode: permissionMode, action: 'run_start',
+            sandboxMode: 'none', enforcement: 'none',
             grantId: permissionModeGrantId, confirmedAt: permissionModeConfirmedAt, ts: Date.now()
         });
         if (continueFromRunId) {
@@ -1498,6 +1515,7 @@ function notePermissionModeChange(chatId, change = {}) {
                 type: 'permission-mode',
                 mode: permissionState.normalizePermissionMode(change.mode),
                 action: typeof change.action === 'string' && change.action ? change.action : 'update',
+                sandboxMode: 'none', enforcement: 'none',
                 grantId: change.grantId || null,
                 confirmedAt: change.confirmedAt || at,
                 ts: at

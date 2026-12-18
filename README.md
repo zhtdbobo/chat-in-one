@@ -173,7 +173,8 @@ npm run dist
    gh release create vX.Y.Z "dist/chat-in-one-Setup-X.Y.Z.exe" "dist/chat-in-one-Setup-X.Y.Z.exe.blockmap" "dist/latest.yml" --title "vX.Y.Z" --notes "见 README 的 vX.Y.Z 更新"
    ```
 
-   - `gh release create` 建出来的 Release 直接是已发布状态，会触发 `.github/workflows/sync-to-gitee.yml`，把 tag 和三个产物镜像到 Gitee。
+   - `gh release create` 建出来的 Release 直接是已发布状态，会触发 `.github/workflows/sync-to-gitee.yml`，**只镜像代码与 tag 到 Gitee，不同步安装包、不建 Gitee Release**（Gitee 附件上限 100 MB，安装包约 109 MB 必失败）。
+   - 客户端更新只走 `gh-proxy.com` 镜像的 GitHub feed 与 GitHub 官方源，**不从 Gitee 下载更新**。
    - 也可以 `GH_TOKEN=<有 repo 权限的 token> npm run publish`（即 `electron-builder --win --publish always`）。它只认 `GH_TOKEN` / `GITHUB_TOKEN` 环境变量，不读 `gh` 的登录态，而且创建的是 **Draft** Release，需要再去 GitHub 点一次「Publish release」。
    - 或者在 GitHub 网页手动建 Release、拖入那三个文件，最后点「Publish release」。
 

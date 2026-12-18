@@ -1272,3 +1272,115 @@ test('v2.2 M3: deny feedback flows to the model error, the approval-resolved pre
     expect(records.find(record => record.type === 'approval-decision').feedback).toBe('换个位置');
     expect(records.find(record => record.type === 'approval-decision').decision).toBe('deny');
 });
+
+// v2.2 sandbox minimal hardening (§4): display-only risk tags in the approval
+// request, guidance wording, readonly strong check, and run-level none fields.
+test('v2.2 sandbox: risky command carries heuristic risk tags in impact/args and still asks (never blocked)', async () => {
+    script = [
+        { toolCalls: [{ id: 'risky_1', name: 'run_command', args: JSON.stringify({ command: 'rm -rf dist', cwd: '.' }) }] },
+        { content: 'RISK-DONE' }
+    ];
+    const events = await sendWithApproval(makePayload(), () => 'deny');
+    const agent = dataEvents(events);
+    const approval = agent.find(event => event.type === 'agent-approval-request');
+    expect(approval).toMatchObject({ tool: 'run_command', risk: 'command', operation: 'command' });
+    expect(approval.args.riskTags).toEqual(['recursive_delete']);
+    expect(approval.args.riskLevel).toBe('attention');
+    expect(approval.impact).toContain('风险提示（启发式，未拦截）：recursive_delete');
+    expect(approval.impact).toContain('命令以当前用户权限运行');
+    const call = agent.find(event => event.type === 'agent-tool-call' && event.callId === 'risky_1');
+    expect(call.args.riskTags).toEqual(['recursive_delete']);
+    // The heuristic never blocks: the approval was still requested.
+    expect(agent.filter(event => event.type === 'agent-approval-request')).toHaveLength(1);
+});
+
+test('v2.2 sandbox: safe command has normal risk level and no risk line in impact', async () => {
+    script = [
+        { toolCalls: [{ id: 'safe_1', name: 'run_command', args: JSON.stringify({ command: 'echo hello', cwd: '.' }) }] },
+        { content: 'SAFE-DONE' }
+    ];
+    const events = await sendWithApproval(makePayload(), () => 'allow_once');
+    const approval = dataEvents(events).find(event => event.type === 'agent-approval-request');
+    expect(approval.args.riskTags).toEqual([]);
+    expect(approval.args.riskLevel).toBe('normal');
+    expect(approval.impact).not.toContain('风险提示');
+});
+
+test('v2.2 sandbox: AGENT_GUIDANCE states run_command runs with user privileges and is not a sandbox', () => {
+    const context = require('../../src/js/main/agent/context');
+    expect(context.AGENT_GUIDANCE).toContain('run_command 以当前用户权限运行，不是沙箱');
+    expect(context.AGENT_GUIDANCE).toContain('不要用命令绕过工作区边界');
+    expect(context.AGENT_GUIDANCE).toContain('用户要求访问工作区外时先说明并取得同意');
+});
+
+test('v2.2 sandbox: FULL_AUTO_CONFIRMATION_FACTS keeps honest wording; no positive sandbox claim anywhere in src', () => {
+    const fsMod = require('node:fs');
+    const pathMod = require('node:path');
+    const repo = pathMod.resolve(__dirname, '../..');
+    const ipcSource = fsMod.readFileSync(pathMod.join(repo, 'src/js/main/ipc.js'), 'utf8');
+    const match = /const FULL_AUTO_CONFIRMATION_FACTS = Object\.freeze\(\[([\s\S]*?)\]\);/.exec(ipcSource);
+    expect(match).toBeTruthy();
+    const facts = match[1];
+    for (const keyword of ['不是沙箱', '可访问工作区外', '可访问网络', '无回滚']) {
+        expect(facts).toContain(keyword);
+    }
+    // No "full-auto is sandboxed/protected by sandbox" phrasing in src.
+    const files = [];
+    const walk = dir => {
+        for (const entry of fsMod.readdirSync(dir, { withFileTypes: true })) {
+            const full = pathMod.join(dir, entry.name);
+            if (entry.isDirectory()) walk(full);
+            else if (/\.(js|html|css)$/.test(entry.name)) files.push(full);
+        }
+    };
+    walk(pathMod.join(repo, 'src'));
+    files.push(pathMod.join(repo, 'index.html'));
+    const positive = /(?:full-auto|全自动)[^。\n]{0,40}(?:受沙箱保护|已启用沙箱|在沙箱内运行|有沙箱保护|安全沙箱)/;
+    for (const file of files) {
+        const text = fsMod.readFileSync(file, 'utf8');
+        expect(text).not.toMatch(positive);
+    }
+});
+
+test('v2.2 sandbox: readonly rejects run_command with permission_mode_denied and never opens the broker', async () => {
+    permissionState.setPermissionState('chat-1', 'readonly');
+    script = [
+        { toolCalls: [{ id: 'ro_cmd_1', name: 'run_command', args: JSON.stringify({ command: 'echo nope', cwd: '.' }) }] },
+        { content: 'RO-DONE' }
+    ];
+    const events = await sendWithApproval(makePayload({ permissionMode: 'readonly' }), () => 'allow_once');
+    const agent = dataEvents(events);
+    expect(agent.filter(event => event.type === 'agent-approval-request')).toHaveLength(0);
+    expect(agent.filter(event => event.type === 'agent-tool-start')).toHaveLength(0);
+    const result = agent.find(event => event.type === 'agent-tool-result' && event.callId === 'ro_cmd_1');
+    expect(result.status).toBe('denied');
+    expect(result.error.code).toBe('permission_mode_denied');
+    const records = runRecords(terminalOf(events).data.agentRunId);
+    expect(records.some(record => record.type === 'approval-request')).toBe(false);
+});
+
+test('v2.2 sandbox: run header / permission-mode record / summary always declare sandboxMode+enforcement none', async () => {
+    script = [{ content: 'NONE-DONE' }];
+    const events = [];
+    await send(makePayload(), collected => events.push(...collected));
+    const runId = terminalOf(events).data.agentRunId;
+    const records = runRecords(runId);
+    const header = records.find(record => record.type === 'run-header');
+    expect(header).toMatchObject({ sandboxMode: 'none', enforcement: 'none' });
+    const modeRecord = records.find(record => record.type === 'permission-mode' && record.action === 'run_start');
+    expect(modeRecord).toMatchObject({ sandboxMode: 'none', enforcement: 'none' });
+    const summary = getDefaultRunStore().summarizeRun(runId);
+    expect(summary.agent).toMatchObject({ sandboxMode: 'none', enforcement: 'none' });
+    expect(terminalOf(events).data).toMatchObject({ sandboxMode: 'none', enforcement: 'none' });
+    // Legacy run without the fields is read as none (never backfilled as isolated).
+    const legacy = getDefaultRunStore().createRun({ chatId: 'chat-1', requestId: 'legacy', workspace: workspace(), maxSteps: 4, mode: 'agent' });
+    const legacyFile = path.join(runsDir, legacy.runId + '.jsonl');
+    const legacyLines = fs.readFileSync(legacyFile, 'utf8').split(/\r?\n/).filter(Boolean);
+    const legacyHeader = JSON.parse(legacyLines[0]);
+    delete legacyHeader.sandboxMode;
+    delete legacyHeader.enforcement;
+    fs.writeFileSync(legacyFile, [JSON.stringify(legacyHeader), ...legacyLines.slice(1)].join('\n') + '\n');
+    const legacySummary = getDefaultRunStore().summarizeRun(legacy.runId);
+    expect(legacySummary.agent).toMatchObject({ sandboxMode: 'none', enforcement: 'none' });
+    expect(getDefaultRunStore().getRun(legacy.runId).header).toMatchObject({ sandboxMode: 'none', enforcement: 'none' });
+});

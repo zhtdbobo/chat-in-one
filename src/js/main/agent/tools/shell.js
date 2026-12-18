@@ -16,6 +16,104 @@ const OUTPUT_TAIL_BYTES = 32 * 1024;
 const OUTPUT_LIMIT_BYTES = 256 * 1024;
 const TASKKILL_TIMEOUT_MS = 1500;
 
+// v2.2 sandbox minimal hardening (§4.1): heuristic command risk tags. This is
+// a display-only classifier: it never blocks, never changes execution, and a
+// miss does not mean the command is safe. Table-driven so tags can be added
+// without touching executeCommand. Case-insensitive, word-boundary based.
+// `commands` are anchored at a command segment start (start of the string, or
+// after && || ; | & and newlines) so `echo rm -rf` is not flagged as a delete;
+// `patterns` match anywhere because they describe paths/arguments, not the
+// command name. Every rule is lowercase against a lowercased input.
+const COMMAND_RISK_RULES = Object.freeze([
+    {
+        tag: 'recursive_delete',
+        commands: [
+            /^rm\s+(?:-[^\s]+\s+)*-[^\s]*r[^\s]*f\b/,
+            /^rm\s+(?:-[^\s]+\s+)*-[^\s]*f[^\s]*r\b/,
+            /^(?:rd|rmdir)\s+\/[a-z]*s/,
+            /^del\s+\/[a-z]*s/,
+            /^remove-item\b[^\n|;]*-recurse\b[^\n|;]*-force\b/,
+            /^remove-item\b[^\n|;]*-force\b[^\n|;]*-recurse\b/
+        ],
+        patterns: []
+    },
+    {
+        tag: 'download_and_execute',
+        commands: [
+            /^invoke-expression\b/,
+            /^iex\b/,
+            /^certutil\b[^\n|;]*-urlcache\b/,
+            /^certutil\b[^\n|;]*-decode\b/
+        ],
+        patterns: [
+            /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n|;]*\|\s*(?:sh|bash|zsh|powershell|pwsh|iex|cmd|python|node)\b/
+        ]
+    },
+    {
+        tag: 'system_modify',
+        commands: [
+            /^reg\s+add\s+(?:hklm|hkcu)\b/,
+            /^sc(?:\.exe)?\s+config\b/,
+            /^schtasks\b/
+        ],
+        patterns: [
+            /c:\\windows\b/,
+            /%systemroot%/,
+            /\bprogram files\b/
+        ]
+    },
+    {
+        tag: 'credential_path',
+        commands: [],
+        patterns: [
+            /%userprofile%[\\/]\.ssh\b/,
+            /\.ssh\b/,
+            /\.aws\b/,
+            /\.git-credentials\b/,
+            /\.npmrc\b/,
+            /(?:^|[\s"'/\\])\.env(?:$|[\s"';|&)])/,
+            /\blogin\s+data\b/,
+            /\bcookies\b/,
+            /%appdata%/
+        ]
+    },
+    {
+        tag: 'network_tool',
+        commands: [
+            /^curl\b/,
+            /^wget\b/,
+            /^invoke-webrequest\b/,
+            /^iwr\b/,
+            /^nc\b/,
+            /^ncat\b/,
+            /^ssh\b/,
+            /^sftp\b/,
+            /^ftp\b/,
+            /^telnet\b/,
+            /^scp\b/
+        ],
+        patterns: []
+    }
+]);
+
+function commandSegments(text) {
+    return String(text || '').split(/&&|\|\||[;\n|&]/).map(segment => segment.trim()).filter(Boolean);
+}
+
+function classifyCommandRisk(command) {
+    const raw = typeof command === 'string' ? command : (command == null ? '' : String(command));
+    const text = raw.toLowerCase();
+    const tags = [];
+    if (!text) return { level: 'normal', tags };
+    const segments = commandSegments(text);
+    for (const rule of COMMAND_RISK_RULES) {
+        const hit = (rule.commands || []).some(pattern => segments.some(segment => pattern.test(segment)))
+            || (rule.patterns || []).some(pattern => pattern.test(text));
+        if (hit) tags.push(rule.tag);
+    }
+    return { level: tags.length ? 'attention' : 'normal', tags };
+}
+
 function abortError() {
     const error = new Error('已停止生成');
     error.name = 'AbortError';
@@ -174,14 +272,23 @@ async function prepareCommand(rawArgs, ctx) {
         ...(ctx.workspace.name ? { workspaceName: ctx.workspace.name } : {})
     };
     const impact = '将在工作区内执行上述命令。命令可能修改工作区文件，或在本机产生其他影响；命令以当前用户权限运行，可访问工作区外的文件与网络。';
-    const displayArgs = { command: input.command, cwd: resolved.relative, timeout_ms: timeoutMs };
+    const risk = classifyCommandRisk(input.command);
+    const riskImpact = risk.tags.length
+        ? '风险提示（启发式，未拦截）：' + risk.tags.join('、')
+        : '';
+    const displayArgs = {
+        command: input.command, cwd: resolved.relative, timeout_ms: timeoutMs,
+        riskTags: risk.tags, riskLevel: risk.level
+    };
     return {
         ok: true,
         args: { command: input.command, cwd: resolved.relative, timeout_ms: timeoutMs },
         displayArgs,
         target,
         operation: 'command',
-        impact,
+        impact: riskImpact ? impact + riskImpact : impact,
+        riskTags: risk.tags,
+        riskLevel: risk.level,
         root: resolved.root,
         absolute: resolved.absolute,
         relative: resolved.relative,
@@ -347,6 +454,8 @@ module.exports = {
     resolveShell,
     killProcessTree,
     createCommandActions,
+    COMMAND_RISK_RULES,
+    classifyCommandRisk,
     prepareCommand,
     executeCommand,
     createCommandTool

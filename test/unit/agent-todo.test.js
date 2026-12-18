@@ -449,4 +449,35 @@ describe('M3 agentUi: approval card fields', () => {
         await AgentUi.submitApproval('ap-x', 'allow_once', entry.allowBtn);
         expect(calls[1]).not.toHaveProperty('feedback');
     });
+
+    // v2.2 sandbox minimal hardening: command approval card shows timeout_ms
+    // and the heuristic risk line; no risk line when the command is normal.
+    test('command approval card renders timeout and the heuristic risk tags', () => {
+        const { AgentUi } = setupAgentUi();
+        const entry = AgentUi.createApprovalItem({ requestId: 'r' }, { workspace: { path: 'C:\\ws' } }, {
+            approvalId: 'ap-s', tool: 'run_command', risk: 'command',
+            target: { command: 'rm -rf dist', cwd: 'C:\\ws', cwdRelative: '.', operation: 'command' },
+            args: { command: 'rm -rf dist', cwd: '.', timeout_ms: 60000, riskTags: ['recursive_delete'], riskLevel: 'attention' },
+            impact: '将在工作区内执行上述命令。命令可能修改工作区文件，或在本机产生其他影响；命令以当前用户权限运行，可访问工作区外的文件与网络。风险提示（启发式，未拦截）：recursive_delete'
+        }, 1);
+        const el = entry.element;
+        const fields = el.children.find(c => c.className && c.className.includes('agent-approval-fields'));
+        const timeoutRow = fields.children.find(row => row.children[0] && row.children[0].textContent === '超时');
+        expect(timeoutRow.children[1].textContent).toBe('60000 ms');
+        const risk = el.children.find(c => c.dataset && c.dataset.field === 'riskTags');
+        expect(risk.textContent).toContain('风险提示（启发式，未拦截）：recursive_delete');
+        expect(risk.dataset.level).toBe('attention');
+        const impact = el.children.find(c => c.className && c.className.includes('agent-approval-impact'));
+        const impactText = [impact.textContent, ...impact.children.map(c => c.textContent || ''),
+            ...impact.children.flatMap(c => (c.children || []).map(g => g.textContent || ''))].join(' ');
+        expect(impactText).toContain('命令以当前用户权限运行');
+
+        const safe = AgentUi.createApprovalItem({ requestId: 'r' }, { workspace: { path: 'C:\\ws' } }, {
+            approvalId: 'ap-safe', tool: 'run_command', risk: 'command',
+            target: { command: 'echo hi', cwd: 'C:\\ws', cwdRelative: '.', operation: 'command' },
+            args: { command: 'echo hi', cwd: '.', timeout_ms: 60000, riskTags: [], riskLevel: 'normal' },
+            impact: '将在工作区内执行上述命令。命令可能修改工作区文件，或在本机产生其他影响；命令以当前用户权限运行，可访问工作区外的文件与网络。'
+        }, 2).element;
+        expect(safe.children.some(c => c.dataset && c.dataset.field === 'riskTags')).toBe(false);
+    });
 });

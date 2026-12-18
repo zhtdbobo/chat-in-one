@@ -3283,6 +3283,9 @@ const AgentUi = {
         const operationLabel = AGENT_OPERATION_LABELS[operation] || operation || '未知操作';
         const external = approval && approval.external && typeof approval.external === 'object' ? approval.external : null;
         const targetOutside = target.outsideWorkspace === true;
+        // v2.2 sandbox minimal hardening: heuristic risk tags are display-only.
+        const riskTags = (Array.isArray(approval && approval.riskTags) ? approval.riskTags : (Array.isArray(args.riskTags) ? args.riskTags : []))
+            .filter(tag => typeof tag === 'string' && tag).slice(0, 10);
 
         // Paths (write/edit tools), command/cwd, URL or MCP target.
         let relativePath = '';
@@ -3369,7 +3372,8 @@ const AgentUi = {
                 impact = '将修改工作区内的文件「' + relativeDisplay + '」，请仔细确认。';
             }
         } else if (risk === 'command' || tool === 'run_command') {
-            impact = '将在工作区内执行上述命令。命令可能修改工作区文件，或在本机产生其他影响。';
+            impact = '将在工作区内执行上述命令。命令可能修改工作区文件，或在本机产生其他影响；命令以当前用户权限运行，可访问工作区外的文件与网络。';
+            if (riskTags.length) impact += '风险提示（启发式，未拦截）：' + riskTags.join('、');
         } else if (risk === 'network') {
             let host = url;
             try { host = new URL(url).host || url; } catch (_) {}
@@ -3406,6 +3410,7 @@ const AgentUi = {
             permissionMode: approval.permissionMode || '',
             reason: reasonText,
             commandActions: Array.isArray(approval.commandActions) ? approval.commandActions : [],
+            riskTags,
             risk,
             riskMeta,
             displayName,
@@ -3420,6 +3425,7 @@ const AgentUi = {
             cwdAbsolute,
             cwdOutside,
             pathOutsideWorkspace,
+            timeoutMs: Number.isFinite(Number(args.timeout_ms)) && Number(args.timeout_ms) > 0 ? Number(args.timeout_ms) : null,
             url,
             server,
             mcpTool,
@@ -3536,6 +3542,9 @@ const AgentUi = {
                 : (view.cwdAbsolute || view.cwdRelative));
             const cwdDd = this.buildApprovalField(dl, '工作目录', 'agent-approval-cwd', 'cwd', cwdDisplay);
             if (view.cwdOutside) cwdDd.dataset.outside = 'true';
+            if (view.timeoutMs) {
+                this.buildApprovalField(dl, '超时', 'agent-approval-timeout', 'timeout', Math.round(view.timeoutMs) + ' ms');
+            }
             const actionLabels = (Array.isArray(view.commandActions) ? view.commandActions : [])
                 .map(action => typeof action === 'string' ? action : String((action && (action.label || action.name || action.command || action.type)) || '').trim())
                 .filter(Boolean).slice(0, 20);
@@ -3576,6 +3585,15 @@ const AgentUi = {
         }
         preview.hidden = preview.childNodes.length === 0;
         item.appendChild(preview);
+
+        // v2.2 sandbox minimal hardening: heuristic risk tags (display only,
+        // never a sandbox / never blocks the call).
+        if (Array.isArray(view.riskTags) && view.riskTags.length) {
+            const riskLine = agentUiEl('p', 'agent-approval-risk-tags', '风险提示（启发式，未拦截）：' + view.riskTags.join('、'));
+            riskLine.dataset.field = 'riskTags';
+            riskLine.dataset.level = 'attention';
+            item.appendChild(riskLine);
+        }
 
         const impact = agentUiEl('p', 'agent-approval-impact');
         impact.append(agentUiIcon('ph-info'), (() => {
