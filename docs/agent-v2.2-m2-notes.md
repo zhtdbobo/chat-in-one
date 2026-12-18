@@ -100,3 +100,16 @@
 顺带清理：`approvalBridge` 的决策映射改为显式白名单（未知值 fail-closed 为 cancelled，G1）；`loop.js` 审批/失败重试时发 `retry_after_failure` notice（PRD §3.5）。
 
 新增/扩展测试：`test/unit/agent-v2.2-m2-fixes.test.js`（10 项：S1 字段清洗与工作区外、S3 空 requestId no-op、S4 run 活跃校验、S5/D1 类型门控、D3 usageAbsolute 基线、D4 文案）；`agent-external-ipc.test.js` +3（S2 挂起审批清理、D2 未知通知、S3 缺 requestId 拒绝）；`agent-external-eventmap.test.js` 断言保持不变；`fake-codex-app-server.cjs` +2 场景（`approval-orphan`、`unknown-notification`）。另修 R7 用例的时序竞态（等 fake 日志出现 initialize 再 abort，而非固定 200ms）。
+
+## 7. standard 真实冒烟暴露的 2 个 M2 缺陷修复（W117，2026-12-19）
+
+依据 `docs/agent-v2.2-standard-smoke-report.md` §2.1/§2.2；`eventMap.js` 两处修改：
+
+- **fileChange diff 统计为 0（§2.2）**：真实 Codex 的 `fileChange.changes[].diff` 是**裸补丁文本**（无 `+`/`-` 行前缀，如 `hello-from-patch\nsecond-line\n`），原 `parseUnifiedDiff` 只统计 `+`/`-` 开头行 → `additions/deletions=0`。
+  - 修法：`looksLikeUnifiedDiff()` 区分标准 unified diff（`diff --git` / `---`+`+++` / `@@` 或全行带 `+`/`-`/空格前缀且含 `+` 行）与裸补丁文本；裸补丁按 `kind` 判定（`delete` → 全为删除，其余 → 全为新增），并给 `lines` 补 `+`/`-` 前缀以便渲染层按新增/删除显示（不再当 context）；`buildDiffSummary` 跨多个 `changes` 累计时对 `lines` 与字符数同样截断，`additions/deletions` 只统计进入 `lines` 的候选行，保证「统计与展示一致」（截断时不会报比展示更多的行数）。
+  - 测试：`agent-external-eventmap.test.js` 新增 4 项（裸补丁 create/update/delete、`buildDiffSummary` 非零统计、截断一致性、单行 `+` 开头不误判为删除）。
+- **拒绝时重复 `agent-tool-result`（§2.1）**：真实 Codex 对被拒命令发两条 `item/completed(status='declined')`（`exitCode:null` 与 `exitCode:-1, aggregatedOutput:"exec command rejected by user"`），原实现每条都发一次 `agent-tool-result` 并写 `tool-result` 记录。
+  - 修法：`itemCache` 的 entry 增加 `terminalResultEmitted` 标记；`item/completed` 发出首个终态结果后，同一 `callId` 的后续 `item/completed` 直接忽略（事件与 `tool-result` 记录均只写一次）。
+  - 测试：`agent-external-eventmap.test.js` 新增 2 项（重复 declined 只发一次 denied 结果；正常 completed 仍恰好一次）。
+
+测试结果（清 `ELECTRON_RUN_AS_NODE`）：`npm test -- --ci --runInBand` **40 套件 / 556 项**全过（基线 40/549）；`npm run test:external` **13 项**全过。

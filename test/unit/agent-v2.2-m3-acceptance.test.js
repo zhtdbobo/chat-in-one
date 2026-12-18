@@ -307,10 +307,13 @@ describe('AC-20/21: approval card content and command action summary', () => {
         expect(request.commandActions).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'write' })]));
     });
 
-    test('AC-21 (defect probe): "> file 2>&1" loses the write action because any "2>&1" suppresses the redirect match', () => {
-        // 现状：整个命令段只要包含 2>&1，就不识别重定向 —— 记录为缺陷 D5。
-        expect(createCommandActions('echo hi > out.txt 2>&1')).toEqual([]);
-        expect(createCommandActions('npm test > log.txt 2>&1')).toEqual([{ type: 'test', label: '运行测试' }]);
+    test('AC-21 (D5 fixed): "> file 2>&1" keeps the write action; fd duplication alone is not a write', () => {
+        // D5：`2>&1` 是 fd 复制，不应抑制文件重定向的「写入文件」动作。
+        expect(createCommandActions('echo hi > out.txt 2>&1')).toEqual([{ type: 'write', label: '写入文件' }]);
+        expect(createCommandActions('npm test > log.txt 2>&1').map(a => a.type)).toEqual(['write', 'test']);
+        // 只有 fd 复制、没有文件重定向时不应误报写入。
+        expect(createCommandActions('echo hi 2>&1')).toEqual([]);
+        expect(createCommandActions('npm test 2>&1').map(a => a.type)).toEqual(['test']);
     });
 });
 

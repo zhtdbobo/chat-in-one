@@ -3,7 +3,7 @@
 'use strict';
 
 const path = require('node:path');
-const { createEventMap, parseUnifiedDiff } = require('../../src/js/main/agent/external/eventMap');
+const { createEventMap, parseUnifiedDiff, buildDiffSummary } = require('../../src/js/main/agent/external/eventMap');
 
 const WS = path.resolve('C:\\Users\\test\\ws');
 const ws = { id: 'ws-1', name: 'ws1', path: WS };
@@ -130,6 +130,70 @@ describe('eventMap: fileChange and other items', () => {
         const d = parseUnifiedDiff('--- a\n+++ b\n@@\n+one\n-two\n context');
         expect(d).toMatchObject({ additions: 1, deletions: 1 });
         expect(d.lines).toEqual(['+one', '-two', ' context']);
+    });
+
+    // v2.2 standard smoke §2.2: real Codex fileChange.changes[].diff is raw
+    // patch text with no +/- prefixes (e.g. a new file's plain content).
+    test('parseUnifiedDiff counts raw patch text: plain lines are additions (create) or deletions (delete)', () => {
+        const created = parseUnifiedDiff('hello-from-patch\nsecond-line\n', { kind: 'add' });
+        expect(created).toMatchObject({ additions: 2, deletions: 0, truncated: false });
+        expect(created.lines).toEqual(['+hello-from-patch', '+second-line']);
+        const updated = parseUnifiedDiff('hello-from-patch\nsecond-line\n', { kind: 'update' });
+        expect(updated.additions).toBe(2);
+        expect(updated.lines).toEqual(['+hello-from-patch', '+second-line']);
+        const deleted = parseUnifiedDiff('old-line\n', { kind: 'delete' });
+        expect(deleted).toMatchObject({ additions: 0, deletions: 1 });
+        expect(deleted.lines).toEqual(['-old-line']);
+        // No trailing newline / interior blank lines are kept.
+        expect(parseUnifiedDiff('a\n\nb').additions).toBe(3);
+    });
+
+    test('buildDiffSummary over raw patch changes reports non-zero stats and matching lines', () => {
+        const changes = [{ path: path.join(WS, 'codex-std-patch.txt'), kind: { type: 'add' }, diff: 'hello-from-patch\nsecond-line\n' }];
+        const summary = buildDiffSummary(changes);
+        expect(summary).toMatchObject({ additions: 2, deletions: 0, truncated: false });
+        expect(summary.lines).toEqual(['+hello-from-patch', '+second-line']);
+    });
+
+    test('parseUnifiedDiff stats are consistent with the truncated line set (never report more than shown)', () => {
+        const many = Array.from({ length: 260 }, (_, i) => 'line-' + i).join('\n');
+        const d = parseUnifiedDiff(many);
+        expect(d.truncated).toBe(true);
+        expect(d.lines).toHaveLength(200);
+        expect(d.additions).toBe(200);
+    });
+
+    test('a raw single line that begins with "+" is never counted as a deletion', () => {
+        const d = parseUnifiedDiff('+1\n');
+        expect(d.additions).toBe(1);
+        expect(d.deletions).toBe(0);
+        // A real unified diff keeps prefix-based parsing.
+        const real = parseUnifiedDiff('--- a\n+++ b\n@@\n+one\n-two\n context');
+        expect(real).toMatchObject({ additions: 1, deletions: 1 });
+    });
+
+    // v2.2 standard smoke §2.1: real Codex sends two item/completed(status='declined')
+    // notifications for one rejected command; only the first emits a result.
+    test('duplicate item/completed(status=declined) for the same callId emits/records agent-tool-result once', () => {
+        const { em, events, records } = makeHarness();
+        const item = { id: 'call_1', type: 'commandExecution', command: 'echo nope', cwd: WS, status: 'inProgress' };
+        em.handleNotification('item/started', { item });
+        em.handleNotification('item/completed', { item: { ...item, status: 'declined', exitCode: null } });
+        em.handleNotification('item/completed', { item: { ...item, status: 'declined', exitCode: -1, aggregatedOutput: 'exec command rejected by user' } });
+        const results = events.filter(e => e.type === 'agent-tool-result' && e.callId === 'call_1');
+        expect(results).toHaveLength(1);
+        expect(results[0]).toMatchObject({ status: 'denied', error: { code: 'permission_denied' } });
+        const recordResults = records.filter(r => r.type === 'tool-result' && r.callId === 'call_1');
+        expect(recordResults).toHaveLength(1);
+        expect(recordResults[0].status).toBe('denied');
+    });
+
+    test('a normal completed item still emits exactly one result (dedupe does not drop the first)', () => {
+        const { em, events, records } = makeHarness();
+        em.handleNotification('item/started', { item: { id: 'cmd-ok', type: 'commandExecution', command: 'echo ok', cwd: WS } });
+        em.handleNotification('item/completed', { item: { id: 'cmd-ok', type: 'commandExecution', command: 'echo ok', cwd: WS, status: 'completed', exitCode: 0, aggregatedOutput: 'ok' } });
+        expect(events.filter(e => e.type === 'agent-tool-result' && e.callId === 'cmd-ok')).toHaveLength(1);
+        expect(records.filter(r => r.type === 'tool-result' && r.callId === 'cmd-ok')).toHaveLength(1);
     });
 
     test('mcpToolCall / webSearch get stable names; unknown item emits a notice only', () => {

@@ -48,22 +48,59 @@ function relativeToWorkspace(workspacePath, targetPath) {
 }
 
 // Build the same shape AgentUi.normalizeDiff accepts: { additions, deletions, lines, truncated }.
-function parseUnifiedDiff(text) {
-    const source = String(text == null ? '' : text).split(/\r?\n/);
+// Real Codex 0.147.0 fileChange.changes[].diff is often a RAW patch text with
+// no unified-diff +/- prefixes (e.g. a new file's plain content:
+// "hello-from-patch\nsecond-line\n"). Those lines are all additions (or all
+// deletions for kind:'delete'), and we add the +/- prefix so the renderer
+// shows them as added/removed instead of context. Standard unified diffs keep
+// their prefix-based parsing. Stats and `lines` are counted over the same
+// bounded set so a truncated preview never reports more lines than it shows.
+function looksLikeUnifiedDiff(source) {
+    const text = String(source || '');
+    if (/(?:^|\n)(?:diff --git |@@ )/.test(text)) return true;
+    if (/(?:^|\n)--- [^\n]*\n\+\+\+ /.test(text)) return true;
+    const nonEmpty = text.split(/\r?\n/).filter(line => line !== '');
+    if (!nonEmpty.length) return false;
+    const prefixed = nonEmpty.every(line => /^[+\- ]/.test(line));
+    return prefixed && nonEmpty.some(line => line.startsWith('+'));
+}
+
+function parseUnifiedDiff(text, options = {}) {
+    const source = String(text == null ? '' : text);
+    const kind = normalizeKind(typeof options === 'string' ? options : (options && options.kind));
+    const rawLines = source.split(/\r?\n/);
+    const candidates = [];
+    if (looksLikeUnifiedDiff(source)) {
+        for (const line of rawLines) {
+            if (line === '' || line.startsWith('diff --git') || line.startsWith('--- ') || line.startsWith('+++ ')
+                || line.startsWith('@@') || line.startsWith('index ')) continue;
+            const prefix = line.charAt(0);
+            candidates.push({ line, add: prefix === '+', del: prefix === '-' });
+        }
+    } else {
+        // Raw patch text: plain content lines. Drop the single trailing empty
+        // element produced by a trailing newline, keep interior blank lines.
+        const content = rawLines.slice();
+        if (content.length && content[content.length - 1] === '') content.pop();
+        const deleted = kind === 'delete';
+        for (const line of content) {
+            candidates.push({ line: (deleted ? '-' : '+') + line, add: !deleted, del: deleted });
+        }
+    }
     const lines = [];
     let additions = 0;
     let deletions = 0;
     let truncated = false;
     let chars = 0;
-    for (const line of source) {
-        if (line === '' || line.startsWith('diff --git') || line.startsWith('--- ') || line.startsWith('+++ ')
-            || line.startsWith('@@') || line.startsWith('index ')) continue;
-        const prefix = line.charAt(0);
-        if (prefix === '+') additions += 1;
-        else if (prefix === '-') deletions += 1;
-        if (lines.length >= DIFF_MAX_LINES || chars + line.length > DIFF_MAX_CHARS) { truncated = true; break; }
-        lines.push(line);
-        chars += line.length + 1;
+    for (const candidate of candidates) {
+        if (lines.length >= DIFF_MAX_LINES || chars + candidate.line.length > DIFF_MAX_CHARS) {
+            truncated = true;
+            break;
+        }
+        lines.push(candidate.line);
+        chars += candidate.line.length + 1;
+        if (candidate.add) additions += 1;
+        else if (candidate.del) deletions += 1;
     }
     return { additions, deletions, lines, truncated };
 }
@@ -71,13 +108,26 @@ function parseUnifiedDiff(text) {
 function buildDiffSummary(changes) {
     const list = Array.isArray(changes) ? changes : [];
     if (!list.length) return null;
-    const first = list[0] || {};
-    const summary = parseUnifiedDiff(first.diff || '');
-    for (let i = 1; i < list.length; i += 1) {
-        const part = parseUnifiedDiff((list[i] || {}).diff || '');
+    const summary = { additions: 0, deletions: 0, lines: [], truncated: false };
+    let chars = 0;
+    for (let i = 0; i < list.length; i += 1) {
+        const change = list[i] || {};
+        const part = parseUnifiedDiff(change.diff || '', { kind: change.kind });
         summary.additions += part.additions;
         summary.deletions += part.deletions;
         if (part.truncated) summary.truncated = true;
+        for (const line of part.lines) {
+            if (summary.lines.length >= DIFF_MAX_LINES || chars + line.length > DIFF_MAX_CHARS) {
+                summary.truncated = true;
+                break;
+            }
+            summary.lines.push(line);
+            chars += line.length + 1;
+        }
+        if (summary.lines.length >= DIFF_MAX_LINES || chars >= DIFF_MAX_CHARS) {
+            if (i < list.length - 1) summary.truncated = true;
+            break;
+        }
     }
     if (!summary.lines.length && !summary.additions && !summary.deletions) return null;
     return summary;
@@ -418,12 +468,18 @@ function createEventMap(options = {}) {
                         entry = registerItem(item);
                     }
                     if (!entry) return true;
+                    // Real Codex sends two item/completed(status='declined')
+                    // notifications for a rejected command (with and without
+                    // exitCode/aggregatedOutput). Only the first terminal
+                    // result for a callId is emitted/recorded.
+                    if (entry.terminalResultEmitted) return true;
                     const result = resultForItem(item);
                     const payload = result.payload;
                     payload.permissionMode = options.getPermissionMode ? options.getPermissionMode() : undefined;
                     emit('agent-tool-result', payload);
                     recordToolResult(item, payload, result.output);
                     if (entry) { entry.status = payload.status; }
+                    entry.terminalResultEmitted = true;
                     return true;
                 }
                 case 'item/fileChange/patchUpdated': {

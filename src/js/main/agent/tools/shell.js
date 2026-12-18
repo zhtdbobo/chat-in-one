@@ -404,7 +404,10 @@ function createCommandActions(command) {
     const parts = text.split(/\s*(?:&&|\|\||;|\r?\n)\s*/).map(part => part.trim()).filter(Boolean);
     for (const part of parts) {
         if (/^(?:cd|pushd)\b/i.test(part)) continue;
-        if ((/(?:^|[^0-9])>>?\s*\S/.test(part) && !/2>&1/.test(part)) || /\btee\b/i.test(part)) add('write', '写入文件');
+        // D5: strip fd-duplication tokens (2>&1, 1>&2) before looking for a
+        // file redirect; a command like `echo hi > out.txt 2>&1` still writes.
+        const withoutFdDup = part.replace(/[0-9]*>&[0-9]+/g, ' ');
+        if (/(?:^|[^0-9])>>?\s*\S/.test(withoutFdDup) || /\btee\b/i.test(part)) add('write', '写入文件');
         if (/\b(?:npm|pnpm|yarn)\s+(?:run\s+)?test\b/i.test(part)
             || /\b(?:jest|vitest|mocha|pytest|go test|cargo test|dotnet test)\b/i.test(part)) add('test', '运行测试');
         else if (/\b(?:npm|pnpm|yarn)\s+(?:run\s+)?build\b/i.test(part)

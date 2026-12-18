@@ -667,6 +667,19 @@ const AgentUi = {
         }
         if (banner) banner.hidden = !(chat && mode === 'full-auto');
         if (chatArea) chatArea.dataset.permissionMode = mode;
+        // v2.2 UI review: one-line explanation follows the active grade (and
+        // the external engine's readonly-only clamp), per UI spec §4.1/§4.2.
+        const hint = document.getElementById('agent-permission-hint');
+        if (hint) {
+            hint.dataset.permissionMode = mode;
+            hint.textContent = externalBackend
+                ? '外部引擎仅开放只读权限（标准/全自动不可用）；不保证限制读取范围（工作区外文件可能被读取）。'
+                : (mode === 'readonly'
+                    ? '只读：只读工具（读文件、列目录、搜索、抓网页）自动执行；写文件、执行命令直接拒绝，不弹审批。'
+                    : (mode === 'full-auto'
+                        ? '全自动：本会话内写文件、改文件、执行命令不再逐次确认；非沙箱，可访问工作区外与网络，无回滚；仅本会话有效。'
+                        : '标准：读文件、搜索自动执行；写文件、执行命令、MCP 工具每次都会先问你。'));
+        }
     },
 
     onPermissionSelectChange(value) {
@@ -3498,7 +3511,9 @@ const AgentUi = {
         riskBadge.append(agentUiIcon(view.riskMeta.icon), agentUiEl('span', '', view.riskMeta.label));
         head.append(riskBadge, agentUiEl('span', 'agent-approval-tool', view.displayName));
         item.appendChild(head);
-        if (view.purpose) {
+        // v2.2 UI review: view.reason already carries purpose (or the model's
+        // explicit reason); rendering a separate purpose line duplicated it.
+        if (view.purpose && !view.reason) {
             item.appendChild(agentUiEl('p', 'agent-approval-purpose', view.purpose));
         }
         if (view.reason) {
@@ -3740,7 +3755,14 @@ const AgentUi = {
         const modal = this.approvalModal();
         if (!modal) return [];
         return Array.from(modal.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
-            .filter(el => !el.hidden && el.getClientRects().length > 0 && !el.closest('[hidden]'));
+            .filter(el => {
+                if (el.hidden || el.getClientRects().length === 0 || el.closest('[hidden]')) return false;
+                // v2.2 UI review: a closed <details> (e.g. the deny-feedback
+                // block) keeps its children in the DOM; only the summary is
+                // focusable while collapsed.
+                const closed = el.closest('details:not([open])');
+                return !closed || el.tagName === 'SUMMARY';
+            });
     },
 
     handleModalKeydown(event) {

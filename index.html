@@ -116,7 +116,7 @@
                         <i class="ph ph-folder"></i>
                         <span id="agent-workspace-name">选择工作区</span>
                     </button>
-                    <label class="agent-permission-control" id="agent-permission-control" for="agent-permission-mode" hidden>
+                    <label class="agent-permission-control" id="agent-permission-control" for="agent-permission-mode" aria-describedby="agent-permission-hint" hidden>
                         <i class="ph ph-shield-check" aria-hidden="true"></i>
                         <span class="agent-permission-label">权限</span>
                         <select id="agent-permission-mode" class="agent-permission-select" aria-label="Agent 权限档位">
@@ -199,7 +199,7 @@
                         <button type="button" class="agent-link-btn" id="agent-first-guide-dismiss">知道了</button>
                     </div>
 
-                    <div class="agent-permission-hint" id="agent-permission-hint" hidden>读文件和搜索自动执行，写文件、执行命令必先问你</div>
+                    <div class="agent-permission-hint" id="agent-permission-hint" aria-live="polite" hidden>读文件和搜索自动执行，写文件、执行命令必先问你</div>
 
                     <div class="agent-input-hint" id="agent-input-hint" hidden>
                         <i class="ph ph-warning-circle agent-input-hint-icon" aria-hidden="true"></i>

@@ -129,6 +129,16 @@ describe('M3 commandActions classifier (display only)', () => {
         expect(createCommandActions('echo hi > out.txt')).toEqual([{ type: 'write', label: '写入文件' }]);
     });
 
+    // D5: fd duplication (2>&1) must not suppress the file-redirect write action.
+    test('2>&1 does not suppress the write action; fd duplication alone is not a write', () => {
+        expect(createCommandActions('echo hi > out.txt 2>&1')).toEqual([{ type: 'write', label: '写入文件' }]);
+        expect(createCommandActions('npm test > log.txt 2>&1').map(a => a.type)).toEqual(['write', 'test']);
+        expect(createCommandActions('npm run build > build.log 2>&1').map(a => a.type)).toEqual(['write', 'build']);
+        expect(createCommandActions('echo hi 2>&1')).toEqual([]);
+        expect(createCommandActions('npm test 2>&1').map(a => a.type)).toEqual(['test']);
+        expect(createCommandActions('cmd >> out.txt 1>&2').map(a => a.type)).toEqual(['write']);
+    });
+
     test('unrecognised command returns [] (no fake summary); compound commands list each action', () => {
         expect(createCommandActions('my-weird-tool --flag')).toEqual([]);
         expect(createCommandActions('')).toEqual([]);

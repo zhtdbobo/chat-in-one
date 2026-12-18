@@ -64,3 +64,10 @@
 - `item/commandExecution/outputDelta` 流式聚合、permissions/requestUserInput 等 UI 透传、plan 面板仍为后置（同 M2 §5）。
 - 历史「收起全部」仅覆盖历史消息内的 `.agent-timeline / .message-scroll` 范围，不做全局一键。
 - 未追加 `docs/test-change-log-v2.md`（按 Work 单只写本 notes）。
+
+## 6. M3 验收缺陷 D5 修复（W117，2026-12-19）
+
+- **D5（低优先，已修）**：`createCommandActions` 对 `2>&1` 过度抑制。
+  - 原因：`shell.js` 的写入重定向判断写成 `/(?:^|[^0-9])>>?\s*\S/.test(part) && !/2>&1/.test(part)`，整个命令段只要出现 `2>&1` 就把重定向判定压掉，`echo hi > out.txt 2>&1` 返回 `[]`、`npm test > log.txt 2>&1` 丢掉「写入文件」。
+  - 修法：先剥离 fd 复制标记（`part.replace(/[0-9]*>&[0-9]+/g, ' ')`），再判断文件重定向；`tee` 判定不变。`2>&1` 单独出现（无文件重定向）仍不产生写入动作。
+  - 测试：`test/unit/agent-todo.test.js` 新增「2>&1 does not suppress the write action; fd duplication alone is not a write」；`test/unit/agent-v2.2-m3-acceptance.test.js` 的 D5 缺陷探针改为修复后断言（`echo hi > out.txt 2>&1` → 写入文件；`npm test > log.txt 2>&1` → 写入文件+运行测试；`echo hi 2>&1` → `[]`）。
