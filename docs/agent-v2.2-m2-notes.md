@@ -80,3 +80,23 @@
 - `usageTotal` baseline 依赖上一轮 run-end 的 usageTotal；跨进程/无上一轮时按 total 直接显示，可能为 thread 累计值。
 - 任务 `chat.externalThreads` 的 chat 级缓存仍未写入（以 run header 为权威，M1 遗留）。
 - 未追加 `docs/test-change-log-v2.md`（本轮只按 W102 要求写本 notes）。
+
+## 6. M2 评审/验收遗留修复（W105，2026-12-19）
+
+安全评审 M2-S1..S5 与验收低优先 D1..D4 全部修复，并补单测。
+
+| 项 | 修复 |
+|---|---|
+| M2-S1 | `approvalBridge.buildCommandView` / `buildFileChangeView` 对 `itemId/command/cwd/threadId/turnId/reason` 统一 `cleanText` + 长度上限（command 4000、path 1000、id 200）；`relativeToWorkspace` 不再 `|| '.'`，工作区外 `cwdRelative=''` + `outsideWorkspace:true`；`eventMap.commandTarget`/`fileChangeTarget` 同步（fileChange 的 `relativePath` 不再回落为绝对路径）。`agentUi.collectApprovalView` 据此输出 `cwdOutside`/`pathOutsideWorkspace`，审批卡显示「工作区外：…」/「工作区外路径」而非「工作区内：工作区根目录」 |
+| M2-S2 | `run.js` 的 `finally` 统一 `cancelRunApprovals(requestId)`（覆盖 completed/interrupted/failed/exit/timeout/catch 所有终态），并用 `fake-codex-app-server.cjs` 新增 `approval-orphan` 场景验证 `listPending` 归零、之后 resolve 返回 `stale` |
+| M2-S3 | `ipc.js send-message-stream` 入口校验 `requestId` 非空 string（返回 `stream-error{code:'invalid_request'}`）；`run.js` 各处 `cancelRunApprovals` 仅在 `typeof requestId === 'string' && requestId` 时调用；`approvals.cancelRun` 对非字符串/空参直接 `return 0` |
+| M2-S4 | `approvalBridge` 新增 `isRunActive` 选项（`run.js` 传 `!endEmitted && !aborted && !!run`）；不活跃时对 command/fileChange 审批回 `{decision:'decline'}` + `external_approval_inactive` notice，不开 broker |
+| M2-S5 | `eventMap` 只对白名单工具类型（commandExecution/fileChange/mcpToolCall/webSearch/dynamicToolCall）注册与发 `agent-tool-result`；`userMessage`/`reasoning`/未知类型在 `item/started`/`item/completed` 一律只 notice（每类型一次），未知 item 不再 `toolCallCount += 1`；`dynamicToolCall` 有独立命名 `codex:dynamicToolCall` |
+| D1 | 同 M2-S5 |
+| D2 | `run.js onNotification` 对 `eventMap` 未处理的通知发一次 `external_unknown_event` notice（按 method 去重）；`fake-codex-app-server.cjs` 新增 `unknown-notification` 场景 + 集成测试 |
+| D3 | `eventMap` 记录 `usageAbsolute`（thread 绝对累计，来自 `tokenUsage.total`）；`run.js` 把它写入 `run-end.usageAbsolute`，`findPreviousUsageBaseline` 优先取 `usageAbsolute` 再退回 `usageTotal`（差分只作兜底） |
+| D4 | `chat.js` 无 usage 时也渲染 `— tokens`；`agentUi.applyProcessState` 支持 `external` 参数，外部 run 状态行显示「Codex · 已完成/已中断/失败」 |
+
+顺带清理：`approvalBridge` 的决策映射改为显式白名单（未知值 fail-closed 为 cancelled，G1）；`loop.js` 审批/失败重试时发 `retry_after_failure` notice（PRD §3.5）。
+
+新增/扩展测试：`test/unit/agent-v2.2-m2-fixes.test.js`（10 项：S1 字段清洗与工作区外、S3 空 requestId no-op、S4 run 活跃校验、S5/D1 类型门控、D3 usageAbsolute 基线、D4 文案）；`agent-external-ipc.test.js` +3（S2 挂起审批清理、D2 未知通知、S3 缺 requestId 拒绝）；`agent-external-eventmap.test.js` 断言保持不变；`fake-codex-app-server.cjs` +2 场景（`approval-orphan`、`unknown-notification`）。另修 R7 用例的时序竞态（等 fake 日志出现 initialize 再 abort，而非固定 200ms）。

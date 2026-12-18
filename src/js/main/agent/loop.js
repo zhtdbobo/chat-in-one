@@ -15,6 +15,7 @@ const permissions = require('./permissions');
 const { getApprovalBroker, closeAllApprovals } = require('./approvals');
 const { getDefaultRunStore } = require('./session');
 const { createToolRegistry, parseToolArgs } = require('./tools/registry');
+const { createCommandActions } = require('./tools/shell');
 const textBudget = require('../../textBudget');
 const permissionState = require('./permissionState');
 const mcpSchema = require('../mcp/schema');
@@ -32,6 +33,53 @@ const NO_TOOLS_MESSAGE = '「仅对话」模式未提供工具，模型返回的
 const FAILURE_STATUSES = new Set(['error', 'timeout', 'denied', 'unknown']);
 const ARGS_PREVIEW_CHARS = 2000;
 const MODEL_DEGRADED_MESSAGE = '当前模型未能调用工具，本次已按普通回答完成。';
+const TOOL_PURPOSE_MAX = 120;
+
+// M3: approval-capable tools (permission 'ask' / MCP) get an optional `purpose`
+// field (model-provided "why this step"). It is display-only and is stripped
+// before validation so it can never become an execution parameter. Read-only
+// tools never ask, so they keep their original schema (and token budget).
+function addPurposeFieldToToolSchemas(schemas, names) {
+    const eligible = names instanceof Set ? names : null;
+    return (Array.isArray(schemas) ? schemas : []).map(schema => {
+        const fn = schema && schema.function;
+        if (eligible && !eligible.has(fn && fn.name)) return schema;
+        if (!fn || !fn.parameters || typeof fn.parameters !== 'object') return schema;
+        const properties = fn.parameters.properties && typeof fn.parameters.properties === 'object' ? fn.parameters.properties : {};
+        if (properties.purpose) return schema;
+        return {
+            ...schema,
+            function: {
+                ...fn,
+                parameters: {
+                    ...fn.parameters,
+                    properties: {
+                        ...properties,
+                        purpose: { type: 'string', description: '可选：说明为什么调用（≤120字，仅展示）' }
+                    }
+                }
+            }
+        };
+    });
+}
+
+function takeToolPurpose(parsedArgs) {
+    if (!parsedArgs || typeof parsedArgs !== 'object' || Array.isArray(parsedArgs)) return '';
+    if (!Object.prototype.hasOwnProperty.call(parsedArgs, 'purpose')) return '';
+    const raw = parsedArgs.purpose;
+    try { delete parsedArgs.purpose; } catch (_) { /* ignore */ }
+    if (typeof raw !== 'string') return '';
+    return raw.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, ' ').trim().slice(0, TOOL_PURPOSE_MAX);
+}
+
+function commandActionsFor(definition, args) {
+    try {
+        if (definition?.name === 'run_command' && args && typeof args.command === 'string') {
+            return createCommandActions(args.command);
+        }
+    } catch (_) { /* display-only classifier: never fail the call */ }
+    return [];
+}
 
 // controller -> { controller, done } for graceful shutdown.
 const activeRuns = new Map();
@@ -563,7 +611,13 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             }
         }
         const registry = createToolRegistry({ extraTools: mcpBridgeDefinitions });
-        const toolSchemas = noTools ? [] : registry.toolSchemas();
+        // M3: only tools that can actually trigger an approval (ask / MCP)
+        // carry the display-only `purpose` field, keeping the tool-schema token
+        // budget unchanged for read-only tools.
+        const approvalToolNames = new Set(registry.list()
+            .filter(definition => (definition.source || 'builtin') === 'builtin' && permissions.permissionForTool(definition) === 'ask')
+            .map(definition => definition.name));
+        const toolSchemas = noTools ? [] : addPurposeFieldToToolSchemas(registry.toolSchemas(), approvalToolNames);
         // PA-A6: duplicate/invalid tool definitions are reported as a notice
         // (MCP namespace collisions), never silently dropped.
         const droppedTools = typeof registry.droppedTools === 'function' ? registry.droppedTools() : [];
@@ -722,6 +776,26 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                 outputChars: entry.outputChars, truncated: entry.truncated,
                 ...(error ? { error } : {})
             });
+            // v2.2 M3: todo_write success emits the full snapshot event and a
+            // todo-updated run record (display only, no control flow).
+            if (entry.call.name === 'todo_write' && result && result.ok === true && Array.isArray(result.items)) {
+                const todoItems = result.items.slice(0, 12).map(item => ({
+                    id: String((item && item.id) || '').slice(0, 40),
+                    text: String((item && item.text) || '').slice(0, 200),
+                    status: ['pending', 'in_progress', 'completed'].includes(item && item.status) ? item.status : 'pending'
+                }));
+                const todoExplanation = typeof result.explanation === 'string' && result.explanation
+                    ? result.explanation.slice(0, 500) : '';
+                const todoPayload = {
+                    runId: run.runId, step: entry.step, items: todoItems,
+                    ...(todoExplanation ? { explanation: todoExplanation } : {})
+                };
+                emitter.emit('agent-todo', todoPayload);
+                runStore.appendRecord(run.runId, {
+                    type: 'todo-updated', step: entry.step, items: todoItems,
+                    ...(todoExplanation ? { explanation: todoExplanation } : {})
+                });
+            }
         };
 
         for (let step = 1; step <= maxSteps; step++) {
@@ -954,6 +1028,11 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                 entries.push(entry);
                 entry.parsed = parseToolArgs(call.args, { toolName: call.name });
                 entry.definition = registry.lookup(call.name);
+                // M3: take the display-only model purpose out before validation.
+                // MCP tools may legitimately have their own `purpose` argument.
+                entry.modelPurpose = (entry.definition?.source || 'builtin') === 'builtin'
+                    ? takeToolPurpose(entry.parsed.ok ? entry.parsed.args : null)
+                    : '';
                 const definition = entry.definition;
                 let readyError = null;
                 if (noTools) {
@@ -980,6 +1059,8 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                 entry.target = deriveTarget(definition, entry.parsed, null);
                 entry.purpose = purposeFor(definition, null, entry.parsed);
                 const argsObject = entry.parsed.ok ? entry.parsed.args : null;
+                entry.commandActions = commandActionsFor(definition, argsObject);
+                entry.reason = entry.modelPurpose || (entry.purpose + '（根据工具与目标推断）');
                 const displayArgs = displayArgsFor(call.name, argsObject, definition?.source);
                 const callEvent = {
                     runId: run.runId, step, callId: call.id, tool: call.name,
@@ -991,7 +1072,8 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                     permission: entry.permission,
                     permissionMode,
                     status: 'pending',
-                    target: entry.target
+                    target: entry.target,
+                    ...(entry.commandActions.length ? { commandActions: entry.commandActions } : {})
                 };
                 emitter.emit('agent-tool-call', callEvent);
                 runStore.appendRecord(run.runId, {
@@ -999,7 +1081,8 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                     source: callEvent.source, title: callEvent.title, purpose: entry.purpose,
                     args: definition?.source === 'mcp' ? displayArgs : argsObject, argsPreview: callEvent.argsPreview,
                     permission: entry.permission, permissionMode, target: entry.target,
-                    status: callEvent.status
+                    status: callEvent.status,
+                    ...(entry.commandActions.length ? { commandActions: entry.commandActions } : {})
                 });
             }
 
@@ -1069,6 +1152,8 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                         entry.operation = entry.permissionInfo.operation;
                         entry.impact = entry.permissionInfo.impact;
                         entry.purpose = purposeFor(entry.definition, prepared, entry.parsed);
+                        entry.commandActions = commandActionsFor(entry.definition, entry.parsed.args);
+                        entry.reason = entry.modelPurpose || (entry.purpose + '（根据工具与目标推断）');
 
                         if (entry.permissionInfo.requiresApproval) {
                             // PA-A1/PA-B2: the grade applied to THIS ask, re-read
@@ -1103,6 +1188,8 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                                         args: prepared.displayArgs || entry.parsed.args,
                                         diff: prepared.diff, note: entry.purpose,
                                         operation: entry.operation, impact: entry.impact,
+                                        reason: entry.reason,
+                                        commandActions: entry.commandActions,
                                         emit: emitter.emit
                                     });
                                     entry.approvalId = opened.approvalId;
@@ -1115,6 +1202,8 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                                         target: entry.permissionInfo.target,
                                         args: prepared.displayArgs || entry.parsed.args,
                                         impact: entry.impact,
+                                        reason: entry.reason,
+                                        ...(entry.commandActions.length ? { commandActions: entry.commandActions } : {}),
                                         ...(prepared.diff ? { diff: prepared.diff } : {}),
                                         ...(entry.prepared.approvalNote ? { note: entry.prepared.approvalNote } : {})
                                     };
@@ -1126,15 +1215,20 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                                     } catch (_) {
                                         decision = 'cancelled';
                                     }
+                                    const approvalFeedback = typeof opened.getFeedback === 'function' ? String(opened.getFeedback() || '').trim() : '';
                                     entry.decision = decision === 'deny' ? 'deny' : decision === 'cancelled' ? 'cancelled' : 'allow_once';
                                     const by = entry.decision === 'cancelled' ? 'run' : 'user';
                                     runStore.appendRecord(run.runId, {
                                         type: 'approval-decision', step, approvalId: entry.approvalId,
-                                        callId: entry.call.id, decision: entry.decision, by
+                                        callId: entry.call.id, decision: entry.decision, by,
+                                        ...(approvalFeedback ? { feedback: approvalFeedback } : {})
                                     });
                                     if (entry.decision === 'deny') {
                                         entry.status = 'denied';
-                                        finalizeEntry(entry, { ok: false, error: { code: 'permission_denied', message: '用户拒绝了该操作' } }, 'denied', 0, { decision: 'deny' });
+                                        const deniedMessage = approvalFeedback
+                                            ? '用户拒绝了该操作。用户说明：' + approvalFeedback
+                                            : '用户拒绝了该操作';
+                                        finalizeEntry(entry, { ok: false, error: { code: 'permission_denied', message: deniedMessage } }, 'denied', 0, { decision: 'deny' });
                                     } else if (entry.decision === 'cancelled') {
                                         runCancelled = true;
                                         entry.status = 'cancelled';
@@ -1189,6 +1283,17 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                         ? { code, count: previous.count + 1 }
                         : { code, count: 1 };
                     failureStreak.set(toolName, next);
+                    // M3: tell the user the Agent is trying another approach
+                    // after a denial/failure (PRD §3.5), once per repeat.
+                    if (next.count >= 2) {
+                        const retryNotice = {
+                            level: 'info', code: 'retry_after_failure',
+                            message: (code === 'permission_denied' ? '上一次操作被拒绝' : '上一次操作失败')
+                                + '，Agent 正在换方案（第 ' + next.count + ' 次尝试）'
+                        };
+                        emitter.emit('agent-notice', retryNotice);
+                        runStore.appendRecord(run.runId, { type: 'notice', ...retryNotice });
+                    }
                     if (next.count >= FAILURE_STREAK_LIMIT && !paused) {
                         paused = {
                             tool: toolName, count: next.count, code,
@@ -1415,5 +1520,6 @@ module.exports = {
     MAX_TOOL_CALLS_PER_RUN,
     MAX_STEPS_LIMIT,
     FAILURE_STREAK_LIMIT,
-    clampMaxSteps
+    clampMaxSteps,
+    __test: { addPurposeFieldToToolSchemas, takeToolPurpose, commandActionsFor }
 };

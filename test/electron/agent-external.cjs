@@ -454,6 +454,67 @@ async function main() {
             }
         });
 
+        // v2.2 M3: approval card polish — reason / commandActions / "每次都会
+        // 单独询问" note / feedback textarea, and deny feedback reaching Codex
+        // as a plain decline (no new decision type).
+        await runCheck('m3:approval-card-polish-and-feedback', async () => {
+            currentExe = exeApproval;
+            const chosen = await exec('window.api.chooseExternalEnginePath({ backendId: "codex-cli" })');
+            assert.equal(chosen.ok, true);
+            const registry = require('../../src/js/main/agent/external/backendRegistry');
+            const originalMap = registry.mapPermissionMode;
+            registry.mapPermissionMode = (backendId, mode) => (mode === 'standard'
+                ? { mode: 'standard', downgraded: false, unsupportedFullAuto: false }
+                : originalMap(backendId, mode));
+            try {
+                const started = await exec(`(() => {
+                    state.chats = [];
+                    createNewChat(${JSON.stringify(workspaceId)});
+                    const chat = state.chats[0];
+                    selectChatBackend('codex-cli');
+                    const requestId = 'req-e2e-approval-polish';
+                    const request = { requestId, chatId: chat.id, backend: 'codex-cli', workspaceId: ${JSON.stringify(workspaceId)},
+                        permissionMode: 'standard', messages: [{ role: 'user', content: { content: 'polish please' } }] };
+                    beginChatRequests([request]);
+                    window.api.sendMessageStream(request);
+                    return { requestId, chatId: chat.id };
+                })()`);
+                await waitUntil(`(() => (window.__extRaw || []).some(item => item && item.channel === 'agent-event' && item.data && item.data.requestId === ${JSON.stringify(started.requestId)} && (item.data.type || item.data.event || item.data.eventType) === 'agent-approval-request'))()`, 15000);
+                await waitUntil(`(() => { const m = document.getElementById('agent-approval-modal'); return !!(m && !m.hidden && m.querySelector('.agent-approval-item')); })()`, 10000);
+                const facts = await exec(`(() => {
+                    const modal = document.getElementById('agent-approval-modal');
+                    const item = modal.querySelector('.agent-approval-item');
+                    const feedback = item.querySelector('[data-field="feedback"]');
+                    const text = item.textContent || '';
+                    if (feedback) feedback.value = '换一个命令';
+                    const deny = item.querySelector('.agent-approval-deny');
+                    if (deny) deny.click();
+                    return {
+                        hasReason: !!item.querySelector('[data-field="reason"]'),
+                        hasActions: !!item.querySelector('[data-field="commandActions"]'),
+                        hasExternalNote: !!item.querySelector('[data-field="externalNote"]'),
+                        hasFeedback: !!feedback,
+                        text
+                    };
+                })()`);
+                assert.equal(facts.hasReason, true, '审批卡应有 reason 字段');
+                assert.equal(facts.hasActions, true, '审批卡应有 commandActions 字段');
+                assert.equal(facts.hasExternalNote, true, '外部审批应有 externalNote');
+                assert.equal(facts.hasFeedback, true, '审批卡应有拒绝说明输入框');
+                assert.ok(facts.text.includes('为什么需要这一步'), '应显示“为什么需要这一步”');
+                assert.ok(facts.text.includes('动作摘要'), '应显示动作摘要');
+                assert.ok(facts.text.includes('每次都会单独询问'), '应显示“每次都会单独询问”提示');
+                const raw = await waitTerminal(started.requestId, 20000);
+                const terminal = terminalOf(raw);
+                assert.ok(terminal && terminal.channel === 'stream-end', '带说明拒绝后应完成');
+                const log = fs.readFileSync(exeApprovalLog, 'utf8').split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+                const resp = log.filter(e => e.kind === 'approval-response').pop();
+                assert.ok(resp && resp.decision === 'decline', 'Codex 仍只收到 decision=decline: ' + JSON.stringify(resp));
+            } finally {
+                registry.mapPermissionMode = originalMap;
+            }
+        });
+
         // ------------------------------------------------------------------
         // 4) Stop a slow external run: turn/interrupt + cancelled terminal
         // ------------------------------------------------------------------

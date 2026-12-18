@@ -284,6 +284,33 @@ async function executeCommand(args, ctx, prepared) {
     }
 }
 
+// v2.2 M3: pure display classifier for the command approval card. It answers
+// "what kind of action is this" in plain words. It never decides permission
+// and returns [] when it cannot recognise anything (no fake summary).
+function createCommandActions(command) {
+    const text = String(command == null ? '' : command).trim();
+    if (!text) return [];
+    const actions = [];
+    const add = (type, label) => {
+        if (!actions.some(item => item.type === type)) actions.push({ type, label });
+    };
+    const parts = text.split(/\s*(?:&&|\|\||;|\r?\n)\s*/).map(part => part.trim()).filter(Boolean);
+    for (const part of parts) {
+        if (/^(?:cd|pushd)\b/i.test(part)) continue;
+        if ((/(?:^|[^0-9])>>?\s*\S/.test(part) && !/2>&1/.test(part)) || /\btee\b/i.test(part)) add('write', '写入文件');
+        if (/\b(?:npm|pnpm|yarn)\s+(?:run\s+)?test\b/i.test(part)
+            || /\b(?:jest|vitest|mocha|pytest|go test|cargo test|dotnet test)\b/i.test(part)) add('test', '运行测试');
+        else if (/\b(?:npm|pnpm|yarn)\s+(?:run\s+)?build\b/i.test(part)
+            || /\b(?:tsc|webpack|vite build|rollup|esbuild|cargo build|go build|make)\b/i.test(part)) add('build', '执行构建');
+        else if (/\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod)\b/i.test(part)
+            || /\b(?:https?:\/\/)/i.test(part)) add('network', '网络请求');
+        else if (/\b(?:grep|rg|findstr|Select-String)\b/i.test(part)) add('search', '搜索');
+        else if (/\b(?:ls|dir|Get-ChildItem)\b/i.test(part)) add('list', '列出目录');
+        else if (/\b(?:cat|type|Get-Content|head|tail|less|more)\b/i.test(part)) add('read', '读取文件');
+    }
+    return actions.slice(0, 8);
+}
+
 function createCommandTool() {
     return {
         name: 'run_command',
@@ -319,6 +346,7 @@ module.exports = {
     minimalEnvironment,
     resolveShell,
     killProcessTree,
+    createCommandActions,
     prepareCommand,
     executeCommand,
     createCommandTool

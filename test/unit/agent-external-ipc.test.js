@@ -499,7 +499,11 @@ describe('v2.2 M1 security-review fixes (R1/R2/R3/R4/R5/R6/R7/R12/R13 + L5)', ()
         });
         const controller = (global.activeStreamControllers || []).find(c => c.requestId === 'r7');
         await waitFor(() => !!controller, 2000);
-        await new Promise(resolve => setTimeout(resolve, 200)); // let initialize be sent
+        // Wait until the fake engine actually logged the initialize request
+        // (the .cmd wrapper can take longer than 200ms under load).
+        await waitFor(() => {
+            try { return fs.readFileSync(logFile, 'utf8').includes('"method":"initialize"'); } catch (_) { return false; }
+        }, 5000);
         controller.abort();
         await pending;
         const terminal = terminalOfRun(event.events);
@@ -623,5 +627,53 @@ describe('v2.2 M2 approval bridge through run.js', () => {
         expect(event.events.some(i => i.channel === 'agent-event' && i.data.type === 'agent-notice' && i.data.code === 'external_approval_readonly_denied')).toBe(true);
         expect(readLog(logPath).find(e => e.kind === 'approval-response').decision).toBe('decline');
     });
-});
 
+    test('M2-S2: a terminal run cancels its pending approval (no pending left)', async () => {
+        const exe = makeFakeExecutable('codex-approval-orphan', { scenario: 'approval-orphan' });
+        mockState.settings.externalEngines.codexCli = { executablePath: exe, enabled: true, selectedAt: 1 };
+        mockState.workspaces = [{ id: 'ws-1', name: 'ws1', path: tmpRoot }];
+        const reg = require('../../src/js/main/agent/external/backendRegistry');
+        const spy = jest.spyOn(reg, 'mapPermissionMode').mockReturnValue({ mode: 'standard', downgraded: false, unsupportedFullAuto: false });
+        try {
+            const event = makeRunEvent();
+            const requestId = 'appr-orphan-' + Date.now();
+            const pending = externalRun.handleExternalAgentRequest(event, {
+                requestId, chatId: requestId + '-chat', backend: 'codex-cli', workspaceId: 'ws-1',
+                permissionMode: 'standard', messages: [{ role: 'user', content: 'orphan approval' }]
+            });
+            await waitFor(() => event.events.some(i => i.channel === 'agent-event' && i.data.type === 'agent-approval-request'));
+            const request = event.events.find(i => i.channel === 'agent-event' && i.data.type === 'agent-approval-request').data;
+            await pending;
+            expect(terminalOfRun(event.events).channel).toBe('stream-end');
+            const approvals = require('../../src/js/main/agent/approvals');
+            expect(approvals.getApprovalBroker().listPending(requestId)).toHaveLength(0);
+            expect(approvals.resolveApproval({ requestId, approvalId: request.approvalId, decision: 'allow_once' }).code).toBe('stale');
+        } finally { spy.mockRestore(); }
+    });
+
+    test('D2: an unknown notification emits an external_unknown_event notice (no crash)', async () => {
+        const exe = makeFakeExecutable('codex-unknown-notification', { scenario: 'unknown-notification' });
+        mockState.settings.externalEngines.codexCli = { executablePath: exe, enabled: true, selectedAt: 1 };
+        mockState.workspaces = [{ id: 'ws-1', name: 'ws1', path: tmpRoot }];
+        const event = makeRunEvent();
+        await externalRun.handleExternalAgentRequest(event, {
+            requestId: 'unknown-notif-' + Date.now(), chatId: 'unknown-notif-chat', backend: 'codex-cli', workspaceId: 'ws-1',
+            messages: [{ role: 'user', content: 'unknown notification' }]
+        });
+        expect(event.events.some(i => i.channel === 'agent-event' && i.data.type === 'agent-notice' && i.data.code === 'external_unknown_event')).toBe(true);
+        expect(terminalOfRun(event.events).channel).toBe('stream-end');
+    });
+
+    test('M2-S3: send-message-stream without requestId is rejected before routing', () => {
+        const onStream = electron.__test.onHandlers.get('send-message-stream');
+        const spy = jest.spyOn(externalRun, 'handleExternalAgentRequest').mockResolvedValue();
+        try {
+            const replies = [];
+            const evt = trustedEvent({ reply: (channel, payload) => replies.push({ channel, payload }) });
+            onStream(evt, { chatId: 'c1', backend: 'codex-cli' });
+            expect(spy).not.toHaveBeenCalled();
+            expect(replies[0].channel).toBe('stream-error');
+            expect(replies[0].payload.code).toBe('invalid_request');
+        } finally { spy.mockRestore(); }
+    });
+});

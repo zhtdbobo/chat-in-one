@@ -11,6 +11,7 @@ const { createListDirTool, createReadFileTool, createWriteFileTool, createEditFi
 const { createGrepTool } = require('./search');
 const { createFetchTool } = require('./web');
 const { createCommandTool } = require('./shell');
+const { createTodoWriteTool } = require('./plan');
 const { permissionForTool, riskForTool, isMutatingTool } = require('../permissions');
 
 const MAX_TOOL_SCHEMAS = 64;
@@ -98,6 +99,7 @@ function createToolRegistry(options = {}) {
         createGrepTool(),
         createFetchTool(),
         createCommandTool(),
+        createTodoWriteTool(),
         ...(Array.isArray(options.extraTools) ? options.extraTools : [])
     ];
     const byName = new Map();

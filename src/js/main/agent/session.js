@@ -13,7 +13,7 @@ const MAX_SUMMARY_BYTES = 64 * 1024;
 const MAX_FINAL_TEXT_IN_RUN_END = 32000;
 const RECORD_TYPES = new Set([
     'step-start', 'assistant', 'tool-call', 'tool-start', 'approval-request', 'approval-decision',
-    'tool-result', 'step-end', 'notice', 'permission-mode', 'run-end'
+    'tool-result', 'step-end', 'notice', 'permission-mode', 'run-end', 'todo-updated'
 ]);
 const RECOVERABLE_TERMINAL_STATUSES = new Set([
     'completed', 'max_steps', 'cancelled', 'error', 'degraded', 'needs_user', 'interrupted'
@@ -86,6 +86,28 @@ function countSummaryCalls(steps) {
     return count;
 }
 
+// v2.2 M3: bounded todo snapshot kept in message.agent.todos (≤2KB) and in
+// the run summary. Everything is re-normalised: the writer validated it once,
+// the summary reader is a second trust boundary.
+function boundTodoSummary(todos) {
+    if (!todos || typeof todos !== 'object' || !Array.isArray(todos.items)) return null;
+    const items = todos.items.slice(0, 12).map(item => ({
+        id: String((item && item.id) || '').slice(0, 40),
+        text: String((item && item.text) || '').slice(0, 200),
+        status: ['pending', 'in_progress', 'completed'].includes(item && item.status) ? item.status : 'pending'
+    })).filter(item => item.text);
+    if (!items.length) return null;
+    const explanation = typeof todos.explanation === 'string' && todos.explanation ? todos.explanation.slice(0, 500) : '';
+    const out = { items, ...(explanation ? { explanation } : {}) };
+    while (Buffer.byteLength(JSON.stringify(out), 'utf8') > 2048) {
+        if (out.explanation) { delete out.explanation; continue; }
+        if (out.items.length > 1) { out.items.pop(); continue; }
+        out.items[0].text = out.items[0].text.slice(0, Math.max(1, Math.floor(out.items[0].text.length / 2)));
+        if (out.items[0].text.length <= 1) break;
+    }
+    return out;
+}
+
 // Keeps the per-message agent summary under 64KB. Preview/args are shortened
 // first, then tool calls are dropped from the end with stepsTruncated=true; the
 // full record stays in the run JSONL.
@@ -143,6 +165,7 @@ function buildRunSummary(parsed, runId) {
     let currentStep = 0;
     let lastAssistantText = '';
     let lastFinalAssistantText = '';
+    let lastTodos = null;
 
     const ensureStep = number => {
         const step = Number.isInteger(Number(number)) && Number(number) > 0 ? Number(number) : (currentStep || 1);
@@ -212,6 +235,7 @@ function buildRunSummary(parsed, runId) {
                 call.permission = record.permission || call.permission;
                 call.status = record.status || call.status;
                 if (record.target) call.target = record.target;
+                if (Array.isArray(record.commandActions) && record.commandActions.length) call.commandActions = record.commandActions;
                 if (record.args != null) call.argsSummary = summarizeArgs(record.args);
                 break;
             }
@@ -265,6 +289,11 @@ function buildRunSummary(parsed, runId) {
                 const step = ensureStep(record.step);
                 if (record.finishReason != null) step.finishReason = record.finishReason;
                 if (record.usage != null) step.usage = record.usage;
+                break;
+            }
+            case 'todo-updated': {
+                const boundedTodos = boundTodoSummary(record);
+                if (boundedTodos) lastTodos = boundedTodos;
                 break;
             }
             default:
@@ -326,6 +355,7 @@ function buildRunSummary(parsed, runId) {
             }
         } : {}),
         ...(usageTotal ? { usageTotal } : {}),
+        ...(lastTodos ? { todos: lastTodos } : {}),
         steps: bounded.steps,
         ...(bounded.truncated ? { stepsTruncated: true } : {})
     };
@@ -620,6 +650,7 @@ class RunStore {
             type: 'run-end',
             status: String(result.status || 'completed'),
             ...(result.usageTotal ? { usageTotal: result.usageTotal } : {}),
+            ...(result.usageAbsolute ? { usageAbsolute: result.usageAbsolute } : {}),
             ...(result.error ? { error: String(result.error) } : {}),
             ...(finalText ? { finalText } : {}),
             endedAt: Number(result.endedAt) || Date.now(),

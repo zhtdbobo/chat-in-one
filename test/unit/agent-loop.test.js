@@ -148,7 +148,7 @@ test('multi-step loop pairs every tool_call_id, executes serially and streams th
         expect(body).not.toHaveProperty('stream_options');
         for (const key of ['max_tokens', 'max_completion_tokens', 'max_output_tokens']) expect(body).not.toHaveProperty(key);
         expect(Array.isArray(body.tools)).toBe(true);
-        expect(body.tools.map(tool => tool.function.name).sort()).toEqual(['edit_file', 'fetch_url', 'grep', 'list_dir', 'read_file', 'run_command', 'write_file']);
+        expect(body.tools.map(tool => tool.function.name).sort()).toEqual(['edit_file', 'fetch_url', 'grep', 'list_dir', 'read_file', 'run_command', 'todo_write', 'write_file']);
         expect(body.tool_choice).toBe('auto');
         expect(body.model).toBe('agent-model');
     }
@@ -1195,3 +1195,80 @@ test('V211-A4: provider key is redacted from stream-error and run JSONL', async 
     expect(raw).toContain('[redacted]');
 });
 
+test('v2.2 M3: todo_write emits agent-todo and todo-updated, and the run summary keeps the last snapshot', async () => {
+    script = [
+        { toolCalls: [{ id: 'todo_1', name: 'todo_write', args: JSON.stringify({
+            items: [
+                { text: '读 README', status: 'completed' },
+                { text: '写代码', status: 'in_progress' }
+            ], explanation: '先读后写'
+        }) }] },
+        { toolCalls: [{ id: 'todo_2', name: 'todo_write', args: JSON.stringify({
+            items: [{ text: '读 README', status: 'completed' }, { text: '写代码', status: 'completed' }]
+        }) }] },
+        { content: 'TODO-DONE' }
+    ];
+    const events = [];
+    await send(makePayload(), collected => events.push(...collected));
+    const agent = dataEvents(events);
+    const todoEvents = agent.filter(event => event.type === 'agent-todo');
+    expect(todoEvents).toHaveLength(2);
+    expect(todoEvents[0]).toMatchObject({
+        step: 1,
+        explanation: '先读后写',
+        items: [{ id: 't1', text: '读 README', status: 'completed' }, { id: 't2', text: '写代码', status: 'in_progress' }]
+    });
+    expect(todoEvents[1].items.every(item => item.status === 'completed')).toBe(true);
+    const result = agent.find(event => event.type === 'agent-tool-result' && event.callId === 'todo_1');
+    expect(result.status).toBe('ok');
+    const runId = terminalOf(events).data.agentRunId;
+    const records = runRecords(runId);
+    expect(records.filter(record => record.type === 'todo-updated')).toHaveLength(2);
+    const stored = getDefaultRunStore().summarizeRun(runId);
+    expect(stored.agent.todos.items.map(item => item.status)).toEqual(['completed', 'completed']);
+    expect(stored.agent.todos.items[0].id).toBe('t1');
+});
+
+test('v2.2 M3: model purpose is stripped from args and becomes the approval reason; commandActions are classified', async () => {
+    script = [
+        { toolCalls: [{ id: 'cmd_purpose_1', name: 'run_command', args: JSON.stringify({
+            command: 'npm test', cwd: '.', purpose: '运行测试确认修复效果'
+        }) }] },
+        { content: 'PURPOSE-DONE' }
+    ];
+    const events = await sendWithApproval(makePayload(), () => 'allow_once');
+    const agent = dataEvents(events);
+    const call = agent.find(event => event.type === 'agent-tool-call' && event.callId === 'cmd_purpose_1');
+    expect(call.args).not.toHaveProperty('purpose');
+    expect(call.commandActions).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'test', label: '运行测试' })]));
+    const request = agent.find(event => event.type === 'agent-approval-request');
+    expect(request.reason).toBe('运行测试确认修复效果');
+    expect(request.commandActions).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'test' })]));
+    const records = runRecords(terminalOf(events).data.agentRunId);
+    expect(records.find(record => record.type === 'approval-request').reason).toBe('运行测试确认修复效果');
+});
+
+test('v2.2 M3: deny feedback flows to the model error, the approval-resolved preview, and the run record', async () => {
+    script = [
+        { toolCalls: [{ id: 'fb_1', name: 'write_file', args: JSON.stringify({ path: 'feedback.txt', content: 'x' }) }] },
+        { content: 'FEEDBACK-DONE' }
+    ];
+    const events = [];
+    const broker = getApprovalBroker();
+    const event = { reply: (channel, data) => {
+        events.push({ channel, data });
+        if (channel === 'agent-event' && data.type === 'agent-approval-request') {
+            queueMicrotask(() => broker.resolve({ requestId: 'req-1', approvalId: data.approvalId, decision: 'deny', feedback: '  换个位置  ' }));
+        }
+    } };
+    await handleAgentRequest(event, makePayload());
+    const agent = dataEvents(events);
+    const resolved = agent.find(item => item.type === 'agent-approval-resolved');
+    expect(resolved.feedbackPreview).toBe('换个位置');
+    const result = agent.find(item => item.type === 'agent-tool-result' && item.callId === 'fb_1');
+    expect(result.status).toBe('denied');
+    expect(result.error.message).toContain('用户说明：换个位置');
+    const records = runRecords(terminalOf(events).data.agentRunId);
+    expect(records.find(record => record.type === 'approval-decision').feedback).toBe('换个位置');
+    expect(records.find(record => record.type === 'approval-decision').decision).toBe('deny');
+});

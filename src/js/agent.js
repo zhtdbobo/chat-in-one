@@ -915,7 +915,7 @@ const Agent = {
             maxSteps: this.maxStepsForChat(this.currentChat()), currentStep: 1, step: 1,
             steps: [], stepEnds: {}, toolCalls: {}, toolOrder: [],
             notices: [], limit: null, agentsMd: null, approvals: {},
-            phase: '正在准备', serverSummary: null, seq: 0,
+            phase: '正在准备', serverSummary: null, seq: 0, todos: null,
             stepTextBuffers: {}, finalStepText: null, paused: null
         };
     },
@@ -1003,7 +1003,8 @@ const Agent = {
                     permission: data.permission || 'auto', target: data.target || {},
                     status: data.status || 'pending', decision: data.decision || null,
                     operation: data.operation || null, impact: data.impact || null,
-                    durationMs: null, outputChars: null, outputPreview: '', truncated: false, error: null
+                    durationMs: null, outputChars: null, outputPreview: '', truncated: false, error: null,
+                    ...(Array.isArray(data.commandActions) ? { commandActions: data.commandActions } : {})
                 };
                 if (!agent.toolCalls[data.callId]) agent.toolOrder.push(data.callId);
                 agent.toolCalls[data.callId] = { ...(agent.toolCalls[data.callId] || {}), ...call };
@@ -1025,6 +1026,8 @@ const Agent = {
                     call.diff = data.diff || call.diff;
                     call.purpose = data.purpose || call.purpose;
                     call.title = data.title || call.title;
+                    call.reason = data.reason || call.reason || '';
+                    if (Array.isArray(data.commandActions)) call.commandActions = data.commandActions;
                 }
                 request.phase = '等待审批';
                 agent.phase = request.phase;
@@ -1037,6 +1040,7 @@ const Agent = {
                 const call = agent.toolCalls[data.callId];
                 if (call) {
                     call.decision = data.decision || null;
+                    if (data.feedbackPreview) call.feedbackPreview = String(data.feedbackPreview).slice(0, 200);
                     if (data.decision === 'deny') call.status = 'denied';
                     else if (data.decision === 'cancelled') call.status = 'cancelled';
                 }
@@ -1092,6 +1096,18 @@ const Agent = {
             case 'agent-notice':
                 agent.notices.push({ level: data.level || 'info', code: data.code || 'notice', message: data.message || '' });
                 break;
+            case 'agent-todo': {
+                // v2.2 M3: display-only todo snapshot (the full list each time).
+                const items = Array.isArray(data.items) ? data.items.slice(0, 12).map(item => ({
+                    id: String((item && item.id) || '').slice(0, 40),
+                    text: String((item && item.text) || '').slice(0, 200),
+                    status: ['pending', 'in_progress', 'completed'].includes(item && item.status) ? item.status : 'pending'
+                })).filter(item => item.text) : [];
+                agent.todos = items.length
+                    ? { items, ...(typeof data.explanation === 'string' && data.explanation ? { explanation: String(data.explanation).slice(0, 500) } : {}) }
+                    : null;
+                break;
+            }
             case 'agent-limit':
                 agent.limit = { kind: data.kind || 'max_steps', limit: data.limit ?? null };
                 break;
@@ -1687,7 +1703,8 @@ const Agent = {
                             exitCode: call.exitCode ?? null,
                             ...(call.operation ? { operation: call.operation } : {}),
                             ...(call.target ? { target: call.target } : {}),
-                            ...(call.diff ? { diff: call.diff } : {})
+                            ...(call.diff ? { diff: call.diff } : {}),
+                            ...(Array.isArray(call.commandActions) && call.commandActions.length ? { commandActions: call.commandActions } : {})
                         };
                     });
                 return { step: step.step, finishReason: ended.finishReason || null, usage: ended.usage || null, toolCalls };
@@ -1696,12 +1713,14 @@ const Agent = {
         const toolCallCount = steps.reduce((count, step) => count + (Array.isArray(step?.toolCalls) ? step.toolCalls.length : 0), 0);
         const status = data.agentStatus
             || (data.cancelled ? 'cancelled' : (data.error ? 'error' : 'completed'));
+        const todos = this.boundTodoSummary(agent.todos);
     const summary = {
         ...(data.agentRunId || agent.runId ? { runId: data.agentRunId || agent.runId } : {}),
         status,
         stepCount: steps.length,
         toolCallCount,
         ...(data.permissionMode || agent.permissionMode ? { permissionMode: data.permissionMode || agent.permissionMode } : {}),
+        ...(todos ? { todos } : {}),
         steps
     };
         if (data.usageTotal) summary.usageTotal = data.usageTotal;
@@ -1782,6 +1801,26 @@ const Agent = {
             candidate = { ...candidate, steps: [], stepCount: summary.stepCount || 0, stepsTruncated: true };
         }
         return candidate;
+    },
+
+    // v2.2 M3: message.agent.todos is bounded to ≤2KB. The main-process
+    // validator already enforced the shape; this is the renderer-side trim.
+    boundTodoSummary(todos) {
+        if (!todos || typeof todos !== 'object' || !Array.isArray(todos.items)) return null;
+        const items = todos.items.slice(0, 12).map(item => ({
+            id: String((item && item.id) || '').slice(0, 40),
+            text: String((item && item.text) || '').slice(0, 200),
+            status: ['pending', 'in_progress', 'completed'].includes(item && item.status) ? item.status : 'pending'
+        })).filter(item => item.text);
+        if (!items.length) return null;
+        const out = { items, ...(typeof todos.explanation === 'string' && todos.explanation ? { explanation: todos.explanation.slice(0, 500) } : {}) };
+        while (this.summaryBytes(out) > 2048) {
+            if (out.explanation) { delete out.explanation; continue; }
+            if (out.items.length > 1) { out.items.pop(); continue; }
+            if (out.items[0].text.length <= 1) break;
+            out.items[0].text = out.items[0].text.slice(0, Math.floor(out.items[0].text.length / 2));
+        }
+        return out;
     },
 };
 

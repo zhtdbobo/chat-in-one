@@ -30,9 +30,9 @@ class ApprovalBroker {
         // Prevent unhandled rejection if the caller abandons the promise.
         promise.catch(() => {});
         const entry = { approvalId, requestId, runId, step, callId, tool, source, risk, title, target, args, diff, note, emit,
-            resolve: resolvePromise, reject: rejectPromise, createdAt: Date.now() };
+            feedback: '', resolve: resolvePromise, reject: rejectPromise, createdAt: Date.now() };
         this.pending.set(approvalId, entry);
-        return { approvalId, promise };
+        return { approvalId, promise, getFeedback: () => entry.feedback || '' };
     }
 
     has(requestId, approvalId) {
@@ -52,17 +52,27 @@ class ApprovalBroker {
         const { requestId, approvalId, decision } = payload;
         if (typeof requestId !== 'string' || typeof approvalId !== 'string') return { ok: false, code: 'invalid_request', error: '缺少请求标识' };
         if (!VALID_DECISIONS.has(decision)) return { ok: false, code: 'invalid_decision', error: '不支持的审批决定' };
+        let feedback = '';
+        if (decision === 'deny' && payload.feedback != null) {
+            if (typeof payload.feedback !== 'string') return { ok: false, code: 'invalid_feedback', error: '拒绝说明必须是文字' };
+            feedback = payload.feedback.trim();
+            if (feedback.length > 500) return { ok: false, code: 'invalid_feedback', error: '拒绝说明不能超过 500 字' };
+        }
         const entry = this.pending.get(approvalId);
         if (!entry || entry.requestId !== requestId) return { ok: false, code: 'stale', error: '审批请求不存在或已失效' };
         this.pending.delete(approvalId);
-        this._finish(entry, decision, 'user');
+        if (feedback) entry.feedback = feedback;
+        this._finish(entry, decision, 'user', feedback);
         return { ok: true };
     }
 
     cancelRun(requestId) {
+        // M2-S3: an empty / non-string requestId must never cancel every
+        // pending approval in the process (cross-chat global DoS).
+        if (typeof requestId !== 'string' || !requestId) return 0;
         let cancelled = 0;
         for (const entry of Array.from(this.pending.values())) {
-            if (requestId && entry.requestId !== requestId) continue;
+            if (entry.requestId !== requestId) continue;
             this.pending.delete(entry.approvalId);
             this._finish(entry, 'cancelled', 'run');
             cancelled++;
@@ -80,11 +90,12 @@ class ApprovalBroker {
         return cancelled;
     }
 
-    _finish(entry, decision, by) {
+    _finish(entry, decision, by, feedback = '') {
         try {
             entry.emit?.('agent-approval-resolved', {
                 runId: entry.runId, step: entry.step, approvalId: entry.approvalId,
-                callId: entry.callId, decision, by
+                callId: entry.callId, decision, by,
+                ...(feedback ? { feedbackPreview: feedback.length > 200 ? feedback.slice(0, 200) + '…' : feedback } : {})
             });
         } catch (error) {
             console.error('Failed to emit approval resolution:', error?.message || error);

@@ -1474,3 +1474,19 @@ body.light-theme {
 .agent-full-auto-list { margin: 0 0 16px; padding-left: 18px; font-size: 12px; line-height: 1.7; color: var(--text-secondary); }
 .agent-full-auto-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .agent-full-auto-actions .btn:focus-visible { outline: none; box-shadow: var(--agent-focus-ring); }
+
+/* v2.2 M3: todo list panel (display only) */
+.agent-todo-panel { margin: 6px 0 10px; padding: 6px 10px; border: 1px solid var(--agent-border, var(--border-color)); border-radius: var(--radius-sm); }
+.agent-todo-head { cursor: pointer; display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--text-secondary); }
+.agent-todo-title { font-weight: 600; color: var(--text-primary); }
+.agent-todo-list { list-style: none; margin: 6px 0 0; padding: 0; }
+.agent-todo-item { display: flex; gap: 6px; align-items: baseline; font-size: 12px; line-height: 1.7; }
+.agent-todo-item[data-status="completed"] .agent-todo-text { text-decoration: line-through; color: var(--text-secondary); }
+.agent-todo-item[data-status="in_progress"] .agent-todo-mark { color: var(--agent-accent, var(--text-primary)); }
+.agent-todo-explanation { margin: 4px 0 0; font-size: 12px; color: var(--text-secondary); }
+.agent-approval-reason { margin: 4px 0; font-size: 12px; }
+.agent-approval-command-actions { margin: 4px 0; display: flex; flex-wrap: wrap; gap: 4px; font-size: 12px; }
+.agent-approval-command-action { padding: 0 6px; border: 1px solid var(--agent-border, var(--border-color)); border-radius: 999px; }
+.agent-approval-engine-badge { display: inline-block; font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 999px; border: 1px solid var(--agent-border, var(--border-color)); }
+.agent-approval-feedback { margin-top: 6px; font-size: 12px; }
+.agent-approval-feedback-input { width: 100%; box-sizing: border-box; margin-top: 4px; }

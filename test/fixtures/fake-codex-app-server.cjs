@@ -4,7 +4,7 @@
 // Usage: node fake-codex-app-server.cjs [scenario]
 // Scenarios: happy (default), slow, crash, hang, no-turn-end, bad-lines,
 //            fail-init, hang-init, command-tool, approval-command, approval-file,
-//            approval-incomplete.
+//            approval-incomplete, approval-orphan, unknown-notification.
 // Env:
 //   FAKE_CODEX_LOG   append every received method + env keys as JSON lines
 //   FAKE_CODEX_DELAY per-delta delay in ms (slow scenario)
@@ -99,6 +99,11 @@ function handle(message) {
             for (let i = 0; i < 30; i += 1) { try { process.stdout.write('not-json-line-' + i + '\n'); } catch (_) { /* ignore */ } }
             return;
         }
+        if (scenario === 'unknown-notification') {
+            notify('fake/unknownNotification', { foo: 'bar' });
+            pushTextAndComplete(threadId, turnId, 'Hello from fake Codex');
+            return;
+        }
         if (scenario === 'command-tool') {
             const cmdId = 'item_cmd_tool_1';
             const commandItem = { type: 'commandExecution', id: cmdId, command: 'echo hola', cwd: lastCwd, status: 'inProgress', commandActions: [{ type: 'unknown', command: 'echo hola' }] };
@@ -140,6 +145,16 @@ function handle(message) {
             const reqId = 9003;
             pendingApprovals.set(reqId, () => pushTextAndComplete(threadId, turnId, 'Hello from fake Codex'));
             send({ id: reqId, method: 'item/fileChange/requestApproval', params: { threadId, turnId, itemId: 'missing-item', reason: 'missing detail', startedAtMs: Date.now() } });
+            return;
+        }
+        if (scenario === 'approval-orphan') {
+            const itemId = 'item_cmd_orphan_1';
+            const commandItem = { type: 'commandExecution', id: itemId, command: 'echo orphan', cwd: lastCwd, status: 'inProgress' };
+            notify('item/started', { threadId, turnId, item: commandItem });
+            pendingApprovals.set(9004, () => {});
+            send({ id: 9004, method: 'item/commandExecution/requestApproval', params: { threadId, turnId, itemId, command: 'echo orphan', cwd: lastCwd } });
+            // End the turn without ever answering the pending approval.
+            setTimeout(() => notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed' } }), 30);
             return;
         }
         const deltas = ['Hello', ' from', ' fake', ' Codex'];

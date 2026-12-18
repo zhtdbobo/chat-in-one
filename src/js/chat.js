@@ -826,7 +826,8 @@ function renderMessageItem(role, content, fullMsgObj = null) {
             } else {
                 parts.push(fullMsgObj.model || '—');
             }
-            if (tokens !== '—' || fullMsgObj.usage) parts.push(`${tokens} tokens`);
+            // AC-15: no usage still shows the placeholder “—”.
+            parts.push(`${tokens} tokens`);
             parts.push(`${wordCount} words`);
             if (latencyS) parts.push('首个回复片段 ' + latencyS);
             if (fullMsgObj.totalDurationMs != null) parts.push('总耗时 ' + (fullMsgObj.totalDurationMs / 1000).toFixed(1) + 's');

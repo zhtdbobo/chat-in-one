@@ -418,6 +418,18 @@ function setupIpcHandlers() {
     // `external_backend_mismatch` notice; unknown backend ids still fail closed.
     onTrusted('send-message-stream', (event, requestData) => {
         const data = requestData && typeof requestData === 'object' ? requestData : {};
+        // M2-S3: a missing/empty requestId used to reach the run catch block,
+        // where cancelRunApprovals(undefined) cancelled every pending approval
+        // in the process. Reject it before any routing.
+        if (typeof data.requestId !== 'string' || !data.requestId) {
+            try {
+                event.reply('stream-error', {
+                    chatId: data.chatId, requestId: data.requestId, providerId: data.providerId, modelName: data.modelName,
+                    error: '请求缺少 requestId', code: 'invalid_request'
+                });
+            } catch (_) { /* ignore */ }
+            return;
+        }
         const externalRegistry = require('./agent/external/backendRegistry');
         const requested = data.backend;
         const requestedKnown = requested == null || requested === '' || requested === 'builtin'

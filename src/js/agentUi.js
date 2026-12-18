@@ -10,7 +10,8 @@ const AGENT_TOOL_META = Object.freeze({
     write_file: { title: '写入文件', icon: 'ph-file-plus' },
     edit_file: { title: '编辑文件', icon: 'ph-pencil-simple' },
     run_command: { title: '执行命令', icon: 'ph-terminal-window' },
-    fetch_url: { title: '抓取网页', icon: 'ph-globe' }
+    fetch_url: { title: '抓取网页', icon: 'ph-globe' },
+    todo_write: { title: '更新待办清单', icon: 'ph-list-checks' }
 });
 
 const AGENT_STATUS_LABELS = Object.freeze({
@@ -993,7 +994,7 @@ const AgentUi = {
             noticeCount: 0, limitShown: false,
             thinkingText: null, thinkingLong: null,
             answerLong: null, answerLongStep: null, answerRenderedText: null,
-            pauseSignature: '', lastLiveText: ''
+            pauseSignature: '', lastLiveText: '', todoPanel: null, todoSignature: ''
         };
         request.agentUi = ui;
         return ui;
@@ -1022,7 +1023,7 @@ const AgentUi = {
             event.preventDefault();
             event.stopPropagation();
             const scope = details.closest('.agent-timeline, .message-scroll') || details.parentNode || document;
-            for (const node of scope.querySelectorAll('details.agent-process, details.agent-tool-card')) {
+            for (const node of scope.querySelectorAll('details.agent-process, details.agent-tool-card, details.agent-todo-panel')) {
                 node.open = false;
                 node.dataset.userToggled = 'true';
             }
@@ -1035,13 +1036,16 @@ const AgentUi = {
         return { details, summary, caret, title, stats, permBadge, stateEl, stateIcon, stateText, collapseAllBtn, body };
     },
 
-    applyProcessState(shell, state) {
+    applyProcessState(shell, state, external = false) {
         if (!shell || !shell.stateEl) return;
         const meta = AGENT_RUN_META[state] || AGENT_RUN_META.running;
         shell.details.dataset.state = state;
         shell.stateEl.dataset.state = state;
         shell.stateIcon.className = 'ph ' + meta.icon + ' agent-process-state-icon' + (state === 'running' ? ' agent-spin' : '');
-        agentUiSetText(shell.stateText, meta.label);
+        // AC-15: external runs show "Codex · 已完成/已中断/失败".
+        let label = meta.label;
+        if (external) label = 'Codex · ' + (state === 'error' ? '失败' : label);
+        agentUiSetText(shell.stateText, label);
     },
 
     applyProcessPermission(shell, mode) {
@@ -1094,6 +1098,65 @@ const AgentUi = {
         return { section, header, title, meta, text, cards };
     },
 
+    // ------------------------------------------------------------- M3 todo list
+    createTodoPanel(todos, options = {}) {
+        const source = todos && typeof todos === 'object' && Array.isArray(todos.items) ? todos.items : [];
+        const items = source.slice(0, 12).map(item => ({
+            id: String((item && item.id) || '').slice(0, 40),
+            text: String((item && item.text) || '').slice(0, 200),
+            status: ['pending', 'in_progress', 'completed'].includes(item && item.status) ? item.status : 'pending'
+        })).filter(item => item.text);
+        if (!items.length) return null;
+        const details = agentUiEl('details', 'agent-todo-panel');
+        details.dataset.field = 'todoPanel';
+        details.dataset.count = String(items.length);
+        details.open = options.open != null ? !!options.open : items.length <= 8;
+        const summary = agentUiEl('summary', 'agent-todo-head');
+        summary.appendChild(agentUiEl('span', 'agent-todo-title', '待办清单'));
+        const countText = items.length > 8 ? '共 ' + items.length + ' 项，展开' : '共 ' + items.length + ' 项';
+        summary.appendChild(agentUiEl('span', 'agent-todo-count', countText));
+        details.appendChild(summary);
+        const list = agentUiEl('ul', 'agent-todo-list');
+        for (const item of items) {
+            const li = agentUiEl('li', 'agent-todo-item');
+            li.dataset.status = item.status;
+            li.dataset.todoId = item.id;
+            const mark = agentUiEl('span', 'agent-todo-mark', item.status === 'completed' ? '✓' : (item.status === 'in_progress' ? '◐' : '○'));
+            mark.setAttribute('aria-hidden', 'true');
+            const textEl = item.status === 'completed'
+                ? agentUiEl('s', 'agent-todo-text', item.text)
+                : agentUiEl('span', 'agent-todo-text', item.text);
+            if (item.status === 'completed') textEl.style.textDecoration = 'line-through';
+            li.append(mark, textEl);
+            list.appendChild(li);
+        }
+        details.appendChild(list);
+        if (typeof todos.explanation === 'string' && todos.explanation) {
+            const explanationEl = agentUiEl('p', 'agent-todo-explanation', todos.explanation);
+            explanationEl.dataset.field = 'todoExplanation';
+            details.appendChild(explanationEl);
+        }
+        return details;
+    },
+
+    syncTodoPanel(ui, agent) {
+        if (!ui || !ui.processBody) return;
+        const todos = agent && agent.todos && Array.isArray(agent.todos.items) && agent.todos.items.length ? agent.todos : null;
+        if (!todos) {
+            if (ui.todoPanel) { ui.todoPanel.remove(); ui.todoPanel = null; ui.todoSignature = ''; }
+            return;
+        }
+        const signature = JSON.stringify(todos);
+        if (ui.todoPanel && ui.todoSignature === signature && ui.todoPanel.isConnected) return;
+        const open = ui.todoPanel ? !!ui.todoPanel.open : undefined;
+        const panel = this.createTodoPanel(todos, { open });
+        if (!panel) return;
+        if (ui.todoPanel) ui.todoPanel.replaceWith(panel);
+        else ui.processBody.insertBefore(panel, ui.processBody.firstChild);
+        ui.todoPanel = panel;
+        ui.todoSignature = signature;
+    },
+
     ensureStepNode(ui, stepNumber) {
         let node = ui.stepNodes.get(stepNumber);
         if (node && node.section && node.section.isConnected) return node;
@@ -1138,6 +1201,8 @@ const AgentUi = {
         const purposeLabel = agentUiEl('span', 'agent-tool-purpose-label', '用途：');
         const purposeText = agentUiEl('span', 'agent-tool-purpose-text');
         purposeEl.append(purposeLabel, purposeText);
+        const commandActionsEl = agentUiEl('p', 'agent-tool-command-actions');
+        commandActionsEl.hidden = true;
 
         const argsSection = agentUiEl('section', 'agent-tool-section');
         argsSection.dataset.section = 'args';
@@ -1195,13 +1260,13 @@ const AgentUi = {
         const stateNote = agentUiEl('p', 'agent-tool-state-note');
         stateNote.hidden = true;
 
-        body.append(purposeEl, argsSection, resultSection, diffSection, errorEl, stateNote);
+        body.append(purposeEl, commandActionsEl, argsSection, resultSection, diffSection, errorEl, stateNote);
         details.append(summary, body);
 
         const card = {
             element: details, summary, icon, titleEl, targetEl, statusEl, statusIcon, statusText,
             autoBadge,
-            durationEl, caret, body, purposeEl, purposeText,
+            durationEl, caret, body, purposeEl, purposeText, commandActionsEl,
             argsSection, argsPre, argsNote,
             resultSection, exitCodeEl, outputPre, resultNote,
             fullBtn, fullView, fullPre, fullMeta, fullPrev, fullNext, fullClose, fullError,
@@ -1312,6 +1377,7 @@ const AgentUi = {
     },
 
     updateToolCard(card, call, options = {}) {
+        if (call && call.tool === 'todo_write') return;
         const history = !!options.history;
         const runId = options.runId || card.runId || null;
         if (runId) card.runId = runId;
@@ -1360,6 +1426,18 @@ const AgentUi = {
         const purpose = typeof call.purpose === 'string' ? call.purpose : '';
         agentUiSetText(card.purposeText, purpose);
         card.purposeEl.hidden = !purpose;
+        const actionLabels = (Array.isArray(call.commandActions) ? call.commandActions : [])
+            .map(action => typeof action === 'string' ? action : String((action && (action.label || action.name || action.command || action.type)) || '').trim())
+            .filter(Boolean).slice(0, 20);
+        if (card.commandActionsEl) {
+            if (actionLabels.length) {
+                agentUiSetText(card.commandActionsEl, '动作摘要：' + actionLabels.join('、'));
+                card.commandActionsEl.hidden = false;
+            } else {
+                agentUiSetText(card.commandActionsEl, '');
+                card.commandActionsEl.hidden = true;
+            }
+        }
 
         // Arguments preview
         let argsText = '';
@@ -1534,6 +1612,7 @@ const AgentUi = {
         }
         if (toolSteps.size > 0) {
             this.ensureProcess(ui, request);
+            this.syncTodoPanel(ui, agent);
             const approvalsByCall = new Map();
             for (const approval of Object.values(agent.approvals || {})) {
                 if (approval && approval.callId) approvalsByCall.set(approval.callId, approval);
@@ -1544,6 +1623,9 @@ const AgentUi = {
                 if (!stepNode) continue;
                 const calls = toolSteps.get(stepNumber);
                 for (const call of calls) {
+                    // todo_write is shown in the dedicated todo panel, never as
+                    // an ordinary tool card (still counted in toolOrder).
+                    if (call.tool === 'todo_write') continue;
                     let card = ui.cardNodes.get(call.callId);
                     if (!card) {
                         card = this.createToolCard(call, { runId: agent.runId || null });
@@ -1605,7 +1687,7 @@ const AgentUi = {
                 stateEl: ui.processState,
                 stateIcon: ui.processStateIcon,
                 stateText: ui.processStateText
-            }, state);
+            }, state, !!(agent.backend && agent.backend !== 'builtin'));
             this.applyProcessPermission({
                 permBadge: ui.processPermission
             }, agent.permissionMode || this.getChatPermissionMode(this.currentChat()));
@@ -2062,7 +2144,8 @@ const AgentUi = {
             step && Array.isArray(step.toolCalls) && step.toolCalls.length > 0) : [];
         const visibleSteps = steps.length ? steps : (Array.isArray(agent.steps) ? agent.steps.filter(step =>
             step && (typeof step.content === 'string' || typeof step.text === 'string') && (step.content || step.text)) : []);
-        if (visibleSteps.length) {
+        const hasTodos = !!(agent.todos && typeof agent.todos === 'object' && Array.isArray(agent.todos.items) && agent.todos.items.length);
+        if (visibleSteps.length || hasTodos) {
             const toolCount = visibleSteps.reduce((count, step) => count + (Array.isArray(step.toolCalls) ? step.toolCalls.length : 0), 0);
             const shell = this.createProcessShell();
             const details = shell.details;
@@ -2087,6 +2170,10 @@ const AgentUi = {
                 shell.body.appendChild(agentUiEl('p', 'agent-process-truncated-note',
                     '步骤摘要过长，仅显示前 ' + toolCount + ' 次工具调用。完整记录请查看运行记录。'));
             }
+            if (hasTodos) {
+                const todoPanel = this.createTodoPanel(agent.todos);
+                if (todoPanel) shell.body.appendChild(todoPanel);
+            }
             for (const step of visibleSteps) {
                 const stepNumber = Number(step.step) || 1;
                 const stepNode = this.createStepShell(stepNumber);
@@ -2110,6 +2197,7 @@ const AgentUi = {
                 }
                 for (const call of (Array.isArray(step.toolCalls) ? step.toolCalls : [])) {
                     if (!call) continue;
+                    if (call.tool === 'todo_write') continue;
                     const card = this.createToolCard(call, { runId });
                     this.updateToolCard(card, call, { history: true, runId, runStatus: agent.status });
                     stepNode.cards.appendChild(card.element);
@@ -2117,7 +2205,7 @@ const AgentUi = {
                 shell.body.appendChild(stepNode.section);
             }
             shell.details.dataset.state = runStatus;
-            this.applyProcessState(shell, runStatus);
+            this.applyProcessState(shell, runStatus, !!(agent.backend && agent.backend !== 'builtin'));
             this.applyProcessPermission(shell, agent.permissionMode || this.getChatPermissionMode(this.currentChat()));
             scroll.appendChild(details);
         }
@@ -3194,6 +3282,7 @@ const AgentUi = {
         }
         const operationLabel = AGENT_OPERATION_LABELS[operation] || operation || '未知操作';
         const external = approval && approval.external && typeof approval.external === 'object' ? approval.external : null;
+        const targetOutside = target.outsideWorkspace === true;
 
         // Paths (write/edit tools), command/cwd, URL or MCP target.
         let relativePath = '';
@@ -3216,6 +3305,7 @@ const AgentUi = {
         const cwdRaw = String(target.cwd != null ? target.cwd : (args.cwd != null ? args.cwd : '.'));
         let cwdRelative = '';
         let cwdAbsolute = '';
+        let cwdOutside = false;
         if (risk === 'command' || tool === 'run_command') {
             const relHint = typeof target.cwdRelative === 'string' ? target.cwdRelative : '';
             if (relHint === '.') {
@@ -3223,7 +3313,18 @@ const AgentUi = {
                 cwdAbsolute = agentUiIsAbsolutePath(cwdRaw) ? cwdRaw : (workspace && workspace.path ? String(workspace.path) : '');
             } else if (agentUiIsAbsolutePath(cwdRaw)) {
                 cwdAbsolute = cwdRaw;
-                cwdRelative = relHint || (workspace && workspace.path ? (agentUiRelativeTo(workspace.path, cwdRaw) || cwdRaw) : cwdRaw);
+                const guessed = workspace && workspace.path ? agentUiRelativeTo(workspace.path, cwdRaw) : '';
+                if (targetOutside) {
+                    cwdRelative = '';
+                    cwdOutside = true;
+                } else if (guessed) {
+                    cwdRelative = relHint || guessed;
+                } else if (workspace && workspace.path && String(cwdRaw).replace(/[\\/]+$/, '').toLowerCase() === String(workspace.path).replace(/[\\/]+$/, '').toLowerCase()) {
+                    cwdRelative = '工作区根目录';
+                } else {
+                    cwdRelative = '';
+                    cwdOutside = true;
+                }
             } else if (!cwdRaw || cwdRaw === '.') {
                 cwdRelative = '工作区根目录';
                 cwdAbsolute = workspace && workspace.path ? String(workspace.path) : '';
@@ -3287,6 +3388,10 @@ const AgentUi = {
             : (typeof approval.note === 'string' && approval.note
                 ? approval.note
                 : (displayName + (targetSummary ? '：' + targetSummary : '')));
+        const reasonText = typeof approval.reason === 'string' && approval.reason.trim()
+            ? approval.reason.trim().slice(0, 300)
+            : (purpose ? purpose + '（根据工具与目标推断）' : '');
+        const pathOutsideWorkspace = targetOutside || (!!absolutePath && !relativePath);
 
         return {
             approvalId: String(approval.approvalId || ''),
@@ -3299,7 +3404,7 @@ const AgentUi = {
             external,
             backend: source === 'external' ? 'codex-cli' : 'builtin',
             permissionMode: approval.permissionMode || '',
-            reason: typeof approval.reason === 'string' ? approval.reason : '',
+            reason: reasonText,
             commandActions: Array.isArray(approval.commandActions) ? approval.commandActions : [],
             risk,
             riskMeta,
@@ -3313,6 +3418,8 @@ const AgentUi = {
             cwdRaw,
             cwdRelative,
             cwdAbsolute,
+            cwdOutside,
+            pathOutsideWorkspace,
             url,
             server,
             mcpTool,
@@ -3364,7 +3471,10 @@ const AgentUi = {
         summaryEl.dataset.field = 'summary';
         item.appendChild(summaryEl);
         if (view.isExternal) {
-            const externalNote = agentUiEl('p', 'agent-approval-external-note', '外部引擎（Codex）审批：仅本次有效；沙箱与权限策略由 Codex 管理，不保证读取范围');
+            const engineBadge = agentUiEl('span', 'agent-approval-engine-badge', 'Codex');
+            engineBadge.dataset.field = 'engineBadge';
+            item.appendChild(engineBadge);
+            const externalNote = agentUiEl('p', 'agent-approval-external-note', '外部引擎（Codex）审批：仅本次有效；其沙箱策略与自带 Agent 不同，部分操作可能不弹卡；不保证读取范围。');
             externalNote.dataset.field = 'externalNote';
             item.appendChild(externalNote);
         }
@@ -3385,6 +3495,11 @@ const AgentUi = {
         if (view.purpose) {
             item.appendChild(agentUiEl('p', 'agent-approval-purpose', view.purpose));
         }
+        if (view.reason) {
+            const reasonEl = agentUiEl('p', 'agent-approval-reason', '为什么需要这一步：' + view.reason);
+            reasonEl.dataset.field = 'reason';
+            item.appendChild(reasonEl);
+        }
 
         const dl = agentUiEl('dl', 'agent-approval-fields');
         if (view.workspaceName) this.buildApprovalField(dl, '工作区', 'agent-approval-workspace', 'workspace', view.workspaceName);
@@ -3398,7 +3513,14 @@ const AgentUi = {
             copyBtn.setAttribute('aria-label', '复制绝对路径');
             copyBtn.addEventListener('click', () => agentUiCopyText(pathValue, copyBtn));
             absPathDd.appendChild(copyBtn);
-            this.buildApprovalField(dl, '工作区内路径', 'agent-approval-relpath', 'relativePath', view.relativePath || view.absolutePath);
+            if (view.pathOutsideWorkspace) {
+                this.buildApprovalField(dl, '工作区外路径', 'agent-approval-relpath agent-approval-outside', 'relativePath', view.absolutePath);
+                const outsideNote = agentUiEl('p', 'agent-approval-outside-note', '该路径在工作区之外，请特别确认。');
+                outsideNote.dataset.field = 'outsideWorkspace';
+                dl.appendChild(outsideNote);
+            } else {
+                this.buildApprovalField(dl, '工作区内路径', 'agent-approval-relpath', 'relativePath', view.relativePath || view.absolutePath);
+            }
         } else if (view.risk === 'command' || view.tool === 'run_command') {
             const commandField = agentUiEl('div', 'agent-approval-field');
             commandField.appendChild(agentUiEl('dt', '', '完整命令'));
@@ -3407,10 +3529,23 @@ const AgentUi = {
             dd.appendChild(agentUiEl('pre', 'agent-tool-pre agent-approval-command', view.command));
             commandField.appendChild(dd);
             dl.appendChild(commandField);
-            const cwdDisplay = view.cwdAbsolute && view.cwdRelative && view.cwdAbsolute !== view.cwdRelative
+            const cwdDisplay = view.cwdOutside
+                ? '工作区外：' + (view.cwdAbsolute || view.cwdRaw)
+                : (view.cwdAbsolute && view.cwdRelative && view.cwdAbsolute !== view.cwdRelative
                 ? view.cwdAbsolute + '（工作区内：' + view.cwdRelative + '）'
-                : (view.cwdAbsolute || view.cwdRelative);
-            this.buildApprovalField(dl, '工作目录', 'agent-approval-cwd', 'cwd', cwdDisplay);
+                : (view.cwdAbsolute || view.cwdRelative));
+            const cwdDd = this.buildApprovalField(dl, '工作目录', 'agent-approval-cwd', 'cwd', cwdDisplay);
+            if (view.cwdOutside) cwdDd.dataset.outside = 'true';
+            const actionLabels = (Array.isArray(view.commandActions) ? view.commandActions : [])
+                .map(action => typeof action === 'string' ? action : String((action && (action.label || action.name || action.command || action.type)) || '').trim())
+                .filter(Boolean).slice(0, 20);
+            if (actionLabels.length) {
+                const actionsEl = agentUiEl('div', 'agent-approval-command-actions');
+                actionsEl.dataset.field = 'commandActions';
+                actionsEl.appendChild(agentUiEl('span', 'agent-approval-command-actions-label', '动作摘要：'));
+                for (const label of actionLabels) actionsEl.appendChild(agentUiEl('span', 'agent-approval-command-action', label));
+                dl.appendChild(actionsEl);
+            }
         } else if (view.risk === 'network') {
             this.buildApprovalField(dl, '目标地址', 'agent-approval-url', 'url', view.url);
         } else if (view.risk === 'mcp') {
@@ -3450,7 +3585,7 @@ const AgentUi = {
             return wrap;
         })());
         item.appendChild(impact);
-        item.appendChild(agentUiEl('p', 'agent-approval-consent-note', '此操作无法自动撤销。允许后仅执行这一次；拒绝则不会执行该操作，任务会继续。'));
+        item.appendChild(agentUiEl('p', 'agent-approval-consent-note', '此操作每次都会单独询问；不会记住为会话或永久授权。此操作无法自动撤销。允许后仅执行这一次；拒绝则不会执行该操作，任务会继续。'));
 
         const invalid = agentUiEl('p', 'agent-approval-invalid', '审批信息不完整，无法确认。你可以拒绝此操作或停止运行。');
         invalid.setAttribute('role', 'alert');
@@ -3477,7 +3612,18 @@ const AgentUi = {
         }
         item.appendChild(actions);
 
-        return { element: item, view, denyBtn, allowBtn, errorEl, invalidEl: invalid, submitting: false };
+        const feedbackWrap = agentUiEl('details', 'agent-approval-feedback');
+        const feedbackSummary = agentUiEl('summary', 'agent-approval-feedback-summary', '拒绝并说明原因（可选）');
+        const feedbackInput = document.createElement('textarea');
+        feedbackInput.className = 'agent-approval-feedback-input';
+        feedbackInput.dataset.field = 'feedback';
+        feedbackInput.maxLength = 500;
+        feedbackInput.rows = 2;
+        feedbackInput.placeholder = '拒绝并说明原因（可选，≤500 字）';
+        feedbackWrap.append(feedbackSummary, feedbackInput);
+        item.appendChild(feedbackWrap);
+
+        return { element: item, view, denyBtn, allowBtn, errorEl, invalidEl: invalid, submitting: false, feedbackInput };
     },
 
     addApprovalItem(request, agent, approval) {
@@ -3704,7 +3850,7 @@ const AgentUi = {
         return code === 'stale' || /失效|不存在/.test(message);
     },
 
-    async submitApproval(approvalId, decision, button) {
+    async submitApproval(approvalId, decision, button, feedback) {
         const item = this._approvalItems.get(approvalId);
         if (!item || item.submitting) return;
         if (decision !== 'allow_once' && decision !== 'deny') return;
@@ -3727,12 +3873,17 @@ const AgentUi = {
         const clicked = button || (decision === 'allow_once' ? item.allowBtn : item.denyBtn);
         const originalLabel = clicked ? clicked.textContent : '';
         if (clicked) clicked.textContent = '正在提交…';
+        const feedbackValue = decision === 'deny'
+            ? String(feedback != null ? feedback : (item.feedbackInput ? item.feedbackInput.value : '')).trim().slice(0, 500)
+            : '';
         try {
-            const result = await window.api.respondAgentApproval({
+            const approvalPayload = {
                 requestId: item.requestId,
                 approvalId: item.approvalId,
                 decision
-            });
+            };
+            if (feedbackValue) approvalPayload.feedback = feedbackValue;
+            const result = await window.api.respondAgentApproval(approvalPayload);
             if (!this._approvalItems.has(approvalId)) return; // already removed by resolved event
             if (result === true || (result && result.ok === true)) {
                 this._dismissedApprovals.set(approvalId, item.requestId);
@@ -3747,7 +3898,9 @@ const AgentUi = {
             }
             const message = result && (result.error || result.message) ? String(result.error || result.message) : '';
             item.errorEl.hidden = false;
-            item.errorEl.textContent = message ? '提交失败：' + agentUiTrimPeriod(message) + '。请重试。' : '提交失败，请重试。';
+            item.errorEl.textContent = message
+                ? '提交失败不代表已拒绝：操作尚未执行，可重试或停止运行（' + agentUiTrimPeriod(message) + '）。'
+                : '提交失败不代表已拒绝：操作尚未执行，可重试或停止运行。';
             if (clicked) clicked.textContent = originalLabel || (decision === 'allow_once' ? '允许一次' : '拒绝');
             this.restoreApprovalItem(item);
         } catch (error) {
@@ -3760,7 +3913,9 @@ const AgentUi = {
                 return;
             }
             item.errorEl.hidden = false;
-            item.errorEl.textContent = message ? '提交失败：' + agentUiTrimPeriod(message) + '。请重试。' : '提交失败，请重试。';
+            item.errorEl.textContent = message
+                ? '提交失败不代表已拒绝：操作尚未执行，可重试或停止运行（' + agentUiTrimPeriod(message) + '）。'
+                : '提交失败不代表已拒绝：操作尚未执行，可重试或停止运行。';
             if (clicked) clicked.textContent = originalLabel || (decision === 'allow_once' ? '允许一次' : '拒绝');
             this.restoreApprovalItem(item);
         }

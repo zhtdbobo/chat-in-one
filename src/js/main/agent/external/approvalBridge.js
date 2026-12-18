@@ -23,6 +23,9 @@ const DEFAULT_INCOMPLETE_WAIT_MS = 2000;
 const DEFAULT_POLL_MS = 20;
 const MAX_REASON = 300;
 const MAX_COMMAND_ACTIONS = 20;
+const MAX_COMMAND = 4000; // M2-S1: bounded before it enters the approval card
+const MAX_PATH = 1000;
+const MAX_ID = 200;
 
 function cleanText(value, max) {
     return String(value == null ? '' : value).replace(/[\u0000-\u0008\u000b-\u001f\u007f\u2028\u2029]/g, ' ').trim().slice(0, max);
@@ -51,6 +54,13 @@ function relativeToWorkspace(workspacePath, target) {
     return '';
 }
 
+// M2-S1: never present a path outside the workspace as if it were inside.
+function workspaceRelative(workspacePath, target) {
+    const rel = relativeToWorkspace(workspacePath, target);
+    if (!rel) return { relative: '', outside: true };
+    return { relative: rel, outside: false };
+}
+
 function operationForKind(kind) {
     const type = kind && typeof kind === 'object' ? String(kind.type || 'update') : String(kind || 'update');
     if (type === 'add') return 'create';
@@ -67,6 +77,9 @@ function createApprovalBridge(options = {}) {
     };
     const getRunId = typeof options.getRunId === 'function' ? options.getRunId : () => null;
     const getPermissionMode = typeof options.getPermissionMode === 'function' ? options.getPermissionMode : () => 'standard';
+    // M2-S4: an approval that arrives after the run has ended (or before its
+    // run record exists) must never open a card or wait for a decision.
+    const isRunActive = typeof options.isRunActive === 'function' ? options.isRunActive : () => !!getRunId();
     const onDecision = typeof options.onDecision === 'function' ? options.onDecision : () => {};
     const itemCache = options.itemCache || new Map();
     const workspace = options.workspace && typeof options.workspace === 'object' ? options.workspace : {};
@@ -117,10 +130,13 @@ function createApprovalBridge(options = {}) {
 
         return opened.promise.then(decision => {
             pendingCount = Math.max(0, pendingCount - 1);
-            const recorded = decision === 'deny' ? 'deny' : (decision === 'cancelled' ? 'cancelled' : 'allow_once');
+            // G1: explicit allow-list; unknown values fail closed to cancelled.
+            const recorded = decision === 'allow_once' ? 'allow_once' : (decision === 'deny' ? 'deny' : 'cancelled');
+            const feedback = recorded === 'deny' && typeof opened.getFeedback === 'function' ? String(opened.getFeedback() || '') : '';
             rec({
                 type: 'approval-decision', step: 1, approvalId: opened.approvalId,
-                callId: view.callId, decision: recorded, by: decision === 'cancelled' ? 'run' : 'user'
+                callId: view.callId, decision: recorded, by: decision === 'cancelled' ? 'run' : 'user',
+                ...(feedback ? { feedback } : {})
             });
             try { onDecision(view.callId, recorded); } catch (_) { /* ignore */ }
             if (recorded === 'allow_once') return { decision: 'accept' };
@@ -136,17 +152,19 @@ function createApprovalBridge(options = {}) {
     }
 
     function buildCommandView(params) {
-        const itemId = typeof params.itemId === 'string' ? params.itemId : '';
-        const command = typeof params.command === 'string' ? params.command : '';
-        const cwd = typeof params.cwd === 'string' && params.cwd ? params.cwd : workspacePath;
+        const itemId = cleanText(params.itemId, MAX_ID);
+        const command = cleanText(params.command, MAX_COMMAND);
+        const cwd = cleanText(params.cwd, MAX_PATH) || workspacePath;
         const commandActions = normalizeCommandActions(params.commandActions);
         const reason = cleanText(params.reason, MAX_REASON);
         const callId = makeCallId(itemId);
+        const location = workspaceRelative(workspacePath, cwd);
         const target = {
             command, cwd,
-            cwdRelative: relativeToWorkspace(workspacePath, cwd) || '.',
+            cwdRelative: location.relative,
             workspaceName: workspace.name || '',
-            operation: 'command'
+            operation: 'command',
+            ...(location.outside ? { outsideWorkspace: true } : {})
         };
         const args = { command, cwd, ...(commandActions.length ? { commandActions } : {}) };
         return {
@@ -155,26 +173,28 @@ function createApprovalBridge(options = {}) {
             reason, commandActions,
             purpose: reason || ('执行命令：' + cleanText(command, 200)),
             impact: '将执行上述命令；命令以当前用户权限运行，可能访问工作区外文件与网络；外部引擎沙箱策略见当前权限档。',
-            threadId: typeof params.threadId === 'string' ? params.threadId : '',
-            turnId: typeof params.turnId === 'string' ? params.turnId : ''
+            threadId: cleanText(params.threadId, MAX_ID),
+            turnId: cleanText(params.turnId, MAX_ID)
         };
     }
 
     function buildFileChangeView(params, entry) {
-        const itemId = typeof params.itemId === 'string' ? params.itemId : '';
+        const itemId = cleanText(params.itemId, MAX_ID);
         const changes = (entry && (entry.changes || (entry.item && entry.item.changes))) || [];
         if (!Array.isArray(changes) || !changes.length) return null;
         const first = changes[0] || {};
         const kind = first.kind || 'update';
         const operation = operationForKind(kind);
-        const absolutePath = String(first.path || '');
-        const relativePath = relativeToWorkspace(workspacePath, absolutePath) || '';
+        const absolutePath = cleanText(first.path, MAX_PATH);
+        const location = workspaceRelative(workspacePath, absolutePath);
+        const relativePath = location.relative;
         const target = {
-            path: absolutePath, absolutePath, relativePath: relativePath || absolutePath,
+            path: absolutePath, absolutePath, relativePath,
             operation, fileCount: changes.length,
-            workspaceName: workspace.name || ''
+            workspaceName: workspace.name || '',
+            ...(location.outside ? { outsideWorkspace: true } : {})
         };
-        if (changes.length > 1) target.additionalPaths = changes.slice(1).map(c => String((c && c.path) || ''));
+        if (changes.length > 1) target.additionalPaths = changes.slice(1).map(c => cleanText(c && c.path, MAX_PATH));
         const diff = buildDiffSummary(changes);
         const reason = cleanText(params.reason, MAX_REASON);
         return {
@@ -187,8 +207,8 @@ function createApprovalBridge(options = {}) {
             commandActions: [],
             purpose: reason || ('修改文件：' + (target.relativePath || absolutePath)),
             impact: '将修改工作区文件「' + (target.relativePath || absolutePath) + '」' + (diff ? '（新增 ' + diff.additions + ' 行，删除 ' + diff.deletions + ' 行）' : '') + '；请仔细确认。',
-            threadId: typeof params.threadId === 'string' ? params.threadId : '',
-            turnId: typeof params.turnId === 'string' ? params.turnId : ''
+            threadId: cleanText(params.threadId, MAX_ID),
+            turnId: cleanText(params.turnId, MAX_ID)
         };
     }
 
@@ -230,6 +250,13 @@ function createApprovalBridge(options = {}) {
 
     async function handleServerRequest(method, params) {
         const args = params && typeof params === 'object' ? params : {};
+        // M2-S4: only a live run may open an approval. Anything arriving after
+        // the run emitted its terminal event (or before a run record exists)
+        // is auto-declined and never reaches the broker.
+        if ((method === COMMAND_APPROVAL_METHOD || method === FILE_CHANGE_APPROVAL_METHOD) && !isRunActive()) {
+            emitNoticeSafe('external_approval_inactive', '外部引擎审批请求到达时该任务已结束，已自动拒绝。', 'warn');
+            return { decision: 'decline' };
+        }
         // §3.6: in readonly grade, any unexpected approval request is auto-declined.
         if (getPermissionMode() === 'readonly' && (method === COMMAND_APPROVAL_METHOD || method === FILE_CHANGE_APPROVAL_METHOD)) {
             emitNoticeSafe('external_approval_readonly_denied', '只读权限档下外部引擎请求了审批操作，已自动拒绝。', 'warn');

@@ -115,7 +115,9 @@ function findPreviousUsageBaseline(chatId, workspaceId, runStore) {
             if (!external || !external.threadId) continue;
             const runWorkspaceId = info.header.workspace && info.header.workspace.id;
             if (workspaceId && runWorkspaceId !== workspaceId) continue;
-            const usage = info.end && info.end.usageTotal;
+            // D3: prefer the thread-absolute total; "usageTotal" is only this
+            // run's delta and cannot serve as the next baseline after resumes.
+            const usage = info.end && (info.end.usageAbsolute || info.end.usageTotal);
             return usage && typeof usage === 'object' ? usage : null;
         }
     } catch (_) { /* ignore */ }
@@ -192,6 +194,7 @@ async function handleExternalAgentRequest(event, requestData = {}) {
     let turnStarted = false;
     let eventMap = null;
     let approvalBridge = null;
+    const seenUnknownNotifications = new Set();
 
     const sanitize = text => sanitizeErrorText(text, executablePath, resolved?.workspace?.path || '');
 
@@ -397,6 +400,8 @@ async function handleExternalAgentRequest(event, requestData = {}) {
             itemCache: eventMap.getItemCache(),
             getRunId: () => (run ? run.runId : null),
             getPermissionMode: () => permissionMode,
+            // M2-S4: no card after the run emitted its terminal event.
+            isRunActive: () => !endEmitted && !controller.signal.aborted && !!run,
             appendRecord: record => { if (run) { try { runStore.appendRecord(run.runId, record); } catch (_) { /* ignore */ } } },
             emitNotice: (code, message, level) => emitNotice(code, message, level || 'warn'),
             onDecision: (callId, decision) => eventMap.handleApprovalDecision(callId, decision)
@@ -430,6 +435,13 @@ async function handleExternalAgentRequest(event, requestData = {}) {
                         ? (params && (params.summary || params.message)) || method
                         : ((params && (params.message || (params.error && params.error.message))) || method);
                     emitNotice(method === 'configWarning' ? 'external_config_warning' : 'external_engine_notice', message, 'warn');
+                    return;
+                }
+                // D2: unknown notifications are still reported (once per method).
+                const methodKey = String(method || 'unknown').slice(0, 120);
+                if (!seenUnknownNotifications.has(methodKey)) {
+                    seenUnknownNotifications.add(methodKey);
+                    emitNotice('external_unknown_event', '外部引擎返回了未识别的通知：' + methodKey, 'info');
                 }
             },
             onServerRequest: (method, params) => approvalBridge.handleServerRequest(method, params),
@@ -537,13 +549,13 @@ async function handleExternalAgentRequest(event, requestData = {}) {
         if (em.turnId) externalMeta = { ...(externalMeta || {}), turnId: em.turnId };
 
         if (fatalError) {
-            try { require('../approvals').cancelRunApprovals(requestId); } catch (_) { /* ignore */ }
+            if (typeof requestId === 'string' && requestId) { try { require('../approvals').cancelRunApprovals(requestId); } catch (_) { /* ignore */ } }
             eventMap.emitStepEnd('error');
             eventMap.ensureAssistantRecord(assistantText);
             emitTerminalError(fatalError.code, fatalError.message);
         } else if (cancelled || controller.signal.aborted) {
             terminalStatus = 'cancelled';
-            try { require('../approvals').cancelRunApprovals(requestId); } catch (_) { /* ignore */ }
+            if (typeof requestId === 'string' && requestId) { try { require('../approvals').cancelRunApprovals(requestId); } catch (_) { /* ignore */ } }
             // Real codex requires threadId + turnId for turn/interrupt; without a
             // turn id there is nothing to interrupt (closing the process is enough).
             if (em.turnId) await server.interruptTurn({ threadId, turnId: em.turnId });
@@ -575,7 +587,7 @@ async function handleExternalAgentRequest(event, requestData = {}) {
         clearIdleTimer();
         emitter.flush();
         if (eventMap) assistantText = eventMap.state.assistantText;
-        try { require('../approvals').cancelRunApprovals(requestId); } catch (_) { /* ignore */ }
+        if (typeof requestId === 'string' && requestId) { try { require('../approvals').cancelRunApprovals(requestId); } catch (_) { /* ignore */ } }
         if (fatalError) {
             ensureEarlyRun();
             emitTerminalError(fatalError.code, fatalError.message);
@@ -588,6 +600,12 @@ async function handleExternalAgentRequest(event, requestData = {}) {
         }
     } finally {
         clearIdleTimer();
+        // M2-S2/S3: every terminal path (completed / interrupted / failed /
+        // exit / timeout / catch) cancels any approval still pending for this
+        // run. Guard the argument: empty requestId must never cancel globally.
+        if (typeof requestId === 'string' && requestId) {
+            try { require('../approvals').cancelRunApprovals(requestId); } catch (_) { /* ignore */ }
+        }
         if (eventMap) assistantText = eventMap.state.assistantText;
         if (server) {
             try { await server.close(EXIT_GRACE_MS); } catch (_) {
@@ -607,7 +625,8 @@ async function handleExternalAgentRequest(event, requestData = {}) {
                     status: terminalStatus || 'error',
                     ...(terminalError ? { error: terminalError } : {}),
                     ...(assistantText ? { finalText: assistantText } : {}),
-                    ...(eventMap && eventMap.state.usageTotal ? { usageTotal: eventMap.state.usageTotal } : {})
+                    ...(eventMap && eventMap.state.usageTotal ? { usageTotal: eventMap.state.usageTotal } : {}),
+                    ...(eventMap && eventMap.state.usageAbsolute ? { usageAbsolute: eventMap.state.usageAbsolute } : {})
                 });
             } catch (error) { console.error('Failed to finish external run:', error?.message || error); }
         }
@@ -627,6 +646,7 @@ module.exports = {
     readExternalEngineSettings,
     readStoredChatBackend,
     sanitizeErrorText,
+    findPreviousUsageBaseline,
     MAX_EXTERNAL_RUNS,
     MAX_CONSECUTIVE_BAD_LINES,
     IDLE_TIMEOUT_MS

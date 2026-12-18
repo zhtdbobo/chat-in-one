@@ -10,7 +10,8 @@ const BUILTIN_PERMISSIONS = Object.freeze({
     fetch_url: 'auto',
     write_file: 'ask',
     edit_file: 'ask',
-    run_command: 'ask'
+    run_command: 'ask',
+    todo_write: 'auto'
 });
 
 const BUILTIN_RISKS = Object.freeze({
@@ -20,7 +21,8 @@ const BUILTIN_RISKS = Object.freeze({
     fetch_url: 'network',
     write_file: 'write',
     edit_file: 'write',
-    run_command: 'command'
+    run_command: 'command',
+    todo_write: 'read'
 });
 
 const PATH_TOOLS = new Set(['list_dir', 'read_file', 'grep', 'write_file', 'edit_file']);
@@ -30,7 +32,7 @@ const PATH_TOOLS = new Set(['list_dir', 'read_file', 'grep', 'write_file', 'edit
 // standard: v1 behaviour (readonly auto; write/command ask via broker).
 // full-auto: skip the broker (audit decision auto_full), only for a workspace session.
 const PERMISSION_MODES = Object.freeze(['readonly', 'standard', 'full-auto']);
-const READONLY_ALLOWED_TOOLS = Object.freeze(new Set(['list_dir', 'read_file', 'grep', 'fetch_url']));
+const READONLY_ALLOWED_TOOLS = Object.freeze(new Set(['list_dir', 'read_file', 'grep', 'fetch_url', 'todo_write']));
 const FULL_AUTO_BUILTIN_TOOLS = Object.freeze(new Set(['write_file', 'edit_file', 'run_command']));
 
 function isReadonlyAllowedTool(nameOrDefinition) {

@@ -15,6 +15,9 @@ const ARGS_PREVIEW_LIMIT = 2000;
 const DIFF_MAX_LINES = 200;
 const DIFF_MAX_CHARS = 16 * 1024;
 const MAX_ITEM_TEXT = 300;
+const MAX_COMMAND = 4000;
+const MAX_PATH = 1000;
+const KNOWN_TOOL_ITEM_TYPES = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'dynamicToolCall']);
 
 function clip(value, max) {
     const text = String(value == null ? '' : value).replace(/[\u0000-\u0008\u000b-\u001f\u007f\u2028\u2029]/g, ' ');
@@ -83,18 +86,19 @@ function buildDiffSummary(changes) {
 function fileChangeTarget(changes) {
     const list = Array.isArray(changes) ? changes : [];
     const first = list[0] || {};
-    const abs = String(first.path || '');
+    const abs = String(first.path || '').slice(0, MAX_PATH);
     const relative = relativeToWorkspace(this && this.workspacePath || '', abs) || '';
     const target = {
         path: abs,
         absolutePath: abs,
-        relativePath: relative || abs,
+        relativePath: relative,
         operation: operationForKind(first.kind),
         fileCount: list.length,
-        workspaceName: ''
+        workspaceName: '',
+        ...(relative ? {} : { outsideWorkspace: true })
     };
     if (list.length > 1) {
-        target.additionalPaths = list.slice(1).map(item => String((item && item.path) || ''));
+        target.additionalPaths = list.slice(1).map(item => String((item && item.path) || '').slice(0, MAX_PATH));
     }
     return target;
 }
@@ -120,6 +124,7 @@ function createEventMap(options = {}) {
         turnError: null,
         assistantText: '',
         usageTotal: null,
+        usageAbsolute: null,
         toolCallCount: 0,
         turnStartedAt: 0,
         stepStarted: false,
@@ -140,19 +145,21 @@ function createEventMap(options = {}) {
     }
 
     function commandArgs(item) {
-        const args = { command: String((item && item.command) || ''), cwd: String((item && item.cwd) || workspacePath || '') };
+        const args = { command: String((item && item.command) || '').slice(0, MAX_COMMAND), cwd: String((item && item.cwd) || workspacePath || '').slice(0, MAX_PATH) };
         if (Array.isArray(item && item.commandActions) && item.commandActions.length) args.commandActions = item.commandActions.slice(0, 50);
         return args;
     }
 
     function commandTarget(item) {
-        const cwd = String((item && item.cwd) || workspacePath || '');
+        const cwd = String((item && item.cwd) || workspacePath || '').slice(0, MAX_PATH);
+        const rel = relativeToWorkspace(workspacePath, cwd);
         return {
-            command: String((item && item.command) || ''),
+            command: String((item && item.command) || '').slice(0, MAX_COMMAND),
             cwd,
-            cwdRelative: relativeToWorkspace(workspacePath, cwd) || '.',
+            cwdRelative: rel || '',
             workspaceName: workspace.name || '',
-            operation: 'command'
+            operation: 'command',
+            ...(rel ? {} : { outsideWorkspace: true })
         };
     }
 
@@ -237,14 +244,26 @@ function createEventMap(options = {}) {
         };
     }
 
+    function dynamicToolPayload(item) {
+        return { ...genericPayload(item), tool: 'codex:dynamicToolCall', title: '动态工具' };
+    }
+
     function callPayloadForItem(item) {
         switch (item.type) {
             case 'commandExecution': return commandCallPayload(item);
             case 'fileChange': return fileChangePayload(item);
             case 'mcpToolCall': return mcpToolPayload(item);
             case 'webSearch': return webSearchPayload(item);
+            case 'dynamicToolCall': return dynamicToolPayload(item);
             default: return genericPayload(item);
         }
+    }
+
+    function noteUnknownItemType(type) {
+        const key = String(type || 'unknown');
+        if (seenUnknownTypes.has(key)) return;
+        seenUnknownTypes.add(key);
+        recordNotice('external_unknown_item', '外部引擎返回了未识别的事件类型：' + key, 'info');
     }
 
     function registerItem(item) {
@@ -253,20 +272,19 @@ function createEventMap(options = {}) {
         const id = String(item.id);
         let entry = itemCache.get(id);
         if (!entry) {
+            // M2-S5/D1: only known tool item types may create a tool call.
+            if (!KNOWN_TOOL_ITEM_TYPES.has(item.type)) {
+                noteUnknownItemType(item.type);
+                return null;
+            }
             entry = { id, callId: id, item, kind: String(item.type || ''), status: 'pending', approvalState: null, output: '' };
             itemCache.set(id, entry);
             state.toolCallCount += 1;
-            if (item.type === 'commandExecution' || item.type === 'fileChange' || item.type === 'mcpToolCall'
-                || item.type === 'webSearch' || item.type === 'dynamicToolCall') {
-                const payload = callPayloadForItem(item);
-                if (payload) {
-                    entry.payload = payload;
-                    emit('agent-tool-call', payload);
-                    rec({ type: 'tool-call', ...stripPayloadForRecord(payload) });
-                }
-            } else if (!seenUnknownTypes.has(String(item.type || 'unknown'))) {
-                seenUnknownTypes.add(String(item.type || 'unknown'));
-                recordNotice('external_unknown_item', '外部引擎返回了未识别的事件类型：' + String(item.type || 'unknown'), 'info');
+            const payload = callPayloadForItem(item);
+            if (payload) {
+                entry.payload = payload;
+                emit('agent-tool-call', payload);
+                rec({ type: 'tool-call', ...stripPayloadForRecord(payload) });
             }
         } else {
             entry.item = Object.assign({}, entry.item, item);
@@ -388,7 +406,18 @@ function createEventMap(options = {}) {
                         state.assistantRecorded = true;
                         return true;
                     }
-                    const entry = registerItem(item);
+                    if (item.type === 'userMessage' || item.type === 'reasoning') return true;
+                    // M2-S5: only an item of a known tool type (already
+                    // registered, or registered now) may produce a tool result.
+                    let entry = itemCache.get(String(item.id || '')) || null;
+                    if (!entry) {
+                        if (!KNOWN_TOOL_ITEM_TYPES.has(item.type)) {
+                            noteUnknownItemType(item.type);
+                            return true;
+                        }
+                        entry = registerItem(item);
+                    }
+                    if (!entry) return true;
                     const result = resultForItem(item);
                     const payload = result.payload;
                     payload.permissionMode = options.getPermissionMode ? options.getPermissionMode() : undefined;
@@ -410,6 +439,11 @@ function createEventMap(options = {}) {
                     const total = tokenUsage.total || null;
                     const last = tokenUsage.last || null;
                     if (total) {
+                        state.usageAbsolute = {
+                            inputTokens: Number(total.inputTokens || 0),
+                            outputTokens: Number(total.outputTokens || 0),
+                            totalTokens: Number(total.totalTokens || 0)
+                        };
                         const base = options.usageBaseline && typeof options.usageBaseline === 'object' ? options.usageBaseline : null;
                         if (base) {
                             const baseIn = Number(base.inputTokens ?? base.prompt_tokens ?? 0);
@@ -510,6 +544,7 @@ function createEventMap(options = {}) {
         getItem,
         noteItem,
         getUsageTotal: () => state.usageTotal,
+        getUsageAbsolute: () => state.usageAbsolute,
         getToolCallCount: () => state.toolCallCount
     };
 }
