@@ -1,24 +1,43 @@
-﻿# chat-in-one 续作说明（v2.2 进行中 · 2026-12-18 19:40 快照）
+# chat-in-one 续作说明（v2.2 收尾 · 2026-12-19 01:20 快照）
 
-- 性质：**中断交接**。用户于 00:53:36 定时停止全部 Bot（先收尾最小任务、写续作交接，再停止），本文记录停止瞬间的准确状态，供下次开工零猜测接手。
+- 性质：**中断交接**。用户于 01:10 定时停止全部 Bot（先收尾最小任务、写续作交接，再停止），本文记录停止瞬间的准确状态，供下次开工零猜测接手。
 - 基线：v2.1.1 已发布（tag `v2.1.1`，Release 已上线）
-- 当前 HEAD：`3da9ebd docs(handoff): record 5a2d7fe local-only (push deferred per user), M1 R/L fixes done, re-review in flight`
-- 远程：`origin/master` = `03cb6d0`（早先 6 个 commit 已于 12-18 07:14 推送成功）；**`5a2d7fe`、`3da9ebd` 未推送 —— 用户已指示「可以先不推送，本地记录」，无需重试**
-- 最新复评：`#W100` 安全复评 / `#W101` 测试复验进行中
+- 当前 HEAD：`11ebd90 docs(v2.2): UI mockups for todo panel and approval polish (9 PNG)`
+- 远程：`origin/master` = `48122ec`；**`76652ee`、`11ebd90` 未推送**（停止时本机代理 7890 不通、直连 GitHub 被重置），下次开工先 `git push origin master` 补推
+- 当前测试：`npm test` **40 套件 / 549 项**全过；`test:external` 13；`test:electron` 60；`test:agent` 48+3；`test:stress` 7+1；`test:agent-only` 27
 
 ---
 
-## 0.9 2026-12-18 19:40 更新（最新，优先看）
+## 0.10 2026-12-19 01:20 更新（最新，优先看）
 
-**已提交 `5a2d7fe`（本地，未推送，用户已说先不推）**：M1 安全评审 R1–R13 修复 + 验收低优先 L1–L8（L6 未修）。
-- 全修：R1 并发 TOCTOU、R2/L8 store chat.backend 为权威、R3 权限更严、R4/L7 打包版 env override、R5 未配置不 spawn、R6 坏行终止、R7 取消不 spawn、R8 runCapture 杀树、R9 工作区占用、R10 外部 run 不恢复/继续、R11 降档理由提示、R12 外部对话禁 full-auto、R13 错误脱敏；L1/L2/L3/L5
-- 顺手修 S1/S3/S4/S5/S6/S7/S9；未做：L6（Jest worker 告警未定位）、S2、S8、S10
-- 新增 `test/unit/agent-v2.2-m1-renderer-fixes.test.js`（5 项）；测试 **35 套件 / 436 项**、`test:external` 9 项（已复跑）
-- 已被派出：`#W100` 安全复评、`#W101` 测试复验。通过后进 M2（`eventMap` + `approvalBridge`）
+**v2.2 三个里程碑全部实现并通过验收/安全复评（M3 安全评审报告未落盘）**：
+
+| 里程碑 | 状态 | 提交 |
+|---|---|---|
+| M1 外部后端骨架 | ✅ 安全复评 Go、独立验收通过 | `a180fe5` / `2e58d30` / `5a2d7fe` |
+| M2 结构化事件 + 审批桥 | ✅ 安全评审 Go、独立验收通过 | `88d0e63` |
+| M3 todo 只读清单 + 审批打磨 | ✅ 已实现、**独立验收通过**（AC-20..25：5 通过 / 1 部分 AC-21）；**安全评审报告未落盘** | `8a778c2` |
+
+**已提交并推送（origin = `48122ec`）**：
+- `48122ec`：命令沙箱最小加固 12 条 + `docs/agent-v2.2-standard-smoke-report.md` + v2.2.0 发布草稿 + README Gitee 说明
+- 更早：M1/M2/M3 实现、各轮评审/验收报告、交接文档
+
+**本地未推送（`origin` 之后）**：
+- `76652ee`：M3 独立验收报告 + 32 项独立验收测试（套件 40/549）+ 测试台账 §17
+- `11ebd90`：UI mockups 9 张 PNG（`docs/mockups/v2.2/`）
+
+**未完成 / 待办**：
+1. **M3 安全评审报告未落盘**（`docs/reviews/security-review-v2.2-m3.md` 不存在）——安全工程师跑了 60 分钟未交付，已 stop；需重新派评审
+2. **UI 走查报告未落盘**（`docs/reviews/ui-v2.2-review.md` 不存在）——UI工程师跑了 59 分钟只产出 mockup，已 stop；需补走查
+3. **standard 档仍不开放**（`permissionModes:['readonly']`）：真实 Codex 冒烟结论（`docs/agent-v2.2-standard-smoke-report.md`）——用户 Codex 配置 `[windows] sandbox = "elevated"` 下写命令被沙箱直接拒绝、不发审批；联网不弹审批；开放 standard 需产品裁决
+4. M2 冒烟暴露的 2 个小缺陷未修：真实 `fileChange.changes[].diff` 裸补丁统计成 `+0 −0`；被拒命令发两条 `item/completed` 导致重复 `agent-tool-result`
+5. 验收遗留低优先：D5 `shell.js:407` 动作摘要对 `2>&1` 过度抑制（AC-21 部分通过）
+6. **v2.2.0 尚未发布**：版本号仍 2.1.1；发布草稿（`docs/release-notes-agent-v2.2.0.md`、`docs/release-checklist-agent-v2.2.0.md`）待定稿；需更新 README/AGENTS 数字、打包、tag、GitHub Release
+7. 各 Bot 的交接文档仍是 12-18 的旧版，未更新到本轮最终状态（Chief 已在项目级交接记录）
 
 ---
 
-## 0. 2026-12-18 00:44 更新（历史快照）
+## 0.9 2026-12-18 19:40 更新（历史）
 
 **已提交（`ddcaece`、`b3a4d17`，待推送）**：
 - `docs/reviews/security-review-v2.2-m1.md` — M1 安全评审：**No-Go**，2 阻断（B1 退出不等外部子进程、B2 turn/start sandboxPolicy 类型）、13 应修（R1–R13）、10 建议
