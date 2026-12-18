@@ -1,13 +1,24 @@
-# chat-in-one 续作说明（v2.2 进行中 · 2026-12-18 00:44 快照）
+# chat-in-one 续作说明（v2.2 进行中 · 2026-12-18 19:40 快照）
 
 - 性质：**中断交接**。用户于 00:53:36 定时停止全部 Bot（先收尾最小任务、写续作交接，再停止），本文记录停止瞬间的准确状态，供下次开工零猜测接手。
 - 基线：v2.1.1 已发布（tag `v2.1.1`，Release 已上线）
-- 当前 HEAD：`2e58d30 fix(v2.2): M1 real-Codex protocol fixes, B1 shutdown wait, readonly-only external mode`
-- 远程：**本地领先 origin 5 个 commit 未推送**（`ddcaece`、`b105d95`、`b3a4d17`、`be67975`、`2e58d30`）——停止时本机代理 7890 不通、直连 GitHub 被重置/超时，下次开工先 `git push origin master` 补推（若代理恢复用默认配置，否则 `git -c http.proxy= -c https.proxy= push origin master` 重试）
+- 当前 HEAD：`5a2d7fe fix(v2.2): close M1 security review R1-R13 and acceptance low-priority items`
+- 远程：`origin/master` = `03cb6d0`（早先 6 个 commit 已于 12-18 07:14 推送成功）；**`5a2d7fe` 未推送 —— 用户已指示「可以先不推送，本地记录」，无需重试**
+- 最新复评：`#W100` 安全复评 / `#W101` 测试复验进行中
 
 ---
 
-## 0. 2026-12-18 00:44 更新（本节最新，优先看）
+## 0.9 2026-12-18 19:40 更新（最新，优先看）
+
+**已提交 `5a2d7fe`（本地，未推送，用户已说先不推）**：M1 安全评审 R1–R13 修复 + 验收低优先 L1–L8（L6 未修）。
+- 全修：R1 并发 TOCTOU、R2/L8 store chat.backend 为权威、R3 权限更严、R4/L7 打包版 env override、R5 未配置不 spawn、R6 坏行终止、R7 取消不 spawn、R8 runCapture 杀树、R9 工作区占用、R10 外部 run 不恢复/继续、R11 降档理由提示、R12 外部对话禁 full-auto、R13 错误脱敏；L1/L2/L3/L5
+- 顺手修 S1/S3/S4/S5/S6/S7/S9；未做：L6（Jest worker 告警未定位）、S2、S8、S10
+- 新增 `test/unit/agent-v2.2-m1-renderer-fixes.test.js`（5 项）；测试 **35 套件 / 436 项**、`test:external` 9 项（已复跑）
+- 已被派出：`#W100` 安全复评、`#W101` 测试复验。通过后进 M2（`eventMap` + `approvalBridge`）
+
+---
+
+## 0. 2026-12-18 00:44 更新（历史快照）
 
 **已提交（`ddcaece`、`b3a4d17`，待推送）**：
 - `docs/reviews/security-review-v2.2-m1.md` — M1 安全评审：**No-Go**，2 阻断（B1 退出不等外部子进程、B2 turn/start sandboxPolicy 类型）、13 应修（R1–R13）、10 建议
