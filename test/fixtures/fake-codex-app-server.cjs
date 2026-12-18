@@ -2,13 +2,16 @@
 // stdio. It never talks to a real model and never touches the network.
 //
 // Usage: node fake-codex-app-server.cjs [scenario]
-// Scenarios: happy (default), slow, crash, hang, no-turn-end.
+// Scenarios: happy (default), slow, crash, hang, no-turn-end, bad-lines,
+//            fail-init, hang-init, command-tool, approval-command, approval-file,
+//            approval-incomplete.
 // Env:
 //   FAKE_CODEX_LOG   append every received method + env keys as JSON lines
 //   FAKE_CODEX_DELAY per-delta delay in ms (slow scenario)
 'use strict';
 
 const fs = require('node:fs');
+const path = require('node:path');
 const scenario = process.argv[2] || process.env.FAKE_CODEX_SCENARIO || 'happy';
 const logPath = process.env.FAKE_CODEX_LOG || '';
 const deltaDelay = Number(process.env.FAKE_CODEX_DELAY) > 0 ? Number(process.env.FAKE_CODEX_DELAY) : 0;
@@ -27,11 +30,38 @@ const notify = (method, params) => send({ method, params });
 
 let threadId = 'thr_fake_1';
 let turnCount = 0;
+let lastCwd = process.cwd();
+const pendingApprovals = new Map(); // jsonrpc id -> callback(decision)
+
+function pushTextAndComplete(threadIdValue, turnIdValue, text) {
+    const deltas = String(text || 'Hello from fake Codex').match(/.{1,6}/g) || [String(text || 'Hello from fake Codex')];
+    let index = 0;
+    const push = () => {
+        if (index < deltas.length) {
+            notify('item/agentMessage/delta', { threadId: threadIdValue, turnId: turnIdValue, itemId: 'item_msg_1', delta: deltas[index] });
+            index += 1;
+            setTimeout(push, deltaDelay || 5);
+            return;
+        }
+        notify('turn/completed', { threadId: threadIdValue, turn: { id: turnIdValue, status: 'completed' } });
+    };
+    setTimeout(push, deltaDelay || 5);
+}
 
 function handle(message) {
     if (!message || typeof message !== 'object') return;
     const method = typeof message.method === 'string' ? message.method : '';
     const hasId = Object.prototype.hasOwnProperty.call(message, 'id');
+    if (hasId && !method) {
+        const pending = pendingApprovals.get(message.id);
+        if (pending) {
+            pendingApprovals.delete(message.id);
+            const decision = message.result && message.result.decision ? message.result.decision : (message.error ? 'error' : '');
+            log({ kind: 'approval-response', id: message.id, decision, frame: message });
+            pending(decision);
+        }
+        return;
+    }
     if (hasId) log({ kind: 'request', method, params: message.params });
     if (!hasId) { log({ kind: 'notification', method }); return; }
 
@@ -46,14 +76,16 @@ function handle(message) {
     }
     if (method === 'thread/start') {
         threadId = 'thr_fake_' + (turnCount + 1);
+        lastCwd = (message.params && message.params.cwd) || lastCwd;
         notify('thread/started', { thread: { id: threadId } });
-        reply(message.id, { thread: { id: threadId }, model: 'fake-model', cwd: (message.params || {}).cwd || '' });
+        reply(message.id, { thread: { id: threadId }, model: 'fake-model', cwd: lastCwd });
         return;
     }
     if (method === 'thread/resume') {
         threadId = (message.params && message.params.threadId) || threadId;
+        lastCwd = (message.params && message.params.cwd) || lastCwd;
         notify('thread/started', { thread: { id: threadId } });
-        reply(message.id, { thread: { id: threadId }, model: 'fake-model', cwd: (message.params || {}).cwd || '' });
+        reply(message.id, { thread: { id: threadId }, model: 'fake-model', cwd: lastCwd });
         return;
     }
     if (method === 'turn/start') {
@@ -65,6 +97,49 @@ function handle(message) {
         if (scenario === 'hang') return; // never sends anything else
         if (scenario === 'bad-lines') {
             for (let i = 0; i < 30; i += 1) { try { process.stdout.write('not-json-line-' + i + '\n'); } catch (_) { /* ignore */ } }
+            return;
+        }
+        if (scenario === 'command-tool') {
+            const cmdId = 'item_cmd_tool_1';
+            const commandItem = { type: 'commandExecution', id: cmdId, command: 'echo hola', cwd: lastCwd, status: 'inProgress', commandActions: [{ type: 'unknown', command: 'echo hola' }] };
+            notify('item/started', { threadId, turnId, item: commandItem });
+            setTimeout(() => {
+                notify('item/completed', { threadId, turnId, item: { ...commandItem, status: 'completed', exitCode: 0, durationMs: 12, aggregatedOutput: 'hola\n' } });
+                pushTextAndComplete(threadId, turnId, 'Hello from fake Codex');
+            }, 10);
+            return;
+        }
+        if (scenario === 'approval-command') {
+            const itemId = 'item_cmd_approval_1';
+            const commandItem = { type: 'commandExecution', id: itemId, command: 'echo approved', cwd: lastCwd, status: 'inProgress', commandActions: [{ type: 'unknown', command: 'echo approved' }] };
+            notify('item/started', { threadId, turnId, item: commandItem });
+            const reqId = 9001;
+            pendingApprovals.set(reqId, decision => {
+                const accepted = decision === 'accept';
+                notify('item/completed', { threadId, turnId, item: { ...commandItem, status: accepted ? 'completed' : 'declined', exitCode: accepted ? 0 : -1, durationMs: 20, aggregatedOutput: accepted ? 'approved\n' : null } });
+                pushTextAndComplete(threadId, turnId, 'Hello from fake Codex');
+            });
+            send({ id: reqId, method: 'item/commandExecution/requestApproval', params: { threadId, turnId, itemId, command: 'echo approved', cwd: lastCwd, reason: '需要运行命令', commandActions: [{ type: 'unknown', command: 'echo approved' }], startedAtMs: Date.now() } });
+            return;
+        }
+        if (scenario === 'approval-file') {
+            const itemId = 'item_fc_approval_1';
+            const changePath = path.join(lastCwd, 'a.txt');
+            const fileChangeItem = { type: 'fileChange', id: itemId, status: 'inProgress', changes: [{ path: changePath, kind: { type: 'update' }, diff: '@@ -1 +1 @@\n-old\n+new\n' }] };
+            notify('item/started', { threadId, turnId, item: fileChangeItem });
+            const reqId = 9002;
+            pendingApprovals.set(reqId, decision => {
+                const accepted = decision === 'accept';
+                notify('item/completed', { threadId, turnId, item: { ...fileChangeItem, status: accepted ? 'completed' : 'declined' } });
+                pushTextAndComplete(threadId, turnId, 'Hello from fake Codex');
+            });
+            send({ id: reqId, method: 'item/fileChange/requestApproval', params: { threadId, turnId, itemId, reason: '需要修改文件', startedAtMs: Date.now() } });
+            return;
+        }
+        if (scenario === 'approval-incomplete') {
+            const reqId = 9003;
+            pendingApprovals.set(reqId, () => pushTextAndComplete(threadId, turnId, 'Hello from fake Codex'));
+            send({ id: reqId, method: 'item/fileChange/requestApproval', params: { threadId, turnId, itemId: 'missing-item', reason: 'missing detail', startedAtMs: Date.now() } });
             return;
         }
         const deltas = ['Hello', ' from', ' fake', ' Codex'];

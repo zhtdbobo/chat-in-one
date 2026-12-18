@@ -45,11 +45,12 @@ app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 const fakeCodexScript = path.join(repo, 'test/fixtures/fake-codex.cjs');
 
 // A .cmd wrapper that selects a fake scenario for both `--version` and app-server.
-function makeFakeExe(name, { scenario = 'happy', delayMs = 0 } = {}) {
+function makeFakeExe(name, { scenario = 'happy', delayMs = 0, logFile = '' } = {}) {
     const file = path.join(baseDir, name + '.cmd');
     const lines = ['@echo off'];
     if (scenario) lines.push('set "FAKE_CODEX_SCENARIO=' + scenario + '"');
     if (delayMs) lines.push('set "FAKE_CODEX_DELAY=' + delayMs + '"');
+    if (logFile) lines.push('set "FAKE_CODEX_LOG=' + logFile + '"');
     lines.push('node "' + fakeCodexScript + '" %*');
     fs.writeFileSync(file, lines.join('\r\n') + '\r\n', 'utf8');
     return file;
@@ -58,6 +59,9 @@ function makeFakeExe(name, { scenario = 'happy', delayMs = 0 } = {}) {
 const exeHappy = makeFakeExe('codex-happy', { scenario: 'happy' });
 const exeSlow = makeFakeExe('codex-slow', { scenario: 'slow', delayMs: 250 });
 const exeCrash = makeFakeExe('codex-crash', { scenario: 'crash' });
+const exeTool = makeFakeExe('codex-tool', { scenario: 'command-tool' });
+const exeApprovalLog = path.join(baseDir, 'approval-e2e.log.jsonl');
+const exeApproval = makeFakeExe('codex-approval', { scenario: 'approval-command', logFile: exeApprovalLog });
 
 function eventTypeOf(event) { return event && (event.type || event.event || event.eventType) || ''; }
 function payloadOf(event) {
@@ -275,8 +279,10 @@ async function main() {
             assert.equal(text, 'Hello from fake Codex', '流式文本不符');
             const events = agentEventsOf(raw);
             assert.ok(events.some(e => eventTypeOf(e) === 'agent-run-start' && e.backend === 'codex-cli' && e.maxSteps === null), '应有外部 run-start');
-            assert.equal(events.some(e => eventTypeOf(e) === 'agent-step-start' || eventTypeOf(e) === 'agent-tool-call' || eventTypeOf(e) === 'agent-approval-request'), false, 'L1 不得发步骤/工具/审批事件');
-            assert.ok(noticesOf(raw).some(n => n.code === 'external_l1_notice'), '应发 L1 notice');
+            assert.ok(events.some(e => eventTypeOf(e) === 'agent-step-start'), 'L2 应发 agent-step-start');
+            assert.ok(events.some(e => eventTypeOf(e) === 'agent-step-end'), 'L2 应发 agent-step-end');
+            assert.equal(events.some(e => eventTypeOf(e) === 'agent-tool-call' || eventTypeOf(e) === 'agent-approval-request'), false, 'happy 场景无工具/审批事件');
+            assert.equal(noticesOf(raw).some(n => n.code === 'external_l1_notice'), false, 'L2 不发 L1 notice');
             assert.ok(noticesOf(raw).some(n => n.code === 'external_backend_ready'), '应发 ready notice');
 
             await waitUntil(`(() => {
@@ -321,10 +327,131 @@ async function main() {
             assert.equal(records[0].backend, 'codex-cli');
             assert.equal(records[0].permissionMode, 'readonly');
             assert.ok(records[0].external && records[0].external.threadId, 'run-header 应含 external.threadId');
-            assert.equal(records[0].external.level, 'l1');
+            assert.equal(records[0].external.level, 'l2');
             const runEnd = records.find(r => r.type === 'run-end');
             assert.ok(runEnd, 'run-end 记录应已落盘');
             assert.equal(runEnd.status, 'completed');
+        });
+
+        // ------------------------------------------------------------------
+        // 3b) v2.2 M2 L2: commandExecution item → tool card + tool result
+        // ------------------------------------------------------------------
+        await runCheck('l2:tool-card-command', async () => {
+            currentExe = exeTool;
+            const chosen = await exec('window.api.chooseExternalEnginePath({ backendId: "codex-cli" })');
+            assert.equal(chosen.ok, true);
+            const started = await exec(`(() => {
+                state.chats = [];
+                createNewChat(${JSON.stringify(workspaceId)});
+                const chat = state.chats[0];
+                selectChatBackend('codex-cli');
+                messageInput.value = 'run a command';
+                sendMessage();
+                const active = Object.values(state.activeRequests || {});
+                return { chatId: chat.id, requestId: active[0] && active[0].requestId };
+            })()`);
+            assert.ok(started.requestId, 'L2 工具场景未创建请求');
+            const raw = await waitTerminal(started.requestId, 20000);
+            const terminal = terminalOf(raw);
+            assert.ok(terminal && terminal.channel === 'stream-end' && terminal.data.agentStatus === 'completed', 'L2 工具场景应完成');
+            const events = agentEventsOf(raw);
+            const call = events.find(e => eventTypeOf(e) === 'agent-tool-call');
+            assert.ok(call, 'L2 应发 agent-tool-call');
+            assert.equal(call.tool, 'codex:command');
+            assert.equal(call.source, 'external');
+            assert.equal(call.title, '执行命令');
+            const result = events.find(e => eventTypeOf(e) === 'agent-tool-result');
+            assert.ok(result, 'L2 应发 agent-tool-result');
+            assert.equal(result.status, 'ok');
+            assert.equal(result.exitCode, 0);
+            assert.equal(result.outputPreview, 'hola\n');
+            await waitUntil(`document.querySelectorAll('.agent-tool-card').length > 0`, 10000);
+            const dom = await exec(`(() => {
+                const card = document.querySelector('.agent-tool-card');
+                return { text: card ? card.textContent : '', source: card ? card.dataset.source : '', tool: card ? card.dataset.tool : '' };
+            })()`);
+            assert.equal(dom.source, 'external');
+            assert.equal(dom.tool, 'codex:command');
+            assert.ok(dom.text.includes('执行命令'), '工具卡应显示标题: ' + dom.text);
+            assert.ok(dom.text.includes('退出码 0'), '工具卡应显示退出码: ' + dom.text);
+        });
+
+        // ------------------------------------------------------------------
+        // 3c) v2.2 M2 L2: approval modal allow / deny → Codex receives accept/decline
+        // ------------------------------------------------------------------
+        await runCheck('l2:approval-command-modal-allow', async () => {
+            currentExe = exeApproval;
+            const chosen = await exec('window.api.chooseExternalEnginePath({ backendId: "codex-cli" })');
+            assert.equal(chosen.ok, true);
+            const registry = require('../../src/js/main/agent/external/backendRegistry');
+            const originalMap = registry.mapPermissionMode;
+            registry.mapPermissionMode = (backendId, mode) => (mode === 'standard'
+                ? { mode: 'standard', downgraded: false, unsupportedFullAuto: false }
+                : originalMap(backendId, mode));
+            try {
+                const started = await exec(`(() => {
+                    state.chats = [];
+                    createNewChat(${JSON.stringify(workspaceId)});
+                    const chat = state.chats[0];
+                    selectChatBackend('codex-cli');
+                    const requestId = 'req-e2e-approval-allow';
+                    const request = { requestId, chatId: chat.id, backend: 'codex-cli', workspaceId: ${JSON.stringify(workspaceId)},
+                        permissionMode: 'standard', messages: [{ role: 'user', content: { content: 'approve please' } }] };
+                    beginChatRequests([request]);
+                    window.api.sendMessageStream(request);
+                    return { requestId, chatId: chat.id };
+                })()`);
+                await waitUntil(`(() => (window.__extRaw || []).some(item => item && item.channel === 'agent-event' && item.data && item.data.requestId === ${JSON.stringify(started.requestId)} && (item.data.type || item.data.event || item.data.eventType) === 'agent-approval-request'))()`, 15000);
+                await waitUntil(`(() => { const m = document.getElementById('agent-approval-modal'); return !!(m && !m.hidden && m.querySelector('.agent-approval-item')); })()`, 10000);
+                const modalText = await exec(`document.getElementById('agent-approval-modal').textContent`);
+                assert.ok(modalText.includes('echo approved'), '审批卡应显示命令: ' + modalText.slice(0, 300));
+                await exec(`(() => { const b = document.querySelector('.agent-approval-item .agent-approval-allow, .agent-approval-item [data-decision="allow_once"]'); if (b) b.click(); return !!b; })()`);
+                const raw = await waitTerminal(started.requestId, 20000);
+                const terminal = terminalOf(raw);
+                assert.ok(terminal && terminal.channel === 'stream-end' && terminal.data.agentStatus === 'completed', '审批允许后应完成');
+                const log = fs.readFileSync(exeApprovalLog, 'utf8').split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+                const resp = log.filter(e => e.kind === 'approval-response').pop();
+                assert.ok(resp && resp.decision === 'accept', 'Codex 应收到 decision=accept: ' + JSON.stringify(resp));
+                assert.ok(agentEventsOf(raw).some(e => eventTypeOf(e) === 'agent-tool-result' && e.status === 'ok'), '允许后工具结果应为 ok');
+            } finally {
+                registry.mapPermissionMode = originalMap;
+            }
+        });
+
+        await runCheck('l2:approval-command-modal-deny', async () => {
+            currentExe = exeApproval;
+            const chosen = await exec('window.api.chooseExternalEnginePath({ backendId: "codex-cli" })');
+            assert.equal(chosen.ok, true);
+            const registry = require('../../src/js/main/agent/external/backendRegistry');
+            const originalMap = registry.mapPermissionMode;
+            registry.mapPermissionMode = (backendId, mode) => (mode === 'standard'
+                ? { mode: 'standard', downgraded: false, unsupportedFullAuto: false }
+                : originalMap(backendId, mode));
+            try {
+                const started = await exec(`(() => {
+                    state.chats = [];
+                    createNewChat(${JSON.stringify(workspaceId)});
+                    const chat = state.chats[0];
+                    selectChatBackend('codex-cli');
+                    const requestId = 'req-e2e-approval-deny';
+                    const request = { requestId, chatId: chat.id, backend: 'codex-cli', workspaceId: ${JSON.stringify(workspaceId)},
+                        permissionMode: 'standard', messages: [{ role: 'user', content: { content: 'deny please' } }] };
+                    beginChatRequests([request]);
+                    window.api.sendMessageStream(request);
+                    return { requestId, chatId: chat.id };
+                })()`);
+                await waitUntil(`(() => (window.__extRaw || []).some(item => item && item.channel === 'agent-event' && item.data && item.data.requestId === ${JSON.stringify(started.requestId)} && (item.data.type || item.data.event || item.data.eventType) === 'agent-approval-request'))()`, 15000);
+                await waitUntil(`(() => { const m = document.getElementById('agent-approval-modal'); return !!(m && !m.hidden && m.querySelector('.agent-approval-item')); })()`, 10000);
+                await exec(`(() => { const b = document.querySelector('.agent-approval-item .agent-approval-deny, .agent-approval-item [data-decision="deny"]'); if (b) b.click(); return !!b; })()`);
+                const raw = await waitTerminal(started.requestId, 20000);
+                const terminal = terminalOf(raw);
+                assert.ok(terminal && terminal.channel === 'stream-end' && terminal.data.agentStatus === 'completed', '审批拒绝后应完成');
+                const log = fs.readFileSync(exeApprovalLog, 'utf8').split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+                const resp = log.filter(e => e.kind === 'approval-response').pop();
+                assert.ok(resp && resp.decision === 'decline', 'Codex 应收到 decision=decline: ' + JSON.stringify(resp));
+            } finally {
+                registry.mapPermissionMode = originalMap;
+            }
         });
 
         // ------------------------------------------------------------------

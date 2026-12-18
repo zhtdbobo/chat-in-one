@@ -199,13 +199,13 @@ describe('v2.2 M1 静态门禁与配置边界', () => {
         }
         const backends = externalRegistry.listBackends();
         expect(backends).toHaveLength(1);
-        expect(backends[0]).toMatchObject({ id: 'codex-cli', level: 'l1', capabilities: { structuredEvents: false, approvalBridge: false } });
+        expect(backends[0]).toMatchObject({ id: 'codex-cli', level: 'l2', capabilities: { structuredEvents: true, approvalBridge: true } });
         expect(backends[0].permissionModes).toEqual(['readonly']);
         const runSource = fs.readFileSync(path.join(repoRoot, 'src/js/main/agent/external/run.js'), 'utf8');
         expect(runSource).not.toContain("emit('agent-step-start'");
         expect(runSource).not.toContain("emit('agent-tool-call'");
         expect(runSource).not.toContain("emit('agent-approval-request'");
-        expect(runSource).toContain("emitNotice('external_l1_notice'");
+        expect(runSource).not.toContain("emitNotice('external_l1_notice'");
     });
 
     test('externalEngines 路径只主进程：get-settings 只回投影、save-settings 丢弃渲染层值', async () => {
@@ -275,12 +275,12 @@ describe('v2.2 M1 AC-8 cwd / AC-9 只读 / AC-11 full-auto / L1 诚实性（真�
         expect(event.events.filter(i => i.channel === 'stream-chunk').map(i => i.data.content).join('')).toBe('Hello from fake Codex');
 
         const events = agentEvents(event.events);
-        expect(events.some(e => e.type === 'agent-run-start' && e.backend === 'codex-cli' && e.maxSteps === null && e.external && e.external.level === 'l1')).toBe(true);
-        expect(events.some(e => e.type === 'agent-step-start')).toBe(false);
+        expect(events.some(e => e.type === 'agent-run-start' && e.backend === 'codex-cli' && e.maxSteps === null && e.external && e.external.level === 'l2')).toBe(true);
+        expect(events.some(e => e.type === 'agent-step-start')).toBe(true);
         expect(events.some(e => e.type === 'agent-tool-call')).toBe(false);
         expect(events.some(e => e.type === 'agent-approval-request')).toBe(false);
         const notices = noticesOf(event.events);
-        expect(notices.some(n => n.code === 'external_l1_notice' && n.level === 'warn')).toBe(true);
+        expect(notices.some(n => n.code === 'external_l1_notice')).toBe(false);
         expect(notices.some(n => n.code === 'external_backend_ready')).toBe(true);
 
         const log = readLog(logPath);
@@ -308,12 +308,12 @@ describe('v2.2 M1 AC-8 cwd / AC-9 只读 / AC-11 full-auto / L1 诚实性（真�
 
         const info = session.getDefaultRunStore().getRunInfo(terminal.data.agentRunId);
         expect(info.header).toMatchObject({ v: 1, backend: 'codex-cli', permissionMode: 'readonly' });
-        expect(info.header.external).toMatchObject({ backend: 'codex-cli', protocol: 'codex-app-server', level: 'l1', startedWith: 'thread/start' });
+        expect(info.header.external).toMatchObject({ backend: 'codex-cli', protocol: 'codex-app-server', level: 'l2', startedWith: 'thread/start' });
         expect(info.header.external.threadId).toBeTruthy();
         expect(info.header.workspace.path.toLowerCase()).toBe(path.resolve(realWorkspace).toLowerCase());
     });
 
-    test('AC-9 只读：thread/start 用 approvalPolicy=never + sandbox=read-only；服务端审批请求被自动拒绝（-32601）并提示，无审批事件/允许按钮', async () => {
+    test('AC-9 只读：thread/start 用 approvalPolicy=never + sandbox=read-only；服务端审批请求被自动拒绝（decline）并提示，无审批事件/允许按钮', async () => {
         const logPath = path.join(tmpRoot, 'approval.log.jsonl');
         const serverScript = path.join(tmpRoot, 'fake-approval-server.cjs');
         fs.writeFileSync(serverScript, `'use strict';
@@ -370,7 +370,7 @@ process.stdin.on('end', () => process.exit(0));
         expect(events.some(e => e.type === 'agent-tool-call')).toBe(false);
         expect(events.some(e => e.type === 'agent-step-start')).toBe(false);
         const notices = noticesOf(event.events);
-        expect(notices.some(n => n.code === 'external_approval_unsupported')).toBe(true);
+        expect(notices.some(n => n.code === 'external_approval_readonly_denied')).toBe(true);
         const log = readLog(logPath);
         const threadStart = log.find(e => e.kind === 'request' && e.method === 'thread/start');
         expect(threadStart.params).toMatchObject({ approvalPolicy: 'never', sandbox: 'read-only' });
@@ -378,7 +378,7 @@ process.stdin.on('end', () => process.exit(0));
         expect(turnStart.params).toMatchObject({ approvalPolicy: 'never', sandboxPolicy: { type: 'readOnly' } });
         const approvalResponse = log.find(e => e.kind === 'approval-response');
         expect(approvalResponse).toBeTruthy();
-        expect(approvalResponse.frame.error.code).toBe(-32601);
+        expect(approvalResponse.frame.result).toEqual({ decision: 'decline' });
         expect(JSON.stringify(approvalResponse.frame)).not.toMatch(/accept|allow/i);
         const info = session.getDefaultRunStore().getRunInfo(terminal.data.agentRunId);
         expect(info.header.permissionMode).toBe('readonly');

@@ -414,6 +414,7 @@ const AgentUi = {
         const node = request.contentDiv.querySelector?.('.request-status');
         if (!node) return false;
         const agent = request.agentState || {};
+        const isExternal = !!(agent.backend && agent.backend !== 'builtin');
         const maxSteps = Math.max(1, Number(agent.maxSteps) || 20);
         const step = Math.min(Math.max(1, Number(agent.currentStep) || 1), maxSteps);
         const elapsed = Math.max(0, Date.now() - Number(request.startedAt || Date.now()));
@@ -457,7 +458,7 @@ const AgentUi = {
             waiting = true;
             phaseCore = '等待服务端继续回复（' + Math.floor(idle / 1000) + 's 未收到新片段，可停止）';
         }
-        const phaseText = '步骤 ' + step + '/' + maxSteps + ' · ' + phaseCore;
+        const phaseText = isExternal ? ('Codex · ' + (phaseCore || '正在执行')) : ('步骤 ' + step + '/' + maxSteps + ' · ' + phaseCore);
         const received = (request.content && request.content.length ? request.content.length : 0) +
             (request.reasoning && request.reasoning.length ? request.reasoning.length : 0);
         const metricsText = ' · ' + first + ' · 总耗时 ' + (elapsed / 1000).toFixed(1) + 's · 已接收 ' +
@@ -864,7 +865,8 @@ const AgentUi = {
         const source = call.source || 'builtin';
         const meta = AGENT_TOOL_META[tool];
         let title;
-        if (source === 'mcp') title = call.title || tool || 'MCP 工具';
+        if (source === 'external') title = call.title || tool || '外部工具';
+        else if (source === 'mcp') title = call.title || tool || 'MCP 工具';
         else title = (meta && meta.title) || call.title || tool || '工具';
         const icon = (meta && meta.icon) || (source === 'mcp' ? 'ph-plugs' : 'ph-wrench');
         return { title, icon };
@@ -1614,7 +1616,12 @@ const AgentUi = {
         this.syncApprovals(request, agent);
 
         let liveText = '';
-        if (agent.paused) liveText = '任务已暂停，等待你的决定。';
+        if (agent.backend && agent.backend !== 'builtin') {
+            // AC-15: no "步骤 N/20" for external runs.
+            if (agent.paused) liveText = 'Codex · 等待你的决定';
+            else if (agent.approvals && Object.keys(agent.approvals).length) liveText = 'Codex · 等待确认';
+            else liveText = 'Codex · 正在执行';
+        } else if (agent.paused) liveText = '任务已暂停，等待你的决定。';
         else if (agent.approvals && Object.keys(agent.approvals).length) liveText = '等待你的确认。';
         else {
             const step = Math.min(Number(agent.currentStep) || 1, Number(agent.maxSteps) || 20);
@@ -3186,6 +3193,7 @@ const AgentUi = {
             else if (source === 'mcp' || risk === 'mcp') operation = 'mcp';
         }
         const operationLabel = AGENT_OPERATION_LABELS[operation] || operation || '未知操作';
+        const external = approval && approval.external && typeof approval.external === 'object' ? approval.external : null;
 
         // Paths (write/edit tools), command/cwd, URL or MCP target.
         let relativePath = '';
@@ -3287,6 +3295,12 @@ const AgentUi = {
             step: approval.step,
             tool,
             source,
+            isExternal: !!external,
+            external,
+            backend: source === 'external' ? 'codex-cli' : 'builtin',
+            permissionMode: approval.permissionMode || '',
+            reason: typeof approval.reason === 'string' ? approval.reason : '',
+            commandActions: Array.isArray(approval.commandActions) ? approval.commandActions : [],
             risk,
             riskMeta,
             displayName,
@@ -3349,6 +3363,11 @@ const AgentUi = {
         const summaryEl = agentUiEl('p', 'agent-approval-summary', this.buildApprovalSummary(view));
         summaryEl.dataset.field = 'summary';
         item.appendChild(summaryEl);
+        if (view.isExternal) {
+            const externalNote = agentUiEl('p', 'agent-approval-external-note', '外部引擎（Codex）审批：仅本次有效；沙箱与权限策略由 Codex 管理，不保证读取范围');
+            externalNote.dataset.field = 'externalNote';
+            item.appendChild(externalNote);
+        }
         const seq = Number(sequence) > 0 ? Math.floor(Number(sequence)) : 0;
         if (seq > 0) {
             const seqEl = agentUiEl('p', 'agent-approval-seq', '本次任务第 ' + seq + ' 次确认');

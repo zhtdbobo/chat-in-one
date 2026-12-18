@@ -286,7 +286,7 @@ describe('external run handler (L1)', () => {
         expect(terminalOf(event3.events).data.code).toBe('external_workspace_required');
     });
 
-    test('streams L1 text, records the run and never emits step/tool/approval events', async () => {
+    test('streams L2 text + structured step events, records the run', async () => {
         const exe = makeFakeExecutable('codex-run-happy');
         mockState.settings.externalEngines.codexCli = { executablePath: exe, enabled: true, selectedAt: 1 };
         mockState.workspaces = [{ id: 'ws-run', name: 'ws-run', path: tmpRoot }];
@@ -304,16 +304,17 @@ describe('external run handler (L1)', () => {
         expect(text).toBe('Hello from fake Codex');
         const agentEvents = event.events.filter(item => item.channel === 'agent-event').map(item => item.data);
         expect(agentEvents.some(item => item.type === 'agent-run-start' && item.backend === 'codex-cli' && item.maxSteps === null)).toBe(true);
-        expect(agentEvents.some(item => item.type === 'agent-step-start')).toBe(false);
+        expect(agentEvents.some(item => item.type === 'agent-step-start')).toBe(true);
+        expect(agentEvents.some(item => item.type === 'agent-step-end')).toBe(true);
         expect(agentEvents.some(item => item.type === 'agent-tool-call')).toBe(false);
         expect(agentEvents.some(item => item.type === 'agent-approval-request')).toBe(false);
-        expect(noticesOf(event.events).some(notice => notice.code === 'external_l1_notice')).toBe(true);
+        expect(noticesOf(event.events).some(notice => notice.code === 'external_l1_notice')).toBe(false);
         expect(noticesOf(event.events).some(notice => notice.code === 'external_backend_ready')).toBe(true);
         const runId = terminal.data.agentRunId;
         expect(runId).toBeTruthy();
         const info = require('../../src/js/main/agent/session').getDefaultRunStore().getRunInfo(runId);
         expect(info.header).toMatchObject({ backend: 'codex-cli' });
-        expect(info.header.external).toMatchObject({ backend: 'codex-cli', protocol: 'codex-app-server', level: 'l1' });
+        expect(info.header.external).toMatchObject({ backend: 'codex-cli', protocol: 'codex-app-server', level: 'l2' });
         expect(info.header.external.threadId).toBeTruthy();
         expect(info.status).toBe('completed');
     });
@@ -541,3 +542,86 @@ describe('v2.2 M1 security-review fixes (R1/R2/R3/R4/R5/R6/R7/R12/R13 + L5)', ()
         expect(info.status).toBe('error');
     });
 });
+
+describe('v2.2 M2 approval bridge through run.js', () => {
+    const waitFor = async (predicate, timeout = 15000) => {
+        const deadline = Date.now() + timeout;
+        while (Date.now() < deadline) { if (predicate()) return true; await new Promise(resolve => setTimeout(resolve, 20)); }
+        return false;
+    };
+    const makeRunEvent = () => { const events = []; return { events, reply: (channel, payload) => events.push({ channel, data: payload }) }; };
+    const terminalOfRun = events => events.find(item => item.channel === 'stream-end' || item.channel === 'stream-error');
+    const readLog = p => fs.readFileSync(p, 'utf8').split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+
+    test('command approval allow_once → agent-approval-request → Codex receives {decision:"accept"} → tool result ok', async () => {
+        const logPath = path.join(tmpRoot, 'approval-run-allow.log.jsonl');
+        const exe = makeFakeExecutable('codex-approval-allow', { scenario: 'approval-command', logFile: logPath });
+        mockState.settings.externalEngines.codexCli = { executablePath: exe, enabled: true, selectedAt: 1 };
+        mockState.workspaces = [{ id: 'ws-1', name: 'ws1', path: tmpRoot }];
+        const reg = require('../../src/js/main/agent/external/backendRegistry');
+        const spy = jest.spyOn(reg, 'mapPermissionMode').mockReturnValue({ mode: 'standard', downgraded: false, unsupportedFullAuto: false });
+        try {
+            const event = makeRunEvent();
+            const requestId = 'appr-allow-' + Date.now();
+            const pending = externalRun.handleExternalAgentRequest(event, {
+                requestId, chatId: requestId + '-chat', backend: 'codex-cli', workspaceId: 'ws-1',
+                permissionMode: 'standard', messages: [{ role: 'user', content: 'run a command' }]
+            });
+            await waitFor(() => event.events.some(i => i.channel === 'agent-event' && i.data.type === 'agent-approval-request'));
+            const request = event.events.find(i => i.channel === 'agent-event' && i.data.type === 'agent-approval-request').data;
+            expect(request).toMatchObject({ source: 'external', risk: 'command', title: '执行命令', callId: 'item_cmd_approval_1' });
+            expect(request.external).toMatchObject({ itemId: 'item_cmd_approval_1' });
+            const approvals = require('../../src/js/main/agent/approvals');
+            expect(approvals.resolveApproval({ requestId, approvalId: request.approvalId, decision: 'allow_once' })).toEqual({ ok: true });
+            await pending;
+            const terminal = terminalOfRun(event.events);
+            expect(terminal.channel).toBe('stream-end');
+            expect(terminal.data.finalText).toBe('Hello from fake Codex');
+            expect(event.events.some(i => i.channel === 'agent-event' && i.data.type === 'agent-tool-result' && i.data.status === 'ok')).toBe(true);
+            const log = readLog(logPath);
+            expect(log.find(e => e.kind === 'approval-response').decision).toBe('accept');
+            expect(log.some(e => e.kind === 'request' && e.method === 'thread/start' && e.params.approvalPolicy === 'on-request')).toBe(true);
+        } finally { spy.mockRestore(); }
+    });
+
+    test('command approval deny → Codex receives {decision:"decline"} and item denied', async () => {
+        const logPath = path.join(tmpRoot, 'approval-run-deny.log.jsonl');
+        const exe = makeFakeExecutable('codex-approval-deny', { scenario: 'approval-command', logFile: logPath });
+        mockState.settings.externalEngines.codexCli = { executablePath: exe, enabled: true, selectedAt: 1 };
+        mockState.workspaces = [{ id: 'ws-1', name: 'ws1', path: tmpRoot }];
+        const reg = require('../../src/js/main/agent/external/backendRegistry');
+        const spy = jest.spyOn(reg, 'mapPermissionMode').mockReturnValue({ mode: 'standard', downgraded: false, unsupportedFullAuto: false });
+        try {
+            const event = makeRunEvent();
+            const requestId = 'appr-deny-' + Date.now();
+            const pending = externalRun.handleExternalAgentRequest(event, {
+                requestId, chatId: requestId + '-chat', backend: 'codex-cli', workspaceId: 'ws-1',
+                permissionMode: 'standard', messages: [{ role: 'user', content: 'run a command' }]
+            });
+            await waitFor(() => event.events.some(i => i.channel === 'agent-event' && i.data.type === 'agent-approval-request'));
+            const request = event.events.find(i => i.channel === 'agent-event' && i.data.type === 'agent-approval-request').data;
+            require('../../src/js/main/agent/approvals').resolveApproval({ requestId, approvalId: request.approvalId, decision: 'deny' });
+            await pending;
+            const log = readLog(logPath);
+            expect(log.find(e => e.kind === 'approval-response').decision).toBe('decline');
+            expect(event.events.some(i => i.channel === 'agent-event' && i.data.type === 'agent-tool-result' && i.data.status === 'denied')).toBe(true);
+        } finally { spy.mockRestore(); }
+    });
+
+    test('readonly grade auto-declines a stray approval request without any card', async () => {
+        const logPath = path.join(tmpRoot, 'approval-run-ro.log.jsonl');
+        const exe = makeFakeExecutable('codex-approval-ro', { scenario: 'approval-command', logFile: logPath });
+        mockState.settings.externalEngines.codexCli = { executablePath: exe, enabled: true, selectedAt: 1 };
+        mockState.workspaces = [{ id: 'ws-1', name: 'ws1', path: tmpRoot }];
+        const event = makeRunEvent();
+        const requestId = 'appr-ro-' + Date.now();
+        await externalRun.handleExternalAgentRequest(event, {
+            requestId, chatId: requestId + '-chat', backend: 'codex-cli', workspaceId: 'ws-1',
+            permissionMode: 'readonly', messages: [{ role: 'user', content: 'x' }]
+        });
+        expect(event.events.some(i => i.channel === 'agent-event' && i.data.type === 'agent-approval-request')).toBe(false);
+        expect(event.events.some(i => i.channel === 'agent-event' && i.data.type === 'agent-notice' && i.data.code === 'external_approval_readonly_denied')).toBe(true);
+        expect(readLog(logPath).find(e => e.kind === 'approval-response').decision).toBe('decline');
+    });
+});
+

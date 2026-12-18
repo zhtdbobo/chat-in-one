@@ -18,14 +18,12 @@ const BACKENDS = Object.freeze({
         transport: 'stdio-jsonl',
         minVersion: MIN_CODEX_VERSION,
         args: CODEX_APP_SERVER_ARGS,
-        // M1 runs the L1 text-stream profile: no structured step/tool cards and
-        // no approval bridging yet (M2 adds L2). Declaring L1 keeps the UI
-        // honest instead of faking step cards.
-        level: 'l1',
+        // v2.2 M2: L2 structured events (eventMap) + approval bridge.
+        level: 'l2',
         capabilities: {
-            structuredEvents: false,
-            approvalBridge: false,
-            reasoningStream: false,
+            structuredEvents: true,
+            approvalBridge: true,
+            reasoningStream: true,
             threadResume: true,
             tools: true
         },

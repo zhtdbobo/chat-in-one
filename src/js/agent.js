@@ -933,8 +933,9 @@ const Agent = {
         if (!agent) return '';
         const parts = [];
         if (agent.backend && agent.backend !== 'builtin') {
-            // v2.2 M1: external engines have no model step budget.
-            parts.push(agent.external && agent.external.level === 'l1' ? '外部引擎 · L1' : '外部引擎');
+            // v2.2 M1: external engines have no model step budget. M2: L2 uses
+            // the product-facing "Codex" label; only an L1 downgrade stays L1.
+            parts.push(agent.external && agent.external.level === 'l1' ? '外部引擎 · L1' : 'Codex');
             if (request.phase) parts.push(request.phase);
             return parts.filter(Boolean).join(' · ');
         }

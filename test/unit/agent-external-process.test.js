@@ -38,15 +38,15 @@ afterAll(() => { try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } c
 beforeEach(() => { probe.clearProbeCache(); delete process.env.FAKE_CODEX_VERSION; });
 
 describe('backendRegistry', () => {
-    test('declares only codex-cli, with L1 capabilities and no full-auto', () => {
+    test('declares only codex-cli, with L2 capabilities and no full-auto', () => {
         const list = registry.listBackends();
         expect(list.map(b => b.id)).toEqual(['codex-cli']);
         const codex = list[0];
         expect(codex).toMatchObject({
             id: 'codex-cli', name: 'Codex CLI', protocol: 'codex-app-server',
-            minVersion: '0.147.0', level: 'l1'
+            minVersion: '0.147.0', level: 'l2'
         });
-        expect(codex.capabilities).toMatchObject({ structuredEvents: false, approvalBridge: false });
+        expect(codex.capabilities).toMatchObject({ structuredEvents: true, approvalBridge: true });
         expect(codex.permissionModes).toEqual(['readonly']);
         expect(registry.CODEX_APP_SERVER_ARGS).toEqual(['app-server', '--listen', 'stdio://']);
     });

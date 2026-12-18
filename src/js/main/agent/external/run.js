@@ -15,6 +15,8 @@ const loopRuntime = require('../loop');
 const registry = require('./backendRegistry');
 const probe = require('./probe');
 const { createCodexAppServer } = require('./codexAppServer');
+const { createEventMap } = require('./eventMap');
+const { createApprovalBridge } = require('./approvalBridge');
 
 const MAX_EXTERNAL_RUNS = Number(process.env.CHAT_IN_ONE_EXTERNAL_MAX_RUNS) > 0
     ? Math.min(5, Math.max(1, Math.floor(Number(process.env.CHAT_IN_ONE_EXTERNAL_MAX_RUNS))))
@@ -102,6 +104,24 @@ function sanitizeModelInput(value) {
 
 // Previous codex thread for this chat, only when created in the same workspace
 // (the authoritative source is the run header, not the chat-level cache).
+function findPreviousUsageBaseline(chatId, workspaceId, runStore) {
+    if (!chatId) return null;
+    try {
+        for (const entry of runStore.listRuns({ chatId })) {
+            const info = runStore.getRunInfo(entry.runId);
+            if (!info || !info.header) continue;
+            if (info.header.backend !== registry.CODEX_CLI) continue;
+            const external = info.header.external;
+            if (!external || !external.threadId) continue;
+            const runWorkspaceId = info.header.workspace && info.header.workspace.id;
+            if (workspaceId && runWorkspaceId !== workspaceId) continue;
+            const usage = info.end && info.end.usageTotal;
+            return usage && typeof usage === 'object' ? usage : null;
+        }
+    } catch (_) { /* ignore */ }
+    return null;
+}
+
 function findPreviousThread(chatId, workspaceId, runStore) {
     if (!chatId) return null;
     try {
@@ -170,6 +190,8 @@ async function handleExternalAgentRequest(event, requestData = {}) {
     let fatalError = null; // R6/R7: protocol/process fatal failure (not a user cancel)
     let badLineCount = 0;
     let turnStarted = false;
+    let eventMap = null;
+    let approvalBridge = null;
 
     const sanitize = text => sanitizeErrorText(text, executablePath, resolved?.workspace?.path || '');
 
@@ -355,11 +377,30 @@ async function handleExternalAgentRequest(event, requestData = {}) {
 
         const policy = registry.codexPolicyFor(permissionMode);
         threadId = previousThreadId || null;
-        let turnId = null;
-        let turnCompleted = false;
-        let turnStatus = null;
-        let turnError = null;
         let wakeWait = null;
+
+        // v2.2 M2: L2 structured event map (shared itemCache) + approval bridge.
+        eventMap = createEventMap({
+            emitter,
+            getRunId: () => (run ? run.runId : null),
+            appendRecord: record => { if (run) { try { runStore.appendRecord(run.runId, record); } catch (_) { /* ignore */ } } },
+            workspace: { id: resolved.workspace.id, name: resolved.workspace.name, path: resolved.workspace.path },
+            emitNotice: (code, message, level) => emitNotice(code, message, level || 'warn'),
+            onTurnCompleted: () => { if (wakeWait) wakeWait(); },
+            // AC-15: usage is the delta against the previous same-thread run.
+            usageBaseline: previousThreadId ? findPreviousUsageBaseline(chatId, workspaceId, runStore) : null
+        });
+        approvalBridge = createApprovalBridge({
+            emitter,
+            requestId,
+            workspace: { id: resolved.workspace.id, name: resolved.workspace.name, path: resolved.workspace.path },
+            itemCache: eventMap.getItemCache(),
+            getRunId: () => (run ? run.runId : null),
+            getPermissionMode: () => permissionMode,
+            appendRecord: record => { if (run) { try { runStore.appendRecord(run.runId, record); } catch (_) { /* ignore */ } } },
+            emitNotice: (code, message, level) => emitNotice(code, message, level || 'warn'),
+            onDecision: (callId, decision) => eventMap.handleApprovalDecision(callId, decision)
+        });
 
         throwIfAborted();
         server = createCodexAppServer({
@@ -379,26 +420,7 @@ async function handleExternalAgentRequest(event, requestData = {}) {
             },
             onNotification: (method, params) => {
                 resetIdleTimer();
-                if (method === 'item/agentMessage/delta') {
-                    const delta = params && typeof params.delta === 'string' ? params.delta : '';
-                    if (delta) {
-                        assistantText += delta;
-                        emitter.emitText('stream-chunk', { content: delta, step: 1 });
-                    }
-                    return;
-                }
-                if (method === 'turn/started' && params && params.turn && params.turn.id) {
-                    turnId = String(params.turn.id).slice(0, MAX_THREAD_ID_LENGTH);
-                    return;
-                }
-                if (method === 'turn/completed') {
-                    if (params && params.turn && params.turn.id) turnId = String(params.turn.id).slice(0, MAX_THREAD_ID_LENGTH);
-                    turnCompleted = true;
-                    turnStatus = params && params.turn && params.turn.status ? params.turn.status : 'completed';
-                    if (params && params.turn && params.turn.error) turnError = params.turn.error;
-                    if (wakeWait) wakeWait();
-                    return;
-                }
+                if (eventMap.handleNotification(method, params)) return;
                 if (method === 'thread/started' && params && params.thread && params.thread.id) {
                     threadId = String(params.thread.id).slice(0, MAX_THREAD_ID_LENGTH);
                     return;
@@ -410,11 +432,7 @@ async function handleExternalAgentRequest(event, requestData = {}) {
                     emitNotice(method === 'configWarning' ? 'external_config_warning' : 'external_engine_notice', message, 'warn');
                 }
             },
-            onServerRequest: (method) => {
-                // L1 has no approval UI: refuse everything the engine asks for.
-                emitNotice('external_approval_unsupported', '外部引擎请求了需要审批的操作，当前版本不支持透传，已自动拒绝（' + truncateNotice(method) + '）。', 'warn');
-                return { error: { code: -32601, message: 'chat-in-one external L1 does not support ' + method } };
-            },
+            onServerRequest: (method, params) => approvalBridge.handleServerRequest(method, params),
             onProtocolError: error => failFatal('external_protocol_error', '外部引擎协议错误：' + (error?.message || error)),
             onProcessError: error => {
                 if (error && error.code === 'external_protocol_line_too_long') {
@@ -481,9 +499,7 @@ async function handleExternalAgentRequest(event, requestData = {}) {
             }
         });
         controller.runId = run.runId;
-        runStore.appendRecord(run.runId, { type: 'step-start', step: 1 });
         emitNotice('external_backend_ready', '外部引擎已就绪：' + backend.name + ' ' + (probeResult.version || ''), 'info', { threadId, startedWith });
-        emitNotice('external_l1_notice', '外部引擎自行管理工具与权限，本客户端不展示其步骤与审批。', 'warn');
         emitter.emit('agent-run-start', {
             runId: run.runId,
             workspace: { id: resolved.workspace.id, name: resolved.workspace.name, path: resolved.workspace.path },
@@ -502,11 +518,11 @@ async function handleExternalAgentRequest(event, requestData = {}) {
             sandboxPolicy: policy.sandboxPolicy
         });
         turnStarted = true;
-        if (turnResult && turnResult.turn && turnResult.turn.id) turnId = String(turnResult.turn.id).slice(0, MAX_THREAD_ID_LENGTH);
+        if (turnResult && turnResult.turn && turnResult.turn.id) eventMap.setTurnId(turnResult.turn.id);
 
         // Wait for the turn terminal notification, process exit, or cancel.
         await new Promise(resolve => {
-            if (turnCompleted || controller.signal.aborted) { resolve(); return; }
+            if (eventMap.state.turnCompleted || controller.signal.aborted) { resolve(); return; }
             let settled = false;
             const finish = () => { if (settled) return; settled = true; wakeWait = null; resolve(); };
             wakeWait = finish;
@@ -516,34 +532,50 @@ async function handleExternalAgentRequest(event, requestData = {}) {
         clearIdleTimer();
         emitter.flush();
 
+        const em = eventMap.state;
+        assistantText = em.assistantText;
+        if (em.turnId) externalMeta = { ...(externalMeta || {}), turnId: em.turnId };
+
         if (fatalError) {
+            try { require('../approvals').cancelRunApprovals(requestId); } catch (_) { /* ignore */ }
+            eventMap.emitStepEnd('error');
+            eventMap.ensureAssistantRecord(assistantText);
             emitTerminalError(fatalError.code, fatalError.message);
         } else if (cancelled || controller.signal.aborted) {
             terminalStatus = 'cancelled';
+            try { require('../approvals').cancelRunApprovals(requestId); } catch (_) { /* ignore */ }
             // Real codex requires threadId + turnId for turn/interrupt; without a
             // turn id there is nothing to interrupt (closing the process is enough).
-            if (turnId) await server.interruptTurn({ threadId, turnId });
-            recordAssistant(runStore, run.runId, assistantText);
-            try { runStore.appendRecord(run.runId, { type: 'step-end', step: 1, finishReason: 'interrupted', toolCallCount: 0 }); } catch (_) { /* ignore */ }
+            if (em.turnId) await server.interruptTurn({ threadId, turnId: em.turnId });
+            eventMap.emitStepEnd('interrupted');
+            eventMap.ensureAssistantRecord(assistantText);
             emitTerminalEnd({ cancelled: true });
-        } else if (turnCompleted && turnStatus === 'completed') {
+        } else if (em.turnCompleted && em.turnStatus === 'completed') {
             terminalStatus = 'completed';
-            recordAssistant(runStore, run.runId, assistantText);
-            try { runStore.appendRecord(run.runId, { type: 'step-end', step: 1, finishReason: 'stop', toolCallCount: 0 }); } catch (_) { /* ignore */ }
-            emitTerminalEnd({ finalText: assistantText });
-        } else if (turnCompleted && turnStatus === 'interrupted') {
+            eventMap.emitStepEnd('stop');
+            eventMap.ensureAssistantRecord(assistantText);
+            emitTerminalEnd({ finalText: assistantText, ...(em.usageTotal ? { usageTotal: em.usageTotal } : {}) });
+        } else if (em.turnCompleted && em.turnStatus === 'interrupted') {
             terminalStatus = 'cancelled';
+            eventMap.emitStepEnd('interrupted');
+            eventMap.ensureAssistantRecord(assistantText);
             emitTerminalEnd({ cancelled: true });
-        } else if (turnCompleted && turnStatus === 'failed') {
-            emitTerminalError('external_turn_failed', (turnError && (turnError.message || turnError.codexErrorInfo)) || '外部引擎执行失败');
+        } else if (em.turnCompleted && em.turnStatus === 'failed') {
+            eventMap.emitStepEnd('error');
+            eventMap.ensureAssistantRecord(assistantText);
+            emitTerminalError('external_turn_failed', (em.turnError && (em.turnError.message || em.turnError.codexErrorInfo)) || '外部引擎执行失败');
         } else if (server.exitInfo) {
+            eventMap.emitStepEnd('error');
             emitTerminalError('external_process_exited', '外部引擎进程提前退出（code=' + server.exitInfo.code + '）。');
         } else {
+            eventMap.emitStepEnd('error');
             emitTerminalError('external_timeout', '外部引擎未返回终态。');
         }
     } catch (error) {
         clearIdleTimer();
         emitter.flush();
+        if (eventMap) assistantText = eventMap.state.assistantText;
+        try { require('../approvals').cancelRunApprovals(requestId); } catch (_) { /* ignore */ }
         if (fatalError) {
             ensureEarlyRun();
             emitTerminalError(fatalError.code, fatalError.message);
@@ -556,6 +588,7 @@ async function handleExternalAgentRequest(event, requestData = {}) {
         }
     } finally {
         clearIdleTimer();
+        if (eventMap) assistantText = eventMap.state.assistantText;
         if (server) {
             try { await server.close(EXIT_GRACE_MS); } catch (_) {
                 try { await server.killTree(); } catch (__) { /* ignore */ }
@@ -573,7 +606,8 @@ async function handleExternalAgentRequest(event, requestData = {}) {
                 runStore.finishRun(run.runId, {
                     status: terminalStatus || 'error',
                     ...(terminalError ? { error: terminalError } : {}),
-                    ...(assistantText ? { finalText: assistantText } : {})
+                    ...(assistantText ? { finalText: assistantText } : {}),
+                    ...(eventMap && eventMap.state.usageTotal ? { usageTotal: eventMap.state.usageTotal } : {})
                 });
             } catch (error) { console.error('Failed to finish external run:', error?.message || error); }
         }

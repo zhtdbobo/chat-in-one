@@ -317,6 +317,14 @@ function buildRunSummary(parsed, runId) {
         stepCount: steps.length,
         toolCallCount: countSummaryCalls(steps),
         permissionMode: header.permissionMode || 'standard',
+        ...(header.backend && header.backend !== 'builtin' ? { backend: header.backend } : {}),
+        ...(header.external && typeof header.external === 'object' ? {
+            external: {
+                ...(header.external.threadId ? { threadId: String(header.external.threadId).slice(0, 200) } : {}),
+                ...(header.external.model ? { model: String(header.external.model).slice(0, 200) } : {}),
+                ...(header.external.level ? { level: String(header.external.level).slice(0, 8) } : {})
+            }
+        } : {}),
         ...(usageTotal ? { usageTotal } : {}),
         steps: bounded.steps,
         ...(bounded.truncated ? { stepsTruncated: true } : {})
