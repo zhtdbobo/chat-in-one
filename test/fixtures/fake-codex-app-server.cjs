@@ -36,6 +36,11 @@ function handle(message) {
     if (!hasId) { log({ kind: 'notification', method }); return; }
 
     if (method === 'initialize') {
+        if (scenario === 'fail-init') {
+            send({ id: message.id, error: { code: -32600, message: 'initialize rejected by fake' } });
+            return;
+        }
+        if (scenario === 'hang-init') return; // never replies to initialize
         reply(message.id, { userAgent: 'fake-codex/0.147.0', platformOs: process.platform, codexHome: '/fake/codex-home' });
         return;
     }
@@ -58,6 +63,10 @@ function handle(message) {
         notify('turn/started', { threadId, turn: { id: turnId } });
         if (scenario === 'crash') { setTimeout(() => process.exit(3), 20); return; }
         if (scenario === 'hang') return; // never sends anything else
+        if (scenario === 'bad-lines') {
+            for (let i = 0; i < 30; i += 1) { try { process.stdout.write('not-json-line-' + i + '\n'); } catch (_) { /* ignore */ } }
+            return;
+        }
         const deltas = ['Hello', ' from', ' fake', ' Codex'];
         let index = 0;
         const push = () => {

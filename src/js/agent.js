@@ -1258,6 +1258,17 @@ const Agent = {
             ? summary.agent
             : { runId, status: result.status || 'completed', stepCount: 0, toolCallCount: 0, steps: [] };
         if (!agent.runId) agent.runId = runId;
+        // L3: restored external runs keep their engine markers for rendering.
+        if (header.backend && header.backend !== 'builtin') {
+            if (!agent.backend) agent.backend = header.backend;
+            if (!agent.external && header.external && typeof header.external === 'object') {
+                agent.external = {
+                    ...(header.external.threadId ? { threadId: String(header.external.threadId).slice(0, 200) } : {}),
+                    ...(header.external.model ? { model: String(header.external.model).slice(0, 200) } : {}),
+                    ...(header.external.level ? { level: String(header.external.level).slice(0, 8) } : {})
+                };
+            }
+        }
         const finalText = typeof summary.finalText === 'string' ? summary.finalText : '';
         const records = Array.isArray(result.records) ? result.records : [];
         const end = [...records].reverse().find(record => record && record.type === 'run-end');
@@ -1291,6 +1302,9 @@ const Agent = {
         const pending = this.continuePendingSet();
         for (const run of runs) {
             if (!run || run.status !== 'interrupted') continue;
+            // R10: external runs do not support "continue execution" (no safe
+            // replay of engine-side state); never surface them in recovery.
+            if (run.backend && run.backend !== 'builtin') continue;
             if (continued.has(run.runId) || dismissed.has(run.runId) || pending.has(run.runId)) continue;
             if (!(state.chats || []).some(chat => chat && chat.id === run.chatId)) continue;
             if (!map.has(run.chatId)) map.set(run.chatId, []);
@@ -1358,7 +1372,9 @@ const Agent = {
     getRecoveryInfo(chatId) {
         const chat = chatId ? (state.chats || []).find(item => item && item.id === chatId) : this.currentChat();
         if (!chat) return null;
-        const runs = (Array.isArray(state.agentRunList) ? state.agentRunList : []).filter(run => run && run.chatId === chat.id);
+        // R10: external runs are excluded from recovery / continue flows.
+        const runs = (Array.isArray(state.agentRunList) ? state.agentRunList : [])
+            .filter(run => run && run.chatId === chat.id && (!run.backend || run.backend === 'builtin'));
         const continued = new Set(runs.filter(run => run.continuationOf).map(run => run.continuationOf));
         const dismissed = this.recoverySet();
         const pending = this.continuePendingSet();
@@ -1421,6 +1437,11 @@ const Agent = {
         if (!chat) return { ok: false, error: '没有当前对话' };
         if (chat.legacyComparison) return { ok: false, error: '旧模型对比记录为只读，无法继续执行。' };
         const summary = state.agentRuns && state.agentRuns[key];
+        // R10: external engine runs cannot be "continued" — re-sending the last
+        // user message would replay the task. Ask the user to send a new message.
+        if ((chat.backend === 'codex-cli') || (summary && summary.backend && summary.backend !== 'builtin')) {
+            return { ok: false, code: 'external_continue_unsupported', error: '外部引擎对话不支持继续执行，请直接发送新消息。' };
+        }
         if (summary) {
             if (summary.chatId && summary.chatId !== chat.id) return { ok: false, error: '该运行不属于当前对话。' };
             if (summary.status === 'running') return { ok: false, error: '该任务仍在执行中。' };

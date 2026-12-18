@@ -5,6 +5,7 @@
 // builtin loop, so the renderer needs no new channel.
 'use strict';
 
+const path = require('node:path');
 const { getStore } = require('../../store');
 const { createAgentEmitter } = require('../events');
 const { getDefaultRunStore } = require('../session');
@@ -24,8 +25,11 @@ const IDLE_TIMEOUT_MS = (() => {
     return configured > 0 && Number.isFinite(configured) ? configured : 180000;
 })();
 const MAX_NOTICE_TEXT = 600;
+const MAX_CONSECUTIVE_BAD_LINES = 20; // R6
+const MAX_MODEL_LENGTH = 100; // S4
+const MAX_THREAD_ID_LENGTH = 200; // S4
 
-const activeExternalRuns = new Map(); // controller -> { controller, close }
+const activeExternalRuns = new Map(); // controller -> { controller }
 
 function getActiveExternalRunCount() {
     return activeExternalRuns.size;
@@ -42,9 +46,58 @@ function readExternalEngineSettings() {
     }
 }
 
+// R2/L8: main-process view of the stored chat's backend (authoritative).
+// Returns { found, backend } — `backend` is 'codex-cli' only for external chats.
+function readStoredChatBackend(chatId) {
+    if (typeof chatId !== 'string' || !chatId) return { found: false, backend: 'builtin' };
+    try {
+        const chats = getStore()?.get('chats');
+        if (!Array.isArray(chats)) return { found: false, backend: 'builtin' };
+        const chat = chats.find(item => item && item.id === chatId);
+        if (!chat) return { found: false, backend: 'builtin' };
+        return { found: true, backend: chat.backend === registry.CODEX_CLI ? registry.CODEX_CLI : 'builtin' };
+    } catch (_) {
+        return { found: false, backend: 'builtin' };
+    }
+}
+
 function truncateNotice(text) {
-    const value = String(text == null ? '' : text).replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+    // S5: strip C0 controls and line/paragraph separators (U+2028/U+2029).
+    const value = String(text == null ? '' : text).replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, ' ').trim();
     return value.length > MAX_NOTICE_TEXT ? value.slice(0, MAX_NOTICE_TEXT) + '…' : value;
+}
+
+// R13: never leak the configured executable path (or the user's home dir)
+// into renderer-visible notices / stream-error text / run records.
+function sanitizeErrorText(text, executablePath = '', workspacePath = '') {
+    let out = String(text == null ? '' : text);
+    if (executablePath) {
+        const variants = new Set([executablePath, executablePath.replace(/\\/g, '/'), executablePath.replace(/\//g, '\\')]);
+        for (const variant of variants) {
+            if (variant && variant.length > 3) out = out.split(variant).join('<external-engine>');
+        }
+        try {
+            const dir = path.dirname(executablePath);
+            const normalizedDir = dir.replace(/[\\/]+$/, '');
+            const workspace = String(workspacePath || '').replace(/[\\/]+$/, '');
+            const dirIsWorkspaceOrAncestor = !!workspace && !!normalizedDir && (
+                workspace.toLowerCase() === normalizedDir.toLowerCase()
+                || workspace.toLowerCase().startsWith(normalizedDir.toLowerCase() + path.sep)
+            );
+            if (normalizedDir && normalizedDir.length > 3 && !dirIsWorkspaceOrAncestor) {
+                out = out.split(normalizedDir).join('<external-engine>');
+                out = out.split(normalizedDir.replace(/\\/g, '/')).join('<external-engine>');
+            }
+        } catch (_) { /* ignore */ }
+    }
+    out = out.replace(/[A-Za-z]:\\Users\\[^\\\s"']+/gi, '%USERPROFILE%');
+    out = out.replace(/[A-Za-z]:\/Users\/[^/\s"']+/gi, '%USERPROFILE%');
+    return out;
+}
+
+function sanitizeModelInput(value) {
+    if (typeof value !== 'string' || !value) return '';
+    return value.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, '').trim().slice(0, MAX_MODEL_LENGTH);
 }
 
 // Previous codex thread for this chat, only when created in the same workspace
@@ -96,6 +149,8 @@ async function handleExternalAgentRequest(event, requestData = {}) {
     let server = null;
     let releaseShutdown = () => {};
     let controllerAcquired = false;
+    let workspaceAcquired = false;
+    let workspaceRunToken = null;
     let terminalStatus = null;
     let terminalError = null;
     let endEmitted = false;
@@ -103,9 +158,23 @@ async function handleExternalAgentRequest(event, requestData = {}) {
     let externalMeta = null;
     let idleTimer = null;
     let cancelled = false;
+    // Hoisted so early failures and the catch block can still record a run
+    // (L5) and sanitize errors (R13).
+    let backend = null;
+    let resolved = null;
+    let permissionMode = null;
+    let probeResult = null;
+    let executablePath = '';
+    let threadId = null;
+    let startedWith = null;
+    let fatalError = null; // R6/R7: protocol/process fatal failure (not a user cancel)
+    let badLineCount = 0;
+    let turnStarted = false;
+
+    const sanitize = text => sanitizeErrorText(text, executablePath, resolved?.workspace?.path || '');
 
     const emitNotice = (code, message, level = 'warn', extra = {}) => {
-        const notice = { level, code, message: truncateNotice(message), ...extra };
+        const notice = { level, code, message: sanitize(truncateNotice(message)), ...extra };
         emitter.emit('agent-notice', notice);
         if (run) { try { runStore.appendRecord(run.runId, { type: 'notice', ...notice }); } catch (_) { /* ignore */ } }
     };
@@ -114,7 +183,7 @@ async function handleExternalAgentRequest(event, requestData = {}) {
         if (endEmitted) return;
         endEmitted = true;
         terminalStatus = 'error';
-        terminalError = truncateNotice(message);
+        terminalError = sanitize(truncateNotice(message));
         emitter.emit('stream-error', {
             error: terminalError,
             code,
@@ -135,6 +204,21 @@ async function handleExternalAgentRequest(event, requestData = {}) {
         });
     };
 
+    // R6: a protocol/process failure ends the run with an explicit error (not
+    // a silent notice + idle timeout). Abort unblocks any pending RPC/wait.
+    const failFatal = (code, message) => {
+        if (!fatalError) fatalError = { code, message: sanitize(message) };
+        try { controller.abort(); } catch (_) { /* ignore */ }
+    };
+
+    // R7: check for cancellation at every async boundary before spawning or
+    // sending another request to the engine.
+    const throwIfAborted = () => {
+        if (controller.signal.aborted) {
+            throw Object.assign(new Error('external_cancelled'), { code: 'external_cancelled' });
+        }
+    };
+
     const clearIdleTimer = () => { if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; } };
     const resetIdleTimer = () => {
         clearIdleTimer();
@@ -147,28 +231,62 @@ async function handleExternalAgentRequest(event, requestData = {}) {
         if (typeof idleTimer.unref === 'function') idleTimer.unref();
     };
 
+    // L5: early failures (initialize / thread/start) still get a run record so
+    // the failure is visible in run history and attached to the error message.
+    const ensureEarlyRun = () => {
+        if (run || !backend || !resolved || !resolved.workspace || !permissionMode || !probeResult) return;
+        try {
+            run = runStore.createRun({
+                chatId, requestId, providerId: providerId || '', modelName: modelName || '',
+                workspace: { id: resolved.workspace.id, name: resolved.workspace.name, path: resolved.workspace.path },
+                startedAt: Date.now(), maxSteps: 1, mode: 'agent', permissionMode,
+                backend: registry.CODEX_CLI,
+                external: {
+                    backend: registry.CODEX_CLI, protocol: backend.protocol,
+                    threadId: threadId ? String(threadId).slice(0, MAX_THREAD_ID_LENGTH) : '',
+                    model: sanitizeModelInput(data.model),
+                    backendVersion: probeResult?.version || '',
+                    level: backend.level, startedWith: startedWith || 'thread/start'
+                }
+            });
+            controller.runId = run.runId;
+        } catch (_) { run = null; }
+    };
+
     try {
         // --- validation (no process is spawned until all of this passes) ---
-        const backend = registry.getBackend(backendId);
+        backend = registry.getBackend(backendId);
         if (!backend) {
             emitTerminalError('external_backend_invalid', '未知的外部引擎：' + String(backendId || ''));
+            return;
+        }
+        // R2: the stored chat's backend is authoritative for an existing chat.
+        // A builtin chat can never trigger an external process via a forged
+        // request (and ipc.js routes external chats back to the external handler).
+        const storedChat = readStoredChatBackend(chatId);
+        if (storedChat.found && storedChat.backend !== registry.CODEX_CLI) {
+            emitTerminalError('external_backend_mismatch', '该对话当前不是外部引擎对话，已拒绝启动外部引擎。');
             return;
         }
         const engineSettings = readExternalEngineSettings();
         const codex = engineSettings.codexCli || {};
         const configured = typeof codex.executablePath === 'string' && !!codex.executablePath;
         const enabled = codex.enabled === true;
+        executablePath = configured ? codex.executablePath : '';
         const workspaceId = typeof data.workspaceId === 'string' ? data.workspaceId : '';
         const selection = registry.validateSelection({ backendId, enabled, configured, workspaceId });
         if (!selection.ok) {
             emitTerminalError(selection.code, selection.error);
             return;
         }
-        const resolved = workspaces.resolveWorkspace(workspaceId);
+        resolved = workspaces.resolveWorkspace(workspaceId);
         if (!resolved || !resolved.workspace) {
             emitTerminalError('external_workspace_required', '外部引擎需要可用的工作区目录：' + (resolved?.error || '工作区不可用'));
             return;
         }
+        // R1: reserve the concurrency slot and the chat controller before the
+        // first await (probe/spawn), so N concurrent requests cannot all pass
+        // the limit check during the probe/initialize window.
         if (getActiveExternalRunCount() >= MAX_EXTERNAL_RUNS) {
             emitTerminalError('external_too_many_runs', '同时运行的外部引擎任务过多（上限 ' + MAX_EXTERNAL_RUNS + '），请稍后重试。');
             return;
@@ -178,21 +296,50 @@ async function handleExternalAgentRequest(event, requestData = {}) {
             return;
         }
         controllerAcquired = true;
+        activeExternalRuns.set(controller, { controller });
+        // B1 + R1: register the shutdown hook together with the reservation so
+        // a quit/stop during probe/initialize still aborts this controller
+        // (server may be null until the app-server is spawned).
+        releaseShutdown = loopRuntime.registerExternalRunShutdown(() => {
+            cancelled = true;
+            try { controller.abort(); } catch (_) { /* ignore */ }
+            if (!server) return;
+            // The quit budget is ~1.5s: kill the tree directly instead of
+            // waiting for turn/interrupt + a graceful exit.
+            try { server.client.close('app-quit'); } catch (_) { /* ignore */ }
+            return Promise.resolve(server.killTree()).catch(() => {});
+        });
+        // R9: mark the workspace busy so removeWorkspace is refused mid-run.
+        workspaceRunToken = 'external:' + String(requestId || chatId || controller.chatId || 'run');
+        try { workspaces.acquireWorkspace(workspaceId, workspaceRunToken); workspaceAcquired = true; } catch (_) { workspaceAcquired = false; }
 
-        // --- permission mapping: external never gets full-auto ---
-        const requestedMode = data.permissionMode ?? permissionState.getPermissionState(chatId).mode;
-        const mapped = registry.mapPermissionMode(backendId, requestedMode);
-        const permissionMode = mapped.mode;
-        if (mapped.unsupportedFullAuto) {
+        // --- permission mapping: external never gets full-auto, and the
+        // renderer can never widen the main-process authoritative grade (R3) ---
+        const authoritative = permissionState.getEffectiveAuthoritativeState(chatId, workspaceId);
+        const requestedRaw = typeof data.permissionMode === 'string' && permissionState.MODES.includes(data.permissionMode)
+            ? data.permissionMode : authoritative.mode;
+        const stricterMode = permissionState.stricterPermissionMode(authoritative.mode, requestedRaw);
+        const mapped = registry.mapPermissionMode(backendId, stricterMode);
+        permissionMode = mapped.mode;
+        if (requestedRaw === 'full-auto' || mapped.unsupportedFullAuto) {
             emitNotice('external_full_auto_unsupported', '外部引擎不支持全自动权限，本次已按' + (permissionMode === 'readonly' ? '只读' : '标准') + '权限运行。', 'warn');
         } else if (mapped.unsupportedMode) {
             emitNotice('external_mode_downgraded', '外部引擎当前仅开放只读权限，本次已按只读权限运行。', 'warn');
         }
+        if (stricterMode !== requestedRaw && requestedRaw !== 'full-auto') {
+            emitNotice('external_permission_clamped', '权限档已按主进程更严格的设置运行（' + (stricterMode === 'readonly' ? '只读' : stricterMode === 'standard' ? '标准' : '全自动') + '）。', 'warn');
+        }
 
+        // S1: reject an empty user message before probing/spawning anything.
+        const userText = extractUserText(data.messages);
+        if (!userText) throw Object.assign(new Error('外部引擎请求缺少用户消息'), { code: 'external_invalid_request' });
+
+        throwIfAborted();
         // --- probe (cached 60s; no spawn of the app-server yet) ---
-        const probeResult = await probe.probeExternalBackend(backendId, {
+        probeResult = await probe.probeExternalBackend(backendId, {
             settings: { ...engineSettings, codexCli: { ...codex, enabled } }
         });
+        throwIfAborted();
         if (!probeResult.available) {
             emitTerminalError('external_unavailable', '外部引擎不可用：' + (probeResult.reason || 'unknown'));
             return;
@@ -203,20 +350,33 @@ async function handleExternalAgentRequest(event, requestData = {}) {
 
         // --- run + process lifecycle ---
         const previousThreadId = findPreviousThread(chatId, workspaceId, runStore);
-        let startedWith = previousThreadId ? 'thread/resume' : 'thread/start';
+        startedWith = previousThreadId ? 'thread/resume' : 'thread/start';
         controller.runId = null;
 
         const policy = registry.codexPolicyFor(permissionMode);
-        let threadId = previousThreadId || null;
+        threadId = previousThreadId || null;
         let turnId = null;
         let turnCompleted = false;
         let turnStatus = null;
         let turnError = null;
         let wakeWait = null;
 
+        throwIfAborted();
         server = createCodexAppServer({
-            executablePath: codex.executablePath,
+            executablePath,
             cwd: resolved.workspace.path,
+            onMessage: () => { badLineCount = 0; },
+            onBadLine: () => {
+                // R6: tolerate isolated garbage lines, but a stream of them is
+                // a protocol failure — fail the run instead of hanging.
+                badLineCount += 1;
+                if (badLineCount === 1) {
+                    emitNotice('external_protocol_bad_line', '外部引擎输出了无法解析的数据行，已忽略并继续。', 'warn');
+                }
+                if (badLineCount >= MAX_CONSECUTIVE_BAD_LINES) {
+                    failFatal('external_protocol_error', '外部引擎连续输出无法解析的数据，已终止本次任务。');
+                }
+            },
             onNotification: (method, params) => {
                 resetIdleTimer();
                 if (method === 'item/agentMessage/delta') {
@@ -228,11 +388,11 @@ async function handleExternalAgentRequest(event, requestData = {}) {
                     return;
                 }
                 if (method === 'turn/started' && params && params.turn && params.turn.id) {
-                    turnId = String(params.turn.id);
+                    turnId = String(params.turn.id).slice(0, MAX_THREAD_ID_LENGTH);
                     return;
                 }
                 if (method === 'turn/completed') {
-                    if (params && params.turn && params.turn.id) turnId = String(params.turn.id);
+                    if (params && params.turn && params.turn.id) turnId = String(params.turn.id).slice(0, MAX_THREAD_ID_LENGTH);
                     turnCompleted = true;
                     turnStatus = params && params.turn && params.turn.status ? params.turn.status : 'completed';
                     if (params && params.turn && params.turn.error) turnError = params.turn.error;
@@ -240,11 +400,13 @@ async function handleExternalAgentRequest(event, requestData = {}) {
                     return;
                 }
                 if (method === 'thread/started' && params && params.thread && params.thread.id) {
-                    threadId = String(params.thread.id);
+                    threadId = String(params.thread.id).slice(0, MAX_THREAD_ID_LENGTH);
                     return;
                 }
                 if (method === 'error' || method === 'warning' || method === 'configWarning') {
-                    const message = (params && (params.message || (params.error && params.error.message))) || method;
+                    const message = method === 'configWarning'
+                        ? (params && (params.summary || params.message)) || method
+                        : ((params && (params.message || (params.error && params.error.message))) || method);
                     emitNotice(method === 'configWarning' ? 'external_config_warning' : 'external_engine_notice', message, 'warn');
                 }
             },
@@ -253,46 +415,54 @@ async function handleExternalAgentRequest(event, requestData = {}) {
                 emitNotice('external_approval_unsupported', '外部引擎请求了需要审批的操作，当前版本不支持透传，已自动拒绝（' + truncateNotice(method) + '）。', 'warn');
                 return { error: { code: -32601, message: 'chat-in-one external L1 does not support ' + method } };
             },
-            onProtocolError: error => emitNotice('external_protocol_error', '外部引擎协议错误：' + (error?.message || error), 'warn'),
-            onProcessError: error => emitNotice('external_process_error', '外部引擎进程错误：' + (error?.message || error), 'warn')
+            onProtocolError: error => failFatal('external_protocol_error', '外部引擎协议错误：' + (error?.message || error)),
+            onProcessError: error => {
+                if (error && error.code === 'external_protocol_line_too_long') {
+                    failFatal('external_protocol_error', '外部引擎输出超过单行上限，已终止本次任务。');
+                } else {
+                    failFatal('external_process_error', '外部引擎进程错误：' + (error?.message || error));
+                }
+            }
         });
-        activeExternalRuns.set(controller, { controller, close: () => server.close(EXIT_GRACE_MS) });
-        releaseShutdown = loopRuntime.registerExternalRunShutdown(() => {
-            cancelled = true;
-            try { controller.abort(); } catch (_) { /* ignore */ }
-            // B1: the shutdown hook must finish the teardown itself (bounded),
-            // so before-quit never leaves the child process tree running. The
-            // quit budget is ~1.5s, so kill the tree directly instead of
-            // waiting for turn/interrupt + a graceful exit.
-            try { server.client.close('app-quit'); } catch (_) { /* ignore */ }
-            return Promise.resolve(server.killTree()).catch(() => {});
-        });
+        // R7: if the user cancels while initialize/thread is pending, unblock
+        // the pending RPC immediately so no turn is ever started.
+        controller.signal.addEventListener('abort', () => {
+            if (!turnStarted) {
+                try { server.client.close('cancelled'); } catch (_) { /* ignore */ }
+            }
+        }, { once: true });
 
         emitter.emit('stream-start');
         resetIdleTimer();
 
+        throwIfAborted();
         await server.initialize({ name: 'chat-in-one', version: '2.2.0' });
+        throwIfAborted();
 
         const threadParams = { cwd: resolved.workspace.path, approvalPolicy: policy.approvalPolicy, sandbox: policy.sandbox };
-        if (typeof data.model === 'string' && data.model) threadParams.model = data.model;
+        const modelInput = sanitizeModelInput(data.model);
+        if (modelInput) threadParams.model = modelInput;
 
         let threadResult = null;
         if (previousThreadId) {
             try {
                 threadResult = await server.resumeThread({ threadId: previousThreadId, ...threadParams });
             } catch (_) {
+                throwIfAborted();
                 emitNotice('external_thread_resume_failed', '未能恢复上次的外部引擎会话，已开始新会话。', 'warn');
                 threadResult = null;
             }
         }
         if (!threadResult) {
             if (previousThreadId) startedWith = 'thread/start';
+            throwIfAborted();
             threadResult = await server.startThread(threadParams);
         }
-        if (threadResult && threadResult.thread && threadResult.thread.id) threadId = String(threadResult.thread.id);
+        throwIfAborted();
+        if (threadResult && threadResult.thread && threadResult.thread.id) threadId = String(threadResult.thread.id).slice(0, MAX_THREAD_ID_LENGTH);
         if (!threadId) throw Object.assign(new Error('external_thread_missing'), { code: 'external_protocol_error' });
 
-        const threadModel = (threadResult && (threadResult.model || (threadResult.thread && threadResult.thread.model))) || data.model || null;
+        const threadModel = sanitizeModelInput((threadResult && (threadResult.model || (threadResult.thread && threadResult.thread.model))) || data.model || null) || null;
         externalMeta = {
             threadId, level: backend.level, protocol: backend.protocol,
             model: threadModel, version: probeResult.version || null
@@ -323,8 +493,7 @@ async function handleExternalAgentRequest(event, requestData = {}) {
             external: { level: backend.level, protocol: backend.protocol, threadId, model: threadModel, version: probeResult.version || null }
         });
 
-        const userText = extractUserText(data.messages);
-        if (!userText) throw Object.assign(new Error('外部引擎请求缺少用户消息'), { code: 'external_invalid_request' });
+        throwIfAborted();
         const turnResult = await server.startTurn({
             threadId,
             input: [{ type: 'text', text: userText }],
@@ -332,7 +501,8 @@ async function handleExternalAgentRequest(event, requestData = {}) {
             approvalPolicy: policy.approvalPolicy,
             sandboxPolicy: policy.sandboxPolicy
         });
-        if (turnResult && turnResult.turn && turnResult.turn.id) turnId = String(turnResult.turn.id);
+        turnStarted = true;
+        if (turnResult && turnResult.turn && turnResult.turn.id) turnId = String(turnResult.turn.id).slice(0, MAX_THREAD_ID_LENGTH);
 
         // Wait for the turn terminal notification, process exit, or cancel.
         await new Promise(resolve => {
@@ -346,7 +516,9 @@ async function handleExternalAgentRequest(event, requestData = {}) {
         clearIdleTimer();
         emitter.flush();
 
-        if (cancelled || controller.signal.aborted) {
+        if (fatalError) {
+            emitTerminalError(fatalError.code, fatalError.message);
+        } else if (cancelled || controller.signal.aborted) {
             terminalStatus = 'cancelled';
             // Real codex requires threadId + turnId for turn/interrupt; without a
             // turn id there is nothing to interrupt (closing the process is enough).
@@ -372,10 +544,14 @@ async function handleExternalAgentRequest(event, requestData = {}) {
     } catch (error) {
         clearIdleTimer();
         emitter.flush();
-        if (cancelled || controller.signal.aborted) {
+        if (fatalError) {
+            ensureEarlyRun();
+            emitTerminalError(fatalError.code, fatalError.message);
+        } else if (cancelled || controller.signal.aborted) {
             terminalStatus = 'cancelled';
             emitTerminalEnd({ cancelled: true });
         } else {
+            ensureEarlyRun();
             emitTerminalError(error?.code || 'external_error', error?.message || String(error));
         }
     } finally {
@@ -387,6 +563,9 @@ async function handleExternalAgentRequest(event, requestData = {}) {
         }
         releaseShutdown();
         activeExternalRuns.delete(controller);
+        if (workspaceAcquired) {
+            try { workspaces.releaseWorkspace(resolved.workspace.id, workspaceRunToken); } catch (_) { /* ignore */ }
+        }
         global.activeStreamControllers = (global.activeStreamControllers || []).filter(item => item !== controller);
         if (run) {
             if (!endEmitted) emitTerminalEnd({});
@@ -412,6 +591,9 @@ module.exports = {
     handleExternalAgentRequest,
     getActiveExternalRunCount,
     readExternalEngineSettings,
+    readStoredChatBackend,
+    sanitizeErrorText,
     MAX_EXTERNAL_RUNS,
+    MAX_CONSECUTIVE_BAD_LINES,
     IDLE_TIMEOUT_MS
 };

@@ -626,11 +626,23 @@ const AgentUi = {
         // approval bridge is verified) only expose readonly; clamp the view.
         const externalBackend = !!(chat && chat.backend === 'codex-cli');
         if (externalBackend && mode !== 'readonly') {
-            this.setChatPermissionMode(chat, 'readonly');
+            // R11: explain the automatic downgrade (once per chat) instead of
+            // silently changing the grade. Clear the authoritative grant first
+            // (clearPermissionMode resets the local view to standard), then pin
+            // the view to readonly.
+            if (!(this._externalReadonlyNotified instanceof Set)) this._externalReadonlyNotified = new Set();
+            const notified = this._externalReadonlyNotified.has(chat.id);
             if (typeof Agent !== 'undefined' && typeof Agent.clearPermissionMode === 'function') {
                 try { void Agent.clearPermissionMode(chat.id); } catch (_) {}
             }
+            this.setChatPermissionMode(chat, 'readonly');
             mode = 'readonly';
+            if (!notified) {
+                this._externalReadonlyNotified.add(chat.id);
+                if (typeof showNotification === 'function') {
+                    showNotification('外部引擎仅开放只读权限，已自动切换为只读（全自动/标准不可用）。', 'warning', 5000);
+                }
+            }
         }
         if (select) {
             if (select.value !== mode) select.value = mode;
@@ -2247,10 +2259,12 @@ const AgentUi = {
             const pending = state.agentContinuePending instanceof Set ? state.agentContinuePending : new Set();
             const continued = new Set(runs.filter(run => run && run.continuationOf).map(run => run.continuationOf));
             const dismissed = runId => this.hasRecoveryDismissed(runId) || !!(agentDismissed && agentDismissed.has(runId));
-            const interrupted = runs.filter(run => run && run.chatId === chat.id && run.status === 'interrupted' &&
+            // R10: external runs are never offered for "continue execution".
+            const builtinRun = run => !run.backend || run.backend === 'builtin';
+            const interrupted = runs.filter(run => run && builtinRun(run) && run.chatId === chat.id && run.status === 'interrupted' &&
                 !continued.has(run.runId) && !pending.has(run.runId) && !dismissed(run.runId)).sort(byNewest);
             if (interrupted.length) return { kind: 'interrupted', run: interrupted[0], more: interrupted.length - 1 };
-            const unrecorded = runs.filter(run => run && run.chatId === chat.id &&
+            const unrecorded = runs.filter(run => run && builtinRun(run) && run.chatId === chat.id &&
                 !['running', 'interrupted'].includes(String(run.status || '')) &&
                 !continued.has(run.runId) && !pending.has(run.runId) && !dismissed(run.runId) &&
                 !this.chatHasAgentMessageForRun(chat, run.runId)).sort(byNewest);
@@ -2259,7 +2273,7 @@ const AgentUi = {
         }
         const cache = this._recoveryCache;
         if (!cache || cache.chatId !== chat.id) return null;
-        const runs = Array.isArray(cache.runs) ? cache.runs : [];
+        const runs = (Array.isArray(cache.runs) ? cache.runs : []).filter(run => run && (!run.backend || run.backend === 'builtin'));
         const interrupted = runs
             .filter(run => run && run.status === 'interrupted' && !this.hasRecoveryDismissed(run.runId))
             .sort(byNewest);

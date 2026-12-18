@@ -118,3 +118,37 @@ preload 新增：`listExternalBackends`、`probeExternalBackend`、`chooseExtern
 ### 8.4 其它渲染层收尾
 - 徽标改为「Codex · 实验性 · 仅文本」；外部对话隐藏模型下拉并显示只读标签「Codex · 当前模型」（`ui.js`）；切换/回退时同步刷新模型选择器与 MCP 选择器；切换确认文案补充「历史步骤保留可见 / Codex 不继承本对话之前的上下文」。
 - 未改：`package.json` version（仍 2.1.1）、未 git commit、未改 docs 既有文档。
+
+## 9. 2026-12-18 安全评审 R1–R13 / 验收低优先 L1–L8 收尾
+
+### 9.1 安全评审应修（本轮全修，均有单测）
+- R1 并发上限 TOCTOU：`run.js` 在第一个 await（probe）之前就 `activeExternalRuns.set(controller)` 预留槽位并注册 shutdown hook；finally 统一 delete。
+- R2 / L8 主进程以 store 的 `chat.backend` 为权威：`ipc.js send-message-stream` 先读 store chats 的 backend，与请求不一致时以 store 为准并 `agent-event{type:'agent-notice',code:'external_backend_mismatch'}`；store 无该 chat 时按渲染层白名单；`run.js readStoredChatBackend()` 在 handler 内二次拒绝被篡改的 builtin chat（`external_backend_mismatch`）。
+- R3 外部 run 权限档与权威态取更严：`run.js` 用 `permissionState.getEffectiveAuthoritativeState` + `stricterPermissionMode` 再 `mapPermissionMode`；被收紧时发 `external_permission_clamped` notice。
+- R4 / L7 打包版 `CHAT_IN_ONE_CODEX_BIN` 失效：`probe.envOverrideAllowed()`，`app.isPackaged===true` 时仅 `CHAT_IN_ONE_CODEX_TEST_SMOKE=1` 才允许 env override；`discoverExecutable` 的 allowEnv 默认改用它。
+- R5 未配置/未启用不得 spawn：`probeExternalBackend` 默认 `requireConfigured=true`（未配置直接返 `not_configured`，不 discover/不 spawn）；`test-external-engine` 未配置返 `{ok:false,code:'not_configured'}`；list/probe 复用默认。
+- R6 坏行/超长行终止 run：`processHost` 超长行（带换行）也 `fail + killTree`；`codexAppServer` 加 `onMessage` 透传；`run.js` 传 `onBadLine` 计数（连续 20 行 → `failFatal('external_protocol_error')`，首行发 `external_protocol_bad_line` notice）；`onProtocolError`/`onProcessError` 改 `failFatal`（spawn 错误 → `external_process_error`，行超长 → `external_protocol_error`），不再只发 notice。
+- R7 取消后不再 spawn/发 turn：`throwIfAborted()` 加在 probe 前后、spawn 前、initialize 前后、thread 前后、startTurn 前；abort 监听在 turn 未开始时 `client.close()` 立刻解除 pending RPC。
+- R8 `runCapture` 超时杀整棵进程树：抽出 `killProcessTree(child)`（taskkill /T /F），`processHost.killTree` 与 `runCapture` 超时两处共用。
+- R9 外部 run 登记工作区占用：`workspaces.acquireWorkspace(workspaceId, 'external:<requestId>')` / finally `releaseWorkspace`（removeWorkspace 期间返回 in_use）。
+- R10 恢复横幅/继续执行不对接外部 run：`agent.js refreshRecoveryMap` / `getRecoveryInfo` 过滤 `backend !== builtin`；`continueRun` 对外部 chat/summary 返 `{ok:false, code:'external_continue_unsupported'}`；`agentUi.collectRecoveryItem` 过滤；`session.listRuns`/index 增加 `backend` 字段（只增）。
+- R11 AC-11 降档有原因提示：`externalEngines.selectChatBackend` 切到 codex-cli 且原档≠readonly 时降为 readonly 并发 warning；`agentUi.syncPermissionUi` 的静默收紧补一次 `showNotification`（每 chat 一次）。
+- R12 外部对话禁止授予 full-auto：`ipc.js request-agent-permission-mode` 对 `chat.backend==='codex-cli'` 返 `external_full_auto_unsupported`（在原生确认前）；`set-agent-permission-mode` 同样在消费 token 前拒绝。
+- R13 错误文本脱敏：新增 `run.sanitizeErrorText(text, executablePath, workspacePath)`（替换 executablePath 及父目录→`<external-engine>`、`C:\Users\<user>`→`%USERPROFILE%`），`emitNotice`/`emitTerminalError`/catch 统一走它；`test-external-engine` 的 message 也走它。
+
+### 9.2 验收低优先 L1–L8
+- L1 徽标文案（Codex · 实验性 · 仅文本）、L2 确认文案（历史步骤保留可见 / Codex 不继承…）已在 2e58d30 修复。
+- L3 消息级引擎元信息：`chat.js` 为 assistant 消息渲染 `.message-engine-meta`（「由 Codex 执行 · thread <前8位> · 模型 xxx」）；`agent.messageFromRun` 从 header 回填 backend/external。
+- L4 已修（startedWith 回退）。
+- L5 initialize/thread 早期失败有 run 文件：`run.js ensureEarlyRun()`（catch 且 probe 已通过时 createRun，带 backend/external、status error）。
+- L6 Jest worker 告警：**未修**。`--detectOpenHandles` 无任何报告；且 --testPathIgnorePatterns 排掉外部相关套件后偶发也会出现（与外部套件无必然关系），属 Jest worker 池偶发，未定位到属于本轮代码的句柄。
+- L7 同 R4；L8 同 R2。
+
+### 9.3 顺手处理的建议项
+- S1 空用户文本校验前移到 probe/spawn 前；S3 行长用 UTF-8 字节；S4 model 限 100/threadId 限 200 字符并去控制字符；S5 truncateNotice 去 U+2028/U+2029、stripAnsi 加 OSC/C0；S6 findOnPath 要求绝对路径、choose 扩展名白名单（exe/cmd/bat）；S7 test-external-engine 握手 cwd=os.tmpdir()；S9 test-external 错误脱敏。未做：S2（导出导入 backend 清洗）、S8（L1 审批回 decline 而非 -32601）、S10（settings 全量白名单）。
+
+### 9.4 本轮测试
+- 新增 `test/unit/agent-v2.2-m1-renderer-fixes.test.js`（5 项：R10/R11/L3）
+- `agent-external-ipc.test.js` +10 项（R1/R2/R3/R4/R5/R6/R7/R12/R13/L5）
+- `agent-external-process.test.js` +1 项（R8）；`agent-v2.2-m1-acceptance.test.js` +1 项（R9）
+- 全量：**35 套件 / 436 项**；`npm run test:external` 9 项；`npm run test:electron`、`npm run test:agent` 全绿

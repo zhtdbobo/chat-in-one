@@ -548,6 +548,7 @@ class RunStore {
             chatId: header.chatId, status: 'running', startedAt: header.startedAt, updatedAt: header.startedAt,
             stepCount: 0, toolCallCount: 0, modelName: header.modelName,
             permissionMode: header.permissionMode,
+            ...(header.backend ? { backend: header.backend } : {}),
             ...(header.continuationOf ? { continuationOf: header.continuationOf } : {})
         };
         try { this._writeIndex(index); } catch (error) { console.error('Failed to update agent run index:', error.message); }
@@ -762,6 +763,7 @@ class RunStore {
                 stepCount: entry.stepCount || 0, toolCallCount: entry.toolCallCount || 0,
                 modelName: entry.modelName || '',
                 permissionMode: entry.permissionMode || 'standard',
+                ...(entry.backend ? { backend: entry.backend } : {}),
                 ...(entry.continuationOf ? { continuationOf: entry.continuationOf } : {})
             }))
             .filter(entry => (!chatId || entry.chatId === chatId) && (!status || entry.status === status)

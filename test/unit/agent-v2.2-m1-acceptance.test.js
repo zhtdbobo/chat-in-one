@@ -472,6 +472,28 @@ process.stdin.on('end', () => process.exit(0));
         expect(externalRun.getActiveExternalRunCount()).toBe(0);
         expect((global.activeStreamControllers || []).some(c => c.requestId === 'req-hang')).toBe(false);
     });
+
+    test('R9: an external run marks its workspace busy (removeWorkspace refused until run ends)', async () => {
+        const workspaces = require('../../src/js/main/agent/workspaces');
+        const exe = makeFakeExe('codex-r9', { scenario: 'hang' });
+        seedEngine(exe, true);
+        const event = makeEvent();
+        const pending = externalRun.handleExternalAgentRequest(event, {
+            requestId: 'req-r9', chatId: 'chat-r9', backend: 'codex-cli', workspaceId: 'ws-accept',
+            permissionMode: 'readonly', messages: [{ role: 'user', content: 'hi' }]
+        });
+        const deadline = Date.now() + 10000;
+        while (Date.now() < deadline && externalRun.getActiveExternalRunCount() === 0) {
+            await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        expect(externalRun.getActiveExternalRunCount()).toBe(1);
+        const blocked = workspaces.removeWorkspace('ws-accept');
+        expect(blocked).toMatchObject({ ok: false, code: 'in_use' });
+        expect(workspaces.isWorkspaceActive('ws-accept')).toBe(true);
+        handler('stop-stream')(trustedEvent(), ['req-r9']);
+        await pending;
+        expect(workspaces.isWorkspaceActive('ws-accept')).toBe(false);
+    });
 });
 
 describe('v2.2 M1 AC-26 数据兼容与渲染层 externalEngines 行为（VM）', () => {

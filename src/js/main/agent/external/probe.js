@@ -44,10 +44,11 @@ function findOnPath(names, sourceEnv = process.env) {
         ? String(sourceEnv.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)
         : [''];
     for (const dir of dirs) {
+        if (!path.isAbsolute(dir)) continue;
         for (const name of names) {
             for (const ext of exts) {
                 const candidate = path.join(dir, name + ext);
-                if (isFileExecutable(candidate)) return candidate;
+                if (path.isAbsolute(candidate) && isFileExecutable(candidate)) return candidate;
             }
         }
     }
@@ -65,13 +66,37 @@ function commonInstallCandidates() {
     return out;
 }
 
+// R4/L7: CHAT_IN_ONE_CODEX_BIN is a dev/test override only. Packaged builds
+// ignore it unless the explicit test/smoke switch is set (arch §2.2).
+function envOverrideAllowed() {
+    try {
+        const electron = require('electron');
+        const app = electron && electron.app;
+        if (app && app.isPackaged === true) return process.env.CHAT_IN_ONE_CODEX_TEST_SMOKE === '1';
+    } catch (_) { /* not running inside Electron (unit tests, CLI) */ }
+    return true;
+}
+
+function resolveAllowEnv(options = {}) {
+    if (options.allowEnv !== undefined) return options.allowEnv !== false;
+    return envOverrideAllowed();
+}
+
+// R5: probing must not spawn a binary the user never configured. Only the
+// explicit configured path is probed unless the caller opts into discovery
+// (`requireConfigured: false`).
+function isConfiguredEngine(settings) {
+    const codex = settings && settings.codexCli && typeof settings.codexCli === 'object' ? settings.codexCli : {};
+    return typeof codex.executablePath === 'string' && !!codex.executablePath;
+}
+
 // Discovery order: configured path → CHAT_IN_ONE_CODEX_BIN (non-packaged only)
 // → PATH → common install locations. Returns { path, source } or { path: null }.
 function discoverExecutable(backendId, options = {}) {
     const settings = options.settings && typeof options.settings === 'object' ? options.settings : {};
     const codex = settings.codexCli && typeof settings.codexCli === 'object' ? settings.codexCli : {};
     const envOverride = options.envOverride !== undefined ? options.envOverride : process.env.CHAT_IN_ONE_CODEX_BIN;
-    const allowEnv = options.allowEnv !== false;
+    const allowEnv = resolveAllowEnv(options);
     if (typeof codex.executablePath === 'string' && codex.executablePath) {
         if (isFileExecutable(codex.executablePath)) return { path: codex.executablePath, source: 'configured' };
         // An explicitly configured but unusable path is reported as configured
@@ -127,10 +152,15 @@ async function probeExternalBackend(backendId, options = {}) {
         level: backend.level, capabilities: { ...backend.capabilities }
     };
     const noCache = options.noCache === true;
+    // R5: never spawn an unconfigured binary from probe/list/test. Callers that
+    // intentionally run discovery (dev CLI) must pass `requireConfigured:false`.
+    if (options.requireConfigured !== false && !configured) {
+        return { ...base, available: false, version: null, reason: 'not_configured' };
+    }
     const discovered = discoverExecutable(backendId, {
         settings,
         envOverride: options.envOverride,
-        allowEnv: options.allowEnv !== false,
+        allowEnv: resolveAllowEnv(options),
         searchPath: options.searchPath,
         env: options.env
     });
@@ -168,6 +198,9 @@ module.exports = {
     parseVersion,
     findOnPath,
     discoverExecutable,
+    envOverrideAllowed,
+    resolveAllowEnv,
+    isConfiguredEngine,
     readVersion,
     probeExternalBackend
 };

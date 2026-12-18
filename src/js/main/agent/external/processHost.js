@@ -72,7 +72,43 @@ function buildSpawnSpec(executablePath, args = []) {
 }
 
 function stripAnsi(text) {
-    return String(text || '').replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '');
+    // S5: CSI sequences plus OSC/other escape families and C0 controls except \n.
+    return String(text || '')
+        .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '')
+        .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
+        .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
+}
+
+// R8: kill the whole process tree of a spawned child (Windows taskkill /T /F,
+// POSIX process-group kill). Shared by processHost.killTree and runCapture's
+// timeout path so `--version` probes through cmd.exe never leak grandchildren.
+async function killProcessTree(child) {
+    const pid = child && child.pid;
+    if (!pid) return;
+    if (process.platform === 'win32') {
+        const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+        const taskkill = path.win32.join(root, 'System32', 'taskkill.exe');
+        await new Promise(resolve => {
+            let settled = false;
+            let timer = null;
+            const finish = () => {
+                if (settled) return;
+                settled = true;
+                if (timer) clearTimeout(timer);
+                resolve();
+            };
+            let killer;
+            try {
+                killer = spawn(taskkill, ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+            } catch (_) { finish(); return; }
+            killer.on('error', finish);
+            killer.on('close', finish);
+            timer = setTimeout(finish, TASKKILL_TIMEOUT_MS);
+        });
+        try { child.kill('SIGKILL'); } catch (_) { /* ignore */ }
+    } else {
+        try { process.kill(-pid, 'SIGKILL'); } catch (_) { try { child.kill('SIGKILL'); } catch (__) { /* ignore */ } }
+    }
 }
 
 function createProcessHost(options = {}) {
@@ -117,9 +153,12 @@ function createProcessHost(options = {}) {
             const rawLine = buffer.slice(0, index).replace(/\r$/, '');
             buffer = buffer.slice(index + 1);
             if (!rawLine.trim()) continue;
-            if (rawLine.length > maxLineBytes) {
+            // R6: an oversized line terminates the run (same as the no-newline
+            // path); S3: measure UTF-8 bytes, not UTF-16 code units.
+            if (rawLine.length > maxLineBytes || Buffer.byteLength(rawLine, 'utf8') > maxLineBytes) {
                 fail(Object.assign(new Error('external_protocol_line_too_long'), { code: 'external_protocol_line_too_long' }));
-                continue;
+                killTree();
+                return;
             }
             let message;
             try { message = JSON.parse(rawLine); }
@@ -152,32 +191,8 @@ function createProcessHost(options = {}) {
 
     async function killTree() {
         killed = true;
-        const pid = child.pid;
-        if (!pid) return;
-        if (process.platform === 'win32') {
-            const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
-            const taskkill = path.win32.join(root, 'System32', 'taskkill.exe');
-            await new Promise(resolve => {
-                let settled = false;
-                let timer = null;
-                const finish = () => {
-                    if (settled) return;
-                    settled = true;
-                    if (timer) clearTimeout(timer);
-                    resolve();
-                };
-                let killer;
-                try {
-                    killer = spawn(taskkill, ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-                } catch (_) { finish(); return; }
-                killer.on('error', finish);
-                killer.on('close', finish);
-                timer = setTimeout(finish, TASKKILL_TIMEOUT_MS);
-            });
-            try { child.kill('SIGKILL'); } catch (_) { /* ignore */ }
-        } else {
-            try { process.kill(-pid, 'SIGKILL'); } catch (_) { try { child.kill('SIGKILL'); } catch (__) { /* ignore */ } }
-        }
+        if (!child.pid) return;
+        await killProcessTree(child);
     }
 
     // Writes one JSONL frame; waits for drain when the pipe is full.
@@ -201,10 +216,12 @@ function createProcessHost(options = {}) {
 
     async function close(graceMs = DEFAULT_EXIT_GRACE_MS) {
         try { child.stdin.end(); } catch (_) { /* ignore */ }
+        let graceTimer = null;
         const timedOut = await Promise.race([
             exited.then(() => false),
-            new Promise(resolve => setTimeout(() => resolve(true), Math.max(0, graceMs)))
+            new Promise(resolve => { graceTimer = setTimeout(() => resolve(true), Math.max(0, graceMs)); })
         ]);
+        if (graceTimer) clearTimeout(graceTimer);
         if (timedOut) await killTree();
         return exitInfo || { code: null, signal: null, killed };
     }
@@ -257,7 +274,9 @@ function runCapture(executablePath, args = [], options = {}) {
         child.on('error', error => finish({ ok: false, code: 'spawn_failed', error: String(error && error.message || error), stdout, stderr }));
         child.on('exit', (code, signal) => finish({ ok: code === 0, code: code === 0 ? 'ok' : 'exit', exitCode: code, signal: signal || null, stdout, stderr }));
         timer = setTimeout(() => {
-            try { child.kill('SIGKILL'); } catch (_) { /* ignore */ }
+            // R8: kill the whole tree (a .cmd child is cmd.exe with node/codex
+            // underneath), then settle even if taskkill is slow.
+            try { void killProcessTree(child); } catch (_) { /* ignore */ }
             finish({ ok: false, code: 'timeout', error: 'timeout after ' + timeoutMs + 'ms', stdout, stderr });
         }, timeoutMs);
     });
@@ -270,6 +289,7 @@ module.exports = {
     buildMinimalEnvironment,
     buildSpawnSpec,
     stripAnsi,
+    killProcessTree,
     createProcessHost,
     runCapture
 };

@@ -240,6 +240,20 @@ function selectChatBackend(backendId, options = {}) {
         }
     }
     const apply = () => {
+        let downgradedFrom = null;
+        if (target === 'codex-cli') {
+            // R11: external engines only expose readonly; downgrade with a reason.
+            const currentMode = typeof Agent !== 'undefined' && typeof Agent.getPermissionMode === 'function'
+                ? Agent.getPermissionMode(chat) : (chat.permissionMode || 'standard');
+            if (currentMode !== 'readonly') {
+                downgradedFrom = currentMode;
+                if (typeof Agent !== 'undefined' && typeof Agent.clearPermissionMode === 'function') {
+                    try { void Agent.clearPermissionMode(chat.id); } catch (_) {}
+                }
+                if (typeof Agent !== 'undefined' && typeof Agent.setPermissionMode === 'function') Agent.setPermissionMode('readonly', chat);
+                else chat.permissionMode = 'readonly';
+            }
+        }
         chat.backend = target;
         // Old external thread must not be reused after a backend switch.
         if (target === 'builtin') delete chat.externalThreads;
@@ -250,7 +264,11 @@ function selectChatBackend(backendId, options = {}) {
         if (typeof syncMcpSelector === 'function') { try { syncMcpSelector(); } catch (_) {} }
         if (typeof renderChatList === 'function') renderChatList();
         if (typeof showNotification === 'function') {
-            showNotification(target === 'codex-cli' ? '本对话已切换到外部引擎（Codex）' : '本对话已切换到内置 Agent', 'info', 3000);
+            if (target === 'codex-cli' && downgradedFrom) {
+                showNotification('已切换到外部引擎（Codex）；外部引擎仅开放只读权限，权限档已自动降为只读。', 'warning', 5000);
+            } else {
+                showNotification(target === 'codex-cli' ? '本对话已切换到外部引擎（Codex）' : '本对话已切换到内置 Agent', 'info', 3000);
+            }
         }
         return true;
     };

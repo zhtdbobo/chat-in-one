@@ -124,7 +124,11 @@ describe('probe', () => {
         const refreshed = await probe.probeExternalBackend('codex-cli', { settings, noCache: true });
         expect(refreshed.cached).toBe(false);
 
-        const viaEnv = await probe.probeExternalBackend('codex-cli', { settings: { codexCli: {} }, envOverride: exe });
+        // R5: an unconfigured engine is not probed by default; discovery (dev
+        // override) only happens when the caller explicitly opts in.
+        const viaEnvBlocked = await probe.probeExternalBackend('codex-cli', { settings: { codexCli: {} }, envOverride: exe });
+        expect(viaEnvBlocked).toMatchObject({ configured: false, available: false, reason: 'not_configured' });
+        const viaEnv = await probe.probeExternalBackend('codex-cli', { settings: { codexCli: {} }, envOverride: exe, requireConfigured: false });
         expect(viaEnv).toMatchObject({ configured: false, available: true, version: '0.147.0' });
     });
 
@@ -248,6 +252,22 @@ describe('processHost', () => {
         expect(result.ok).toBe(false);
         expect(result.code).toBe('timeout');
         expect(Date.now() - started).toBeLessThan(5000);
+    });
+
+    test('R8: runCapture timeout kills the whole process tree (cmd -> node child)', async () => {
+        if (process.platform !== 'win32') return;
+        const pidFile = path.join(tmpRoot, 'r8-child.pid');
+        const script = path.join(tmpRoot, 'r8-child.cjs');
+        fs.writeFileSync(script, 'require("fs").writeFileSync(' + JSON.stringify(pidFile) + ', String(process.pid)); setInterval(() => {}, 1000);', 'utf8');
+        const wrapper = path.join(tmpRoot, 'r8.cmd');
+        fs.writeFileSync(wrapper, '@echo off\r\nnode "' + script + '"\r\n', 'utf8');
+        const result = await runCapture(wrapper, [], { timeoutMs: 800 });
+        expect(result).toMatchObject({ ok: false, code: 'timeout' });
+        await new Promise(resolve => setTimeout(resolve, 400));
+        const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+        let alive = true;
+        try { process.kill(pid, 0); } catch (_) { alive = false; }
+        expect(alive).toBe(false);
     });
 
     test('stderr is kept in a bounded tail', async () => {

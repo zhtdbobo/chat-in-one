@@ -105,14 +105,17 @@ const fakeScript = path.resolve(__dirname, '../fixtures/fake-codex.cjs');
 
 function makeFakeExecutable(name = 'fake-codex', options = {}) {
     const scenario = options.scenario ? String(options.scenario) : '';
+    const logFile = options.logFile ? String(options.logFile) : '';
     if (process.platform === 'win32') {
         const file = path.join(tmpRoot, name + '.cmd');
-        const setLine = scenario ? 'set FAKE_CODEX_SCENARIO=' + scenario + '\r\n' : '';
+        const setLine = (scenario ? 'set FAKE_CODEX_SCENARIO=' + scenario + '\r\n' : '')
+            + (logFile ? 'set "FAKE_CODEX_LOG=' + logFile + '"\r\n' : '');
         fs.writeFileSync(file, '@echo off\r\n' + setLine + 'node "' + fakeScript + '" %*\r\n', 'utf8');
         return file;
     }
     const file = path.join(tmpRoot, name);
-    const exportLine = scenario ? 'export FAKE_CODEX_SCENARIO=' + scenario + '\n' : '';
+    const exportLine = (scenario ? 'export FAKE_CODEX_SCENARIO=' + scenario + '\n' : '')
+        + (logFile ? 'export FAKE_CODEX_LOG="' + logFile + '"\n' : '');
     fs.writeFileSync(file, '#!/bin/sh\n' + exportLine + 'exec node "' + fakeScript + '" "$@"\n', 'utf8');
     fs.chmodSync(file, 0o755);
     return file;
@@ -351,5 +354,190 @@ describe('external run handler (L1)', () => {
         const terminal = terminalOf(event.events);
         expect(terminal.channel).toBe('stream-error');
         expect(terminal.data.code).toBe('external_invalid_request');
+    });
+});
+
+describe('v2.2 M1 security-review fixes (R1/R2/R3/R4/R5/R6/R7/R12/R13 + L5)', () => {
+    const waitFor = async (predicate, timeout = 15000) => {
+        const deadline = Date.now() + timeout;
+        while (Date.now() < deadline) {
+            if (predicate()) return true;
+            await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        return false;
+    };
+    const makeRunEvent = () => {
+        const events = [];
+        return { events, reply: (channel, payload) => events.push({ channel, data: payload }) };
+    };
+    const terminalOfRun = events => events.find(item => item.channel === 'stream-end' || item.channel === 'stream-error');
+
+    test('R1: the concurrency slot is reserved before the first await (no TOCTOU)', async () => {
+        const exe = makeFakeExecutable('codex-r1', { scenario: 'hang' });
+        mockState.settings.externalEngines.codexCli = { executablePath: exe, enabled: true, selectedAt: 1 };
+        mockState.workspaces = [{ id: 'ws-1', name: 'ws1', path: tmpRoot }];
+        const events = []; const pending = [];
+        for (let i = 0; i < 4; i += 1) {
+            const ev = makeRunEvent(); events.push(ev);
+            pending.push(externalRun.handleExternalAgentRequest(ev, {
+                requestId: 'r1-' + i, chatId: 'chat-r1-' + i, backend: 'codex-cli', workspaceId: 'ws-1',
+                messages: [{ role: 'user', content: 'hi' }]
+            }));
+        }
+        await waitFor(() => events.some(ev => terminalOfRun(ev.events) && terminalOfRun(ev.events).data.code === 'external_too_many_runs'), 5000);
+        const rejected = events.filter(ev => terminalOfRun(ev.events) && terminalOfRun(ev.events).data.code === 'external_too_many_runs');
+        expect(rejected).toHaveLength(1);
+        expect(externalRun.getActiveExternalRunCount()).toBe(3);
+        // cleanup: abort the three reserved runs
+        for (const controller of (global.activeStreamControllers || []).slice()) { try { controller.abort(); } catch (_) {} }
+        await Promise.all(pending);
+        expect(externalRun.getActiveExternalRunCount()).toBe(0);
+    });
+
+    test('R2/L8: store chat.backend is authoritative for send-message-stream routing', () => {
+        const loop = require('../../src/js/main/agent/loop');
+        const spy = jest.spyOn(externalRun, 'handleExternalAgentRequest').mockResolvedValue();
+        const notices = [];
+        const ev = { ...trustedEvent(), reply: (channel, data) => notices.push({ channel, data }) };
+        try {
+            // store says builtin; renderer asks codex-cli → builtin wins + notice
+            mockState.chats = [{ id: 'chat-r2-builtin', backend: 'builtin', messages: [] }];
+            const before = loop.handleAgentRequest.mock.calls.length;
+            electron.__test.onHandlers.get('send-message-stream')(ev, { requestId: 'r2-a', chatId: 'chat-r2-builtin', backend: 'codex-cli', messages: [] });
+            expect(loop.handleAgentRequest.mock.calls.length).toBe(before + 1);
+            expect(spy).not.toHaveBeenCalled();
+            expect(notices.some(n => n.data && n.data.type === 'agent-notice' && n.data.code === 'external_backend_mismatch')).toBe(true);
+
+            // store says codex-cli; renderer asks builtin → external wins
+            mockState.chats = [{ id: 'chat-r2-ext', backend: 'codex-cli', messages: [] }];
+            electron.__test.onHandlers.get('send-message-stream')(ev, { requestId: 'r2-b', chatId: 'chat-r2-ext', backend: 'builtin', messages: [] });
+            expect(spy).toHaveBeenCalledTimes(1);
+        } finally {
+            spy.mockRestore();
+            mockState.chats = [];
+        }
+    });
+
+    test('R3: external run uses the stricter of authoritative state and renderer request', async () => {
+        const permissionState = require('../../src/js/main/agent/permissionState');
+        const exe = makeFakeExecutable('codex-r3');
+        mockState.settings.externalEngines.codexCli = { executablePath: exe, enabled: true, selectedAt: 1 };
+        permissionState.setPermissionState('chat-r3', 'readonly');
+        try {
+            const event = makeRunEvent();
+            await externalRun.handleExternalAgentRequest(event, {
+                requestId: 'r3', chatId: 'chat-r3', backend: 'codex-cli', workspaceId: 'ws-1',
+                permissionMode: 'standard', messages: [{ role: 'user', content: 'hi' }]
+            });
+            const start = event.events.find(i => i.channel === 'agent-event' && i.data.type === 'agent-run-start');
+            expect(start.data.permissionMode).toBe('readonly');
+            const notices = event.events.filter(i => i.channel === 'agent-event' && i.data.type === 'agent-notice').map(i => i.data.code);
+            expect(notices).toContain('external_permission_clamped');
+        } finally { permissionState.clearPermissionState('chat-r3'); }
+    });
+
+    test('R4/L7: CHAT_IN_ONE_CODEX_BIN is ignored in packaged builds', () => {
+        const exe = makeFakeExecutable('codex-r4');
+        const prevEnv = process.env.CHAT_IN_ONE_CODEX_BIN;
+        const prevPackaged = electron.app.isPackaged;
+        process.env.CHAT_IN_ONE_CODEX_BIN = exe;
+        try {
+            electron.app.isPackaged = true;
+            expect(externalProbe.envOverrideAllowed()).toBe(false);
+            const found = externalProbe.discoverExecutable('codex-cli', { settings: { codexCli: {} }, searchPath: false });
+            expect(found.path).toBe(null);
+            electron.app.isPackaged = false;
+            expect(externalProbe.envOverrideAllowed()).toBe(true);
+            const found2 = externalProbe.discoverExecutable('codex-cli', { settings: { codexCli: {} }, searchPath: false });
+            expect(found2).toMatchObject({ path: exe, source: 'env' });
+        } finally {
+            electron.app.isPackaged = prevPackaged;
+            if (prevEnv === undefined) delete process.env.CHAT_IN_ONE_CODEX_BIN; else process.env.CHAT_IN_ONE_CODEX_BIN = prevEnv;
+        }
+    });
+
+    test('R5: unconfigured probe / list / test do not spawn', async () => {
+        const exe = makeFakeExecutable('codex-r5');
+        const prevEnv = process.env.CHAT_IN_ONE_CODEX_BIN;
+        process.env.CHAT_IN_ONE_CODEX_BIN = exe;
+        try {
+            mockState.settings.externalEngines.codexCli = { executablePath: '', enabled: false, selectedAt: 0 };
+            externalProbe.clearProbeCache();
+            const list = await handler('list-external-backends')(trustedEvent());
+            expect(list.backends[0]).toMatchObject({ configured: false, available: false, reason: 'not_configured' });
+            const probed = await handler('probe-external-backend')(trustedEvent(), { backendId: 'codex-cli' });
+            expect(probed).toMatchObject({ ok: true, configured: false, available: false, reason: 'not_configured' });
+            const tested = await handler('test-external-engine')(trustedEvent(), { backendId: 'codex-cli' });
+            expect(tested).toMatchObject({ ok: false, code: 'not_configured' });
+        } finally {
+            if (prevEnv === undefined) delete process.env.CHAT_IN_ONE_CODEX_BIN; else process.env.CHAT_IN_ONE_CODEX_BIN = prevEnv;
+        }
+    });
+
+    test('R6: a stream of unparseable protocol lines ends the run with external_protocol_error', async () => {
+        const exe = makeFakeExecutable('codex-r6', { scenario: 'bad-lines' });
+        mockState.settings.externalEngines.codexCli = { executablePath: exe, enabled: true, selectedAt: 1 };
+        const event = makeRunEvent();
+        await externalRun.handleExternalAgentRequest(event, {
+            requestId: 'r6', chatId: 'chat-r6', backend: 'codex-cli', workspaceId: 'ws-1',
+            messages: [{ role: 'user', content: 'bad lines' }]
+        });
+        const terminal = terminalOfRun(event.events);
+        expect(terminal.channel).toBe('stream-error');
+        expect(terminal.data.code).toBe('external_protocol_error');
+    });
+
+    test('R7: abort during initialize cancels the run and never sends turn/start', async () => {
+        const logFile = path.join(tmpRoot, 'codex-r7.log.jsonl');
+        const exe = makeFakeExecutable('codex-r7', { scenario: 'hang-init', logFile });
+        mockState.settings.externalEngines.codexCli = { executablePath: exe, enabled: true, selectedAt: 1 };
+        const event = makeRunEvent();
+        const pending = externalRun.handleExternalAgentRequest(event, {
+            requestId: 'r7', chatId: 'chat-r7', backend: 'codex-cli', workspaceId: 'ws-1',
+            messages: [{ role: 'user', content: 'hang init' }]
+        });
+        const controller = (global.activeStreamControllers || []).find(c => c.requestId === 'r7');
+        await waitFor(() => !!controller, 2000);
+        await new Promise(resolve => setTimeout(resolve, 200)); // let initialize be sent
+        controller.abort();
+        await pending;
+        const terminal = terminalOfRun(event.events);
+        expect(terminal.channel).toBe('stream-end');
+        expect(terminal.data.cancelled).toBe(true);
+        const log = fs.readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+        expect(log.some(entry => entry.kind === 'request' && entry.method === 'initialize')).toBe(true);
+        expect(log.some(entry => entry.kind === 'request' && entry.method === 'turn/start')).toBe(false);
+    });
+
+    test('R12: request/set-agent-permission-mode reject full-auto for external chats', async () => {
+        mockState.chats = [{ id: 'chat-r12', title: 'R12', workspaceId: 'ws-1', backend: 'codex-cli' }];
+        const res = await handler('request-agent-permission-mode')(trustedEvent(), { chatId: 'chat-r12', mode: 'full-auto', workspaceId: 'ws-1' });
+        expect(res).toMatchObject({ ok: false, code: 'external_full_auto_unsupported' });
+        const res2 = handler('set-agent-permission-mode')(trustedEvent(), { chatId: 'chat-r12', mode: 'full-auto' });
+        expect(res2).toMatchObject({ ok: false, code: 'external_full_auto_unsupported' });
+        mockState.chats = [];
+    });
+
+    test('R13: error text never leaks the configured executable path', () => {
+        const exe = makeFakeExecutable('codex-r13');
+        expect(externalRun.sanitizeErrorText('spawn ' + exe + ' ENOENT', exe, tmpRoot)).not.toContain(exe);
+        expect(externalRun.sanitizeErrorText('spawn ' + exe + ' ENOENT', exe, tmpRoot)).toContain('<external-engine>');
+        expect(externalRun.sanitizeErrorText('C:\\Users\\alice\\AppData\\x', exe, tmpRoot)).not.toContain('alice');
+    });
+
+    test('L5: initialize failure still leaves a run record with error status', async () => {
+        const exe = makeFakeExecutable('codex-l5', { scenario: 'fail-init' });
+        mockState.settings.externalEngines.codexCli = { executablePath: exe, enabled: true, selectedAt: 1 };
+        const event = makeRunEvent();
+        await externalRun.handleExternalAgentRequest(event, {
+            requestId: 'l5', chatId: 'chat-l5', backend: 'codex-cli', workspaceId: 'ws-1',
+            messages: [{ role: 'user', content: 'hi' }]
+        });
+        const terminal = terminalOfRun(event.events);
+        expect(terminal.channel).toBe('stream-error');
+        expect(terminal.data.agentRunId).toBeTruthy();
+        const info = require('../../src/js/main/agent/session').getDefaultRunStore().getRunInfo(terminal.data.agentRunId);
+        expect(info.header).toMatchObject({ backend: 'codex-cli' });
+        expect(info.status).toBe('error');
     });
 });

@@ -413,17 +413,38 @@ function setupIpcHandlers() {
     // request flags are ignored. v2.2 M1: `backend:'codex-cli'` (whitelisted)
     // is routed to the external backend; everything else stays on the builtin
     // loop unchanged.
+    // R2/L8: for a stored chat the store's `chat.backend` is authoritative. A
+    // request that disagrees with it is routed by the store value and gets an
+    // `external_backend_mismatch` notice; unknown backend ids still fail closed.
     onTrusted('send-message-stream', (event, requestData) => {
-        const requested = requestData && typeof requestData === 'object' ? requestData.backend : undefined;
-        if (requested != null && requested !== '' && requested !== 'builtin') {
-            const externalRegistry = require('./agent/external/backendRegistry');
-            if (externalRegistry.isExternalBackend(requested)) {
-                return require('./agent/external/run').handleExternalAgentRequest(event, requestData);
+        const data = requestData && typeof requestData === 'object' ? requestData : {};
+        const externalRegistry = require('./agent/external/backendRegistry');
+        const requested = data.backend;
+        const requestedKnown = requested == null || requested === '' || requested === 'builtin'
+            ? 'builtin'
+            : (externalRegistry.isExternalBackend(requested) ? requested : null);
+        let stored = { found: false, backend: 'builtin' };
+        try { stored = require('./agent/external/run').readStoredChatBackend(data.chatId); } catch (_) { /* ignore */ }
+        let effective = requested;
+        if (stored.found) {
+            if (requestedKnown && requestedKnown !== stored.backend) {
+                effective = stored.backend;
+                try {
+                    event.reply('agent-event', {
+                        type: 'agent-notice', level: 'warn', code: 'external_backend_mismatch',
+                        message: '请求的引擎与对话保存的引擎不一致，已按对话设置（' + (stored.backend === 'codex-cli' ? '外部引擎' : '内置 Agent') + '）执行。',
+                        chatId: data.chatId, requestId: data.requestId, providerId: data.providerId, modelName: data.modelName
+                    });
+                } catch (_) { /* notice is best-effort */ }
+            } else {
+                effective = requestedKnown ? stored.backend : requested;
             }
-            // Unknown backend ids must fail closed, never silently run builtin.
-            return require('./agent/external/run').handleExternalAgentRequest(event, requestData);
         }
-        return require('./agent/loop').handleAgentRequest(event, requestData);
+        if (effective != null && effective !== '' && effective !== 'builtin') {
+            // External (or unknown → fail-closed) backend.
+            return require('./agent/external/run').handleExternalAgentRequest(event, { ...data, backend: effective });
+        }
+        return require('./agent/loop').handleAgentRequest(event, data);
     });
     handleTrusted('stop-stream', stopStream);
 
@@ -494,8 +515,10 @@ function setupIpcHandlers() {
             const candidate = String(result.filePaths[0] || '');
             let stat = null;
             try { stat = fs.statSync(candidate); } catch (_) { stat = null; }
-            if (!stat || !stat.isFile() || !path.isAbsolute(candidate)) {
-                return { ok: false, code: 'not_executable', error: '所选路径不是可执行文件' };
+            const allowedExtensions = ['.exe', '.cmd', '.bat'];
+            const extensionOk = process.platform !== 'win32' || allowedExtensions.includes(path.extname(candidate).toLowerCase());
+            if (!stat || !stat.isFile() || !path.isAbsolute(candidate) || !extensionOk) {
+                return { ok: false, code: 'not_executable', error: '所选路径不是可执行文件（支持 .exe / .cmd / .bat）' };
             }
             const saved = require('./store').setExternalEnginePath('codexCli', candidate, getStore());
             if (!saved.ok) return saved;
@@ -538,19 +561,32 @@ function setupIpcHandlers() {
         if (!externalRegistry.getBackend(backendId)) {
             return { ok: false, code: 'external_backend_invalid', error: '未知的外部引擎' };
         }
-        const probeResult = await require('./agent/external/probe').probeExternalBackend(backendId, {
-            settings: require('./store').getExternalEngines(getStore()), noCache: true
+        const externalSettings = require('./store').getExternalEngines(getStore());
+        const probeModule = require('./agent/external/probe');
+        // R5: never spawn a binary the user has not configured. "Test
+        // connection" is only meaningful for a configured engine.
+        if (!probeModule.isConfiguredEngine(externalSettings)) {
+            return { ok: false, available: false, version: null, stage: 'probe', code: 'not_configured', message: '尚未选择外部引擎可执行文件' };
+        }
+        const probeResult = await probeModule.probeExternalBackend(backendId, {
+            settings: externalSettings, noCache: true
         });
         if (!probeResult.available) {
             return { ok: false, available: false, version: probeResult.version || null, stage: 'probe', code: probeResult.reason || 'probe_failed', message: probeResult.reason || '外部引擎不可用' };
         }
         // Optional initialize handshake (bounded); failures keep the probe result.
+        const sanitize = require('./agent/external/run').sanitizeErrorText;
+        let discovered = null;
         try {
-            const externalSettings = require('./store').getExternalEngines(getStore());
-            const discovered = require('./agent/external/probe').discoverExecutable(backendId, { settings: externalSettings });
+            discovered = probeModule.discoverExecutable(backendId, { settings: externalSettings });
             if (!discovered.path) return { ok: false, available: false, version: probeResult.version || null, stage: 'spawn', code: 'not_found', message: '未找到可执行文件' };
             const { createCodexAppServer } = require('./agent/external/codexAppServer');
-            const server = createCodexAppServer({ executablePath: discovered.path, onServerRequest: () => ({ error: { code: -32601, message: 'handshake only' } }) });
+            // S7: never run the handshake in the app's own working directory.
+            const server = createCodexAppServer({
+                executablePath: discovered.path,
+                cwd: require('node:os').tmpdir(),
+                onServerRequest: () => ({ error: { code: -32601, message: 'handshake only' } })
+            });
             try {
                 await server.initialize({ name: 'chat-in-one', version: '2.2.0' });
                 return { ok: true, available: true, version: probeResult.version, stage: 'initialize' };
@@ -558,7 +594,7 @@ function setupIpcHandlers() {
                 try { await server.close(3000); } catch (_) { try { await server.killTree(); } catch (__) { /* ignore */ } }
             }
         } catch (error) {
-            return { ok: false, available: true, version: probeResult.version || null, stage: 'initialize', code: 'initialize_failed', message: String(error?.message || error).slice(0, 300) };
+            return { ok: false, available: true, version: probeResult.version || null, stage: 'initialize', code: 'initialize_failed', message: sanitize(String(error?.message || error), discovered?.path || '', '').slice(0, 300) };
         }
     });
 
@@ -841,6 +877,10 @@ function setupIpcHandlers() {
             if (!chatWorkspaceId || chatWorkspaceId !== workspaceId) {
                 return { ok: false, code: 'workspace_mismatch', error: '对话当前工作区与授权工作区不一致，请重新选择工作区' };
             }
+            // R12: external engine chats never get a full-auto grant.
+            if (chat.backend === 'codex-cli') {
+                return { ok: false, code: 'external_full_auto_unsupported', error: '外部引擎对话不支持全自动权限' };
+            }
             const sender = event?.sender || null;
             const senderFrame = event?.senderFrame || null;
             if (!isSenderAlive(sender, senderFrame)) {
@@ -904,6 +944,14 @@ function setupIpcHandlers() {
             let confirmedAt = null;
             let workspaceId = null;
             if (mode === 'full-auto') {
+                // R12: reject before consuming the token when the chat is external.
+                try {
+                    const chats = Array.isArray(getStore()?.get('chats')) ? getStore().get('chats') : [];
+                    const chat = chats.find(item => item && item.id === chatId);
+                    if (chat && chat.backend === 'codex-cli') {
+                        return { ok: false, code: 'external_full_auto_unsupported', error: '外部引擎对话不支持全自动权限' };
+                    }
+                } catch (_) { /* fall through to token check */ }
                 const consumed = consumePermissionModeToken(chatId, payload?.confirmationToken);
                 if (!consumed.ok) return { ok: false, code: consumed.code, error: consumed.error };
                 const workspaces = require('./agent/workspaces');

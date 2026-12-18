@@ -835,6 +835,19 @@ function renderMessageItem(role, content, fullMsgObj = null) {
             const metaStr = parts.join(' · ');
             const messageContentEl = wrapper.querySelector('.message-content');
             if (messageContentEl) {
+                // L3 (PRD §2.1/§8): per-message engine metadata for external runs.
+                const agentSummary = fullMsgObj.agent && typeof fullMsgObj.agent === 'object' ? fullMsgObj.agent : null;
+                if (agentSummary && agentSummary.backend && agentSummary.backend !== 'builtin') {
+                    const external = agentSummary.external && typeof agentSummary.external === 'object' ? agentSummary.external : {};
+                    const engineParts = ['由 Codex 执行'];
+                    if (external.threadId) engineParts.push('thread ' + String(external.threadId).slice(0, 8));
+                    if (external.model) engineParts.push('模型 ' + String(external.model).slice(0, 80));
+                    const engineEl = document.createElement('div');
+                    engineEl.className = 'message-engine-meta';
+                    engineEl.dataset.backend = String(agentSummary.backend);
+                    engineEl.textContent = engineParts.join(' · ');
+                    messageContentEl.appendChild(engineEl);
+                }
                 const metaEl = document.createElement('div');
                 metaEl.className = 'message-meta';
                 metaEl.textContent = metaStr;

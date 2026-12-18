@@ -20,7 +20,12 @@ function createCodexAppServer(options = {}) {
         args: registry.CODEX_APP_SERVER_ARGS,
         cwd: options.cwd,
         env: options.env,
-        onLine: message => client.handleMessage(message),
+        onLine: message => {
+            if (typeof options.onMessage === 'function') {
+                try { options.onMessage(message); } catch (_) { /* ignore */ }
+            }
+            client.handleMessage(message);
+        },
         onStderr: options.onStderr,
         onError: options.onProcessError,
         onBadLine: options.onBadLine
