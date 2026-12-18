@@ -1,0 +1,499 @@
+/* ============================================================
+   v2.1 workspace sidebar — new styles (to be merged into
+   src/assets/css/sidebar.css; mirrors docs/ui-v2.1-workspace-sidebar-spec.md §6)
+   ============================================================ */
+
+/* Sidebar header: "工作区" title + 添加工作区 + existing export/import row */
+.sidebar-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+    padding: 2px 2px 8px;
+}
+.sidebar-section-title {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+.sidebar-tool-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    padding: 3px 7px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    line-height: 1.6;
+    cursor: pointer;
+    transition: background-color var(--transition), color var(--transition), border-color var(--transition);
+}
+.sidebar-tool-btn:hover {
+    background: var(--bg-surface-elevated);
+    color: var(--text-primary);
+    border-color: var(--border-focus);
+}
+.sidebar-tool-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--agent-focus-ring);
+}
+.sidebar-tool-btn i { font-size: 13px; }
+.sidebar-tool-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* Grouped chat list */
+.workspace-chat-list {
+    padding: 2px 6px 8px;
+    gap: 2px;
+}
+.workspace-group { min-width: 0; }
+
+.workspace-group-header {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+    padding: 4px 4px 4px 2px;
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    font-size: 12.5px;
+    line-height: 1.5;
+    user-select: none;
+    cursor: pointer;
+}
+.workspace-group-header:hover { background: var(--bg-surface-elevated); }
+.workspace-group-header.menu-open { background: var(--bg-surface-elevated); }
+
+.workspace-group-toggle {
+    flex-shrink: 0;
+    width: 16px;
+    height: 20px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    border-radius: 4px;
+    cursor: pointer;
+}
+.workspace-group-toggle i { font-size: 11px; transition: transform 0.15s ease; }
+.workspace-group-toggle[aria-expanded="true"] i { transform: rotate(90deg); }
+.workspace-group-icon {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    color: var(--text-muted);
+    font-size: 13px;
+}
+.workspace-group-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-primary);
+    font-size: 12.5px;
+    font-weight: 500;
+}
+.workspace-group-badge {
+    flex-shrink: 0;
+    padding: 0 5px;
+    border: 1px solid var(--agent-info-border);
+    border-radius: 999px;
+    background: var(--agent-info-bg);
+    color: var(--agent-info);
+    font-size: 10px;
+    line-height: 1.6;
+    white-space: nowrap;
+}
+.workspace-group-badge[data-kind="readonly"] {
+    border-color: var(--agent-neutral-border);
+    background: var(--agent-neutral-bg);
+    color: var(--agent-neutral);
+}
+.workspace-group-count {
+    flex-shrink: 0;
+    min-width: 9px;
+    text-align: right;
+    font-size: 10.5px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+.workspace-group-new,
+.workspace-group-more {
+    flex-shrink: 0;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    border-radius: 4px;
+    cursor: pointer;
+}
+.workspace-group-new i,
+.workspace-group-more i { font-size: 13px; }
+.workspace-group-new:hover,
+.workspace-group-more:hover,
+.workspace-group-more[aria-expanded="true"] {
+    background: rgba(148, 163, 184, 0.16);
+    color: var(--text-primary);
+}
+.workspace-group-new:focus-visible,
+.workspace-group-more:focus-visible,
+.workspace-group-toggle:focus-visible {
+    outline: none;
+    box-shadow: var(--agent-focus-ring);
+}
+.workspace-group-new:disabled { opacity: 0.4; cursor: not-allowed; }
+
+.workspace-group-actions {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+}
+
+/* Group menu: JS sets position:fixed + top/left from the ⋯ button rect. */
+.workspace-group-menu {
+    position: fixed;
+    z-index: 1200;
+    min-width: 132px;
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface-elevated);
+    box-shadow: var(--agent-popover-shadow);
+}
+.workspace-group-menu[hidden] { display: none !important; }
+.workspace-group-menu button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 8px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+}
+.workspace-group-menu button i { font-size: 14px; color: var(--text-muted); }
+.workspace-group-menu button:hover,
+.workspace-group-menu button:focus-visible { background: var(--bg-surface); outline: none; }
+.workspace-group-menu button.danger { color: var(--agent-error); }
+.workspace-group-menu button.danger i { color: var(--agent-error); }
+.workspace-group-menu button.danger:hover { background: var(--agent-error-bg); }
+.workspace-group-menu-note {
+    margin: 2px 4px 0;
+    padding-top: 6px;
+    border-top: 1px solid var(--border-subtle);
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--text-muted);
+}
+
+/* Group body: reuses the existing .chat-item / .chat-actions markup */
+.workspace-group-chats {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    padding-bottom: 2px;
+}
+.workspace-group-chats[hidden] { display: none !important; }
+.workspace-group-chats .chat-item {
+    padding: 6px 8px 6px 22px;
+    margin: 0;
+}
+.workspace-group-chats .chat-item > i {
+    font-size: 15px;
+    margin-right: 7px;
+}
+.workspace-group-chats .chat-item-title { font-size: 12.5px; }
+.workspace-group-chats .chat-item.active {
+    background: var(--agent-info-bg);
+    color: var(--text-primary);
+    font-weight: 500;
+}
+.workspace-group-chats .chat-item.active > i { color: var(--agent-info); }
+
+.chat-item-badge {
+    flex-shrink: 0;
+    margin-left: 4px;
+    padding: 0 5px;
+    border: 1px solid var(--agent-neutral-border);
+    border-radius: 999px;
+    background: var(--agent-neutral-bg);
+    color: var(--agent-neutral);
+    font-size: 10px;
+    line-height: 1.6;
+    white-space: nowrap;
+}
+.chat-item-warn {
+    flex-shrink: 0;
+    margin-left: 4px;
+    color: var(--agent-warn);
+    font-size: 12px;
+}
+.chat-item.legacy-readonly .chat-item-title { color: var(--text-secondary); }
+
+/* Empty workspace group */
+.workspace-group-empty {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 2px 2px 4px 22px;
+    padding: 8px;
+    border: 1px dashed var(--border-subtle);
+    border-radius: var(--radius-sm);
+    color: var(--text-muted);
+    font-size: 11.5px;
+    line-height: 1.5;
+}
+.workspace-group-empty-new {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--bg-primary);
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.workspace-group-empty-new:hover { text-decoration: underline; }
+.workspace-group-empty-new:focus-visible { outline: none; box-shadow: var(--agent-focus-ring); border-radius: 4px; }
+.workspace-group-empty-new i { font-size: 11px; }
+
+/* Unavailable directory state */
+.workspace-group.warning .workspace-group-name,
+.workspace-group.warning .workspace-group-icon { color: var(--agent-warn); }
+.workspace-group-warning {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin: 2px 2px 4px 22px;
+    padding: 7px 8px;
+    border: 1px solid var(--agent-warn-border);
+    border-radius: var(--radius-sm);
+    background: var(--agent-warn-bg);
+    color: var(--text-primary);
+    font-size: 11.5px;
+    line-height: 1.5;
+}
+.workspace-group-warning > i {
+    flex-shrink: 0;
+    margin-top: 1px;
+    color: var(--agent-warn);
+    font-size: 13px;
+}
+.workspace-group-warning .agent-link-btn { display: inline; font-size: 11.5px; }
+
+/* Inline rename input (replaces .workspace-group-name in the header) */
+.workspace-group-rename-input {
+    flex: 1;
+    min-width: 0;
+    height: 22px;
+    padding: 1px 5px;
+    border: 1px solid var(--border-focus);
+    border-radius: 4px;
+    background: var(--bg-base);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 12.5px;
+    outline: none;
+    box-shadow: var(--agent-focus-ring);
+}
+
+/* Add workspace row at the end of the list */
+.workspace-add-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    margin-top: 6px;
+    padding: 7px 8px;
+    border: 1px dashed var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--transition), color var(--transition), border-color var(--transition);
+}
+.workspace-add-row:hover {
+    background: var(--bg-surface-elevated);
+    color: var(--text-primary);
+    border-color: var(--border-focus);
+}
+.workspace-add-row:focus-visible { outline: none; box-shadow: var(--agent-focus-ring); }
+.workspace-add-row i { font-size: 14px; color: var(--text-muted); }
+.workspace-add-row:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* Export mode: keep checkboxes across groups, hide group actions */
+.export-mode .workspace-group-new,
+.export-mode .workspace-group-more,
+.export-mode .workspace-group-empty-new,
+.sidebar.export-mode #add-workspace-btn,
+.sidebar.export-mode #add-workspace-row { display: none !important; }
+.export-mode .workspace-group-chats .chat-item { padding-left: 10px; }
+.export-mode .workspace-group-chats .chat-item > i { display: none; }
+
+/* Confirm dialogs (remove workspace / switch workspace) */
+.agent-confirm-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 10001;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: var(--agent-modal-backdrop);
+}
+.agent-confirm-overlay[hidden] { display: none !important; }
+.agent-confirm-dialog {
+    width: min(520px, 100%);
+    padding: 20px 22px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    box-shadow: var(--agent-modal-shadow);
+    color: var(--text-primary);
+}
+.agent-confirm-dialog h2 { margin: 0 0 8px; font-size: 17px; }
+.agent-confirm-dialog p { margin: 0 0 10px; font-size: 13px; line-height: 1.6; color: var(--text-primary); overflow-wrap: anywhere; }
+.agent-confirm-dialog .agent-confirm-note { margin-bottom: 0; font-size: 12px; color: var(--text-muted); }
+.agent-confirm-path {
+    font-family: Consolas, "Cascadia Code", ui-monospace, monospace;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+    word-break: break-all;
+}
+.agent-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.agent-confirm-actions .btn:focus-visible { outline: none; box-shadow: var(--agent-focus-ring); }
+.btn-danger { background: #dc2626; color: #fff; }
+.btn-danger:hover { background: #b91c1c; box-shadow: 0 4px 12px rgba(220, 38, 38, 0.3); }
+
+/* Chip modal (existing #agent-workspace-modal) — current marker + footer */
+.agent-workspace-item.active .agent-workspace-pick { cursor: default; }
+.agent-workspace-check {
+    flex-shrink: 0;
+    width: 18px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--agent-info);
+    font-size: 15px;
+}
+.agent-workspace-footer { gap: 8px; flex-wrap: wrap; }
+.agent-workspace-footer .btn { flex: 1 1 auto; }
+
+/* Old unassigned chat: the "使用默认工作区" hint action is the primary choice */
+.agent-input-hint .agent-input-hint-primary {
+    flex-shrink: 0;
+    padding: 2px 9px;
+    border: none;
+    border-radius: 999px;
+    background: var(--bg-primary);
+    color: #fff;
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.agent-input-hint .agent-input-hint-primary:hover { background: var(--bg-primary-hover); }
+.agent-input-hint .agent-input-hint-primary:focus-visible { outline: none; box-shadow: var(--agent-focus-ring); }
+
+/* v2.1.1: per-chat MCP selector (chat header) */
+.agent-mcp-control { position: relative; display: inline-flex; align-items: center; }
+.agent-mcp-btn {
+    display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px;
+    border: 1px solid var(--border-subtle); border-radius: 999px;
+    background: transparent; color: var(--text-secondary); font-size: 12px; cursor: pointer;
+}
+.agent-mcp-btn:hover, .agent-mcp-btn[aria-expanded="true"] { background: var(--bg-surface-elevated); color: var(--text-primary); }
+.agent-mcp-btn:focus-visible { outline: none; box-shadow: var(--agent-focus-ring); }
+/* v2.1.1 UI review: --brand-color is undefined in the app stylesheet, so the
+   count pill had no background and white text (invisible in light theme). */
+.agent-mcp-count { min-width: 16px; padding: 0 4px; border-radius: 999px; background: var(--bg-primary); color: #fff; font-size: 10.5px; text-align: center; }
+.agent-mcp-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 1200; min-width: 220px; max-height: 280px; overflow: auto;
+    padding: 6px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-surface); box-shadow: 0 8px 24px rgba(0,0,0,.24); }
+.agent-mcp-menu-head { padding: 2px 4px 6px; font-size: 11.5px; color: var(--text-muted); }
+.agent-mcp-option { display: flex; align-items: center; gap: 6px; padding: 4px; border-radius: 4px; font-size: 12px; cursor: pointer; }
+.agent-mcp-option:hover { background: var(--bg-surface-elevated); }
+.agent-mcp-empty { padding: 6px 4px; font-size: 12px; color: var(--text-muted); }
+
+/* v2.1.1: MCP settings management */
+.mcp-settings-note { color: var(--text-muted); font-size: 12px; margin-bottom: 12px; }
+.mcp-toolbar { margin-bottom: 10px; }
+.mcp-server-form { margin: 0 0 12px; padding: 10px; border: 1px solid var(--border-subtle); border-radius: 8px; }
+.mcp-server-form h4 { margin: 0 0 8px; }
+.mcp-server-form-actions { display: flex; gap: 6px; margin-top: 8px; }
+.mcp-server-item { padding: 10px; margin-bottom: 8px; border: 1px solid var(--border-subtle); border-radius: 8px; }
+.mcp-server-item.disabled { opacity: .65; }
+.mcp-server-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mcp-server-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mcp-server-serverName, .mcp-server-type, .mcp-server-status { color: var(--text-muted); font-size: 11px; }
+.mcp-server-command { margin-top: 5px; font-family: monospace; font-size: 12px; word-break: break-all; }
+.mcp-server-cwd, .mcp-server-error, .mcp-server-result { margin-top: 4px; font-size: 11.5px; color: var(--text-muted); }
+.mcp-server-result.ok { color: var(--agent-ok); }
+.mcp-server-result.fail { color: var(--agent-error); }
+.mcp-server-actions { display: flex; gap: 6px; margin-top: 6px; }
+.mcp-server-empty { color: var(--text-muted); font-size: 12px; padding: 10px 0; }
+
+/* v2.2 M1: backend badge, external engine settings, external fallback bar */
+.agent-backend-badge {
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
+    border: 1px solid var(--border-subtle); border-radius: 999px;
+    color: var(--text-secondary); font-size: 11.5px; white-space: nowrap; cursor: pointer;
+}
+.agent-backend-badge[data-backend="codex-cli"] { border-color: var(--agent-info-border); background: var(--agent-info-bg); color: var(--agent-info); }
+.external-engine-note { color: var(--text-muted); font-size: 12px; margin-bottom: 12px; line-height: 1.6; }
+.external-engine-item { padding: 10px; margin-bottom: 8px; border: 1px solid var(--border-subtle); border-radius: 8px; }
+.external-engine-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.external-engine-status { color: var(--text-muted); font-size: 11.5px; }
+.external-engine-status[data-state="available"] { color: var(--agent-info); }
+.external-engine-status[data-state="unavailable"] { color: var(--agent-warn); }
+.external-engine-hint { color: var(--text-muted); font-size: 11.5px; margin: 6px 0; }
+.external-engine-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.external-engine-enabled { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer; }
+.external-engine-result { margin-top: 6px; font-size: 11.5px; color: var(--text-muted); }
+.external-engine-result.ok { color: var(--agent-info); }
+.external-engine-result.fail { color: var(--agent-warn); }
+.external-engine-empty { color: var(--text-muted); font-size: 12px; padding: 10px 0; }
+.agent-external-fallback {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    margin-bottom: 8px; padding: 6px 10px; border-radius: 8px;
+    border: 1px solid var(--agent-warn-border); background: var(--agent-warn-bg);
+    color: var(--text-secondary); font-size: 12px;
+}
+
+/* v2.1.1 UI review: long confirm messages (e.g. MCP delete) were clipped by
+   nowrap + 450px max-width; let them wrap instead of hiding the consequence. */
+.simple-confirm-dialog { max-width: min(560px, calc(100vw - 48px)); }
+.simple-confirm-dialog .confirm-dialog-message { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.5; }

@@ -1,4 +1,4 @@
-# v2「纯 Agent 化」测试变更总账（test-change-log-v2）· 定稿 v1.0
+﻿# v2「纯 Agent 化」测试变更总账（test-change-log-v2）· 定稿 v1.0
 
 - 状态：**定稿 v1.0（B4 独立验收完成）**
 - 定稿时间：2026-12-16 01:10（Asia/Shanghai）
@@ -529,3 +529,36 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
 - 复验轮次新增/变更测试（客户端）：`test/unit/agent-v2.2-m1-renderer-fixes.test.js` 5 项（R10/R11/L3）；`agent-external-ipc.test.js` +10（R1、R2/L8、R3、R4/L7、R5、R6、R7、R12、R13、L5）；`agent-external-process.test.js` +1（R8）；`agent-v2.2-m1-acceptance.test.js` +2（B1 退出、R9）；新增 `test/electron/agent-external.cjs`（9 项，`npm run test:external`）与 `docs/agent-v2.2-m1-smoke-report.md`。
 - 复验结果：`npm test -- --ci --runInBand` **35 套件 / 436 项**；`npm run test:external` **9 项**；`test:electron` 60；`test:agent` 48+3；`test:stress` 7+1；`test:agent-only` 27。
 - 复验结论：原阻断 1、应修 3 与 7 项低优先可复核项均关闭（L6 未修，本轮未复现）；安全评审 R1–R13 均有实现+测试；AC 由 3/7/1/1 更新为 **8 通过 / 3 部分 / 0 未通过 / 1 未验证**（AC-4/6/26 仍部分通过为覆盖缺口）。详见 `docs/agent-v2.2-m1-acceptance-report.md` §13。
+
+---
+
+## 17. v2.2 M2 / M3 测试变更与独立验收（2026-12-18/19）
+
+### 17.1 M2（HEAD `88d0e63`，37 套件 / 462 项）
+
+| 文件:用例 | 处置 | 原因 |
+|---|---|---|
+| 新增 `test/unit/agent-external-eventmap.test.js`（13 项，客户端开发） | 新增：turn 生命周期、delta 去重/补后缀、reasoning、command 工具卡、fileChange diff、mcp/webSearch/unknown、usage baseline、plan、step-end 幂等、approval→tool-start | v2.2 M2 eventMap |
+| 新增 `test/unit/agent-external-approval.test.js`（10 项，客户端开发） | 新增：command allow/deny/cancel、并发、fileChange itemCache+diff、2s 超时 fail-closed、unknown 方法、readonly auto-decline、无原始 JSON-RPC id 泄漏 | v2.2 M2 approvalBridge |
+| `test/unit/agent-external-ipc.test.js` 13→23（+3 M2 集成） | 新增 run.js→approvalBridge 集成（accept/decline/readonly decline）；断言随 L2 契约更新（level l1→l2、去 L1 步骤断言、AC-9 改 decline） | v2.2 M2 |
+| `test/electron/agent-external.cjs` 9→12 | 新增 `l2:tool-card-command`、`l2:approval-command-modal-allow`、`l2:approval-command-modal-deny` | v2.2 M2 E2E |
+| `test/unit/agent-v2.2-m1-acceptance.test.js` 11→13 | 断言随 L2 更新 + R9/B1 既有；M2 后 13 项 | M1 复验/M2 契约 |
+
+- M2 独立验收（`docs/agent-v2.2-m2-acceptance-report.md`）：通过 1（AC-12）/部分通过 4（AC-13/14/15/16）/0 未通过/0 未验证；未修复低优先 D1–D4。
+- M2 审核结论：无删测试、无 `.skip`/`.only`；唯一删除行是 `agent-loop.test.js` 工具列表期望加 `todo_write`（后续 M3 契约），断言总体未放宽。
+
+### 17.2 M3（HEAD `8a778c2`，39 套件 / 505 项）
+
+| 文件:用例 | 处置 | 原因 |
+|---|---|---|
+| 新增 `test/unit/agent-todo.test.js`（25 项，客户端开发） | 新增：todo schema/校验、registered auto/readonly、deny feedback、commandActions、purpose 剥离、agent-todo 渲染态与 boundSummary、todo 面板/审批卡 VM | v2.2 M3 |
+| 新增 `test/unit/agent-v2.2-m2-fixes.test.js`（12 项，客户端开发；notes 写 10 项，实为 12） | 新增：S1 字段清洗/工作区外、S3 空 requestId、S4 run 活跃、S5/D1 类型门控、D3 usageAbsolute、D4 文案 | M2 评审/验收遗留修复 |
+| `test/unit/agent-loop.test.js` 38→41 | 新增 3 项（todo_write 事件+记录+摘要、purpose/commandActions、deny feedback）；工具列表期望加 `todo_write` | v2.2 M3 |
+| `test/unit/agent-external-ipc.test.js` 26→29 | 新增 S2 终态清审批、D2 未知通知、S3 缺 requestId；R7 时序竞态改等 initialize 日志 | M2 遗留修复 |
+| `test/electron/agent-external.cjs` 12→13 | 新增 `m3:approval-card-polish-and-feedback` | M3 E2E |
+| `test/fixtures/fake-codex-app-server.cjs` | 新增 `approval-orphan`、`unknown-notification` 场景 | M2-S2/D2 |
+| 新增 `test/unit/agent-v2.2-m3-acceptance.test.js`（32 项，测试工程师独立验收） | 新增：AC-20/21/22/23/24/25 独立验证、M2-S1..S5 与 D1..D4 独立复核、AC-15 状态行回归；含 D5 缺陷探针 | v2.2 M3 独立验收 |
+
+- 本轮后（2026-12-19 01:08:44 终快照，HEAD `48122ec`，含 W109 沙箱最小加固 +12 项）：`npm test -- --ci --runInBand` **40 套件 / 549 项**（客户端 39/517 + 独立验收 32）；`npm run test:external` **13 项**；`test:electron` **60**；`test:agent` **48+3**；`test:stress` **7+1**；`test:agent-only` **27**，全部 exit 0。
+- 审核结论：无删测试、无 `.skip`/`.only`、未放宽既有断言（唯一删除行是工具列表期望加 `todo_write` 的契约更新）；M2 遗留修复测试覆盖充分，但缺内置审批卡 reason/commandActions/feedback 的 Electron E2E、todo 的 Electron E2E，已由独立验收 VM + 真实 loop/RunStore 测试补齐到单元层，E2E 缺口列报告 §8。
+- 独立验收结论：M3 **通过**；AC-20..AC-25 = 通过 5 / 部分通过 1（AC-21，D5）/ 未通过 0 / 未验证 0；M2-S1..S5 与 D1..D4 全部关闭；未修复缺陷 1 条低优先（D5 动作摘要对 `2>&1` 过度抑制）。详见 `docs/agent-v2.2-m3-acceptance-report.md`。
