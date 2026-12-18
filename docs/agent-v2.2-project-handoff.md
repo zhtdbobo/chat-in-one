@@ -1,9 +1,9 @@
-# chat-in-one 续作说明（v2.2 进行中 · 2026-12-18 19:40 快照）
+﻿# chat-in-one 续作说明（v2.2 进行中 · 2026-12-18 19:40 快照）
 
 - 性质：**中断交接**。用户于 00:53:36 定时停止全部 Bot（先收尾最小任务、写续作交接，再停止），本文记录停止瞬间的准确状态，供下次开工零猜测接手。
 - 基线：v2.1.1 已发布（tag `v2.1.1`，Release 已上线）
-- 当前 HEAD：`5a2d7fe fix(v2.2): close M1 security review R1-R13 and acceptance low-priority items`
-- 远程：`origin/master` = `03cb6d0`（早先 6 个 commit 已于 12-18 07:14 推送成功）；**`5a2d7fe` 未推送 —— 用户已指示「可以先不推送，本地记录」，无需重试**
+- 当前 HEAD：`3da9ebd docs(handoff): record 5a2d7fe local-only (push deferred per user), M1 R/L fixes done, re-review in flight`
+- 远程：`origin/master` = `03cb6d0`（早先 6 个 commit 已于 12-18 07:14 推送成功）；**`5a2d7fe`、`3da9ebd` 未推送 —— 用户已指示「可以先不推送，本地记录」，无需重试**
 - 最新复评：`#W100` 安全复评 / `#W101` 测试复验进行中
 
 ---
@@ -175,3 +175,4 @@ npm run test:agent-only
 2. 子 Agent：A 阶段无 UI 的后端能否先合入主线默认关闭？
 3. 子 Agent：是否允许用户手动创建（不只模型自主）？
 4. 子 Agent：并发上限 1 还是 2（建议 2、深度 1）。
+
