@@ -1,4 +1,4 @@
-﻿# v2「纯 Agent 化」测试变更总账（test-change-log-v2）· 定稿 v1.0
+# v2「纯 Agent 化」测试变更总账（test-change-log-v2）· 定稿 v1.0
 
 - 状态：**定稿 v1.0（B4 独立验收完成）**
 - 定稿时间：2026-12-16 01:10（Asia/Shanghai）
@@ -523,3 +523,9 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
 
 - 审核结论：无删测试、无 .skip/.only、未放宽既有断言；客户端两套单测覆盖 registry/probe/processHost/rpc/路由/拒绝链/L1/降级/崩溃，但缺 cwd 实测、只读审批响应、停止路径、渲染层切换/回退、导出兼容与真实 env 集合断言，已由独立验收套件补齐。
 - 独立验收发现：阻断 1（真实 Codex 冒烟缺失但 standard 已开放）、应修 3（入口无禁用态/提示、AC-19 缺提示、外部模式未隐藏模型选择器）、低优先 8，详见 docs/agent-v2.2-m1-acceptance-report.md。
+
+### 16.1 v2.2 M1 修复复验（2026-12-18，HEAD 5a2d7fe）
+
+- 复验轮次新增/变更测试（客户端）：`test/unit/agent-v2.2-m1-renderer-fixes.test.js` 5 项（R10/R11/L3）；`agent-external-ipc.test.js` +10（R1、R2/L8、R3、R4/L7、R5、R6、R7、R12、R13、L5）；`agent-external-process.test.js` +1（R8）；`agent-v2.2-m1-acceptance.test.js` +2（B1 退出、R9）；新增 `test/electron/agent-external.cjs`（9 项，`npm run test:external`）与 `docs/agent-v2.2-m1-smoke-report.md`。
+- 复验结果：`npm test -- --ci --runInBand` **35 套件 / 436 项**；`npm run test:external` **9 项**；`test:electron` 60；`test:agent` 48+3；`test:stress` 7+1；`test:agent-only` 27。
+- 复验结论：原阻断 1、应修 3 与 7 项低优先可复核项均关闭（L6 未修，本轮未复现）；安全评审 R1–R13 均有实现+测试；AC 由 3/7/1/1 更新为 **8 通过 / 3 部分 / 0 未通过 / 1 未验证**（AC-4/6/26 仍部分通过为覆盖缺口）。详见 `docs/agent-v2.2-m1-acceptance-report.md` §13。

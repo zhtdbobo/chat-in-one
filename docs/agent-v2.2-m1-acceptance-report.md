@@ -1,4 +1,6 @@
-﻿# chat-in-one v2.2 M1 独立验收报告（外部 Agent 后端骨架 L1）
+# chat-in-one v2.2 M1 独立验收报告（外部 Agent 后端骨架 L1）
+
+> **2026-12-18 复验见 §13（HEAD `5a2d7fe`）为最新结论：M1 复验通过，可进入 M2。原 §1–§12 为 2026-12-17/18 00:35 时点（`a802051`）记录。**
 
 - 日期：2026-12-17/18
 - 验收人：测试工程师（独立验收）
@@ -165,3 +167,93 @@
   - 安全评审 **B1 经我核对仍成立**：`loop.js:1327-1346` `shutdownAgentRuns` 只等待内置 `activeRuns` 的 `done`，外部钩子仅 `controller.abort()`（`run.js:258`），`finally` 的 `close(3000)/killTree` 不会被 `before-quit`（`main.js:78-109`，`boundedStep(shutdownAgentRuns(1500),1600)`）等到。我的独立验收只验证了「运行中 `stop-stream` 中断」，未覆盖「应用退出时外部子进程清理」，此项应并入 M1 修复清单。
   - 安全评审 R2（主进程未以 store `chat.backend` 为权威）、R4（`CHAT_IN_ONE_CODEX_BIN` 打包版仍生效）、R5（probe/test/list 可 spawn 未配置/未启用 codex）、R9（外部 run 未登记工作区占用）与我的低优先 L7/L8 及 AC-4 相关观察一致；R11（AC-11 降档无原因提示）与我的 AC-11 结论（主进程 notice 存在、UI 提示未逐项验证）相互补充。
 - 结论：M1 的**最终发布判定应以安全评审 No-Go 为准**；本报告「有条件通过」仅指 L1 功能/配置/路由/安全边界的独立验收结果。
+
+---
+
+## 13. 复验（2026-12-18 19:36–19:38 · HEAD 5a2d7fe）
+
+- 复验对象：`5a2d7fe fix(v2.2): close M1 security review R1-R13 and acceptance low-priority items`（含此前 `2e58d30` 的 B1/B2、readonly-only 修复，以及 `docs/agent-v2.2-m1-smoke-report.md`、`test/electron/agent-external.cjs`）。
+- 复验依据：本报告 §4/§8、`docs/reviews/security-review-v2.2-m1.md` R1–R13、`docs/agent-v2.2-m1-smoke-report.md`、`docs/agent-v2.2-m1-notes.md` §8/§9、`git show 5a2d7fe --stat`（16 文件，+824/−100）。
+- 方法：读 diff + 代码核对 + 复跑 6 条命令 + 独立 VM 探针（AC-7 readiness 门禁）。
+
+### 13.1 复验结论
+
+**复验通过：原 M1 验收的阻断/应修项已关闭，M1 可进入 M2（不对外发布）。**（安全评审复评同文档 §7 已落盘：**Go**，2 阻断→0、R1–R13 13/13 已修。）
+
+新 AC 四态：**通过 8 条（AC-1/2/3/5/7/8/9/11）、部分通过 3 条（AC-4/6/26）、未通过 0 条、未验证 1 条（AC-10 属 M2）**。剩余：1 项低优先 L6 未修 + 3 条 AC 的测试覆盖缺口，不阻断 M1。
+
+### 13.2 复跑结果（19:36:41–19:38:01，清 `ELECTRON_RUN_AS_NODE`）
+
+| 命令 | 结果 |
+|---|---|
+| `npm test -- --ci --runInBand` | **35 suites / 436 tests passed**（上轮 34/418 → +1 套件 / +18 项：renderer-fixes 5、ipc +10、process +1、acceptance +2） |
+| `npm run test:external` | **9 passed**：configure:choose-path-and-enable / settings:no-path-leak / settings:list-renders-engine-without-path / ui:select-backend-and-l1-stream / run-record:external-header / stop:interrupt-and-cancelled / fallback:crash-and-retry-builtin / full-auto:downgrade-notice / no-leaks |
+| `npm run test:electron` | 60 |
+| `npm run test:agent` | main 48 + crash 1 + verify 3 |
+| `npm run test:stress` | 7 + 1 |
+| `npm run test:agent-only` | 27 |
+
+- 本轮 `--ci --runInBand` 未再出现 Jest worker 未优雅退出告警（上一轮有）；notes 明确 L6 未修。
+- 新增：`test/unit/agent-v2.2-m1-renderer-fixes.test.js` 5 项（R10×2、R11、L3×2）；`agent-external-ipc.test.js` 13→23（R1、R2/L8、R3、R4/L7、R5、R6、R7、R12、R13、L5）；`agent-external-process.test.js` 26→27（R8）；`agent-v2.2-m1-acceptance.test.js` 11→13（B1 退出、R9）。
+
+### 13.3 原缺陷清单逐项核对
+
+| 原 ID | 内容 | 复核结果（证据） |
+|---|---|---|
+| 阻断 B1 | 真实 Codex 冒烟缺失，standard 已开放 | **关闭**。`docs/agent-v2.2-m1-smoke-report.md` 已落盘（真实 codex-cli 0.147.0：probe/initialize/文本流/停止/崩溃/thread resume 通过；模型文本为本地 Responses 桩）；`backendRegistry.js:36` permissionModes=['readonly']，`mapPermissionMode` 把 standard/full-auto 收为 readonly 并 notice；`chat.js:1023`/`agent.js:805` 外部分支固定 `permissionMode:'readonly'`；`agentUi.js:626-663` 禁用「标准」「全自动」并标「待验证」 |
+| 应修 A1 | 引擎入口无禁用态与缺失提示（AC-1/7/17） | **关闭**。`externalEngines.js:10-21` externalBackendReadiness（configured/enabled/available + reason）；`selectChatBackend` `:227-241` 无工作区→「外部引擎需要工作区：…」提示并拒绝，未就绪→提示 reason 并拒绝；`agent.js:324` badge aria-disabled + title 原因；`init.js:108-110` 启动时先 refreshExternalBackends |
+| 应修 A2 | AC-19 缺输入区降级提示 | **关闭**。`index.html:218-221` 新增 `#agent-external-unavailable` 横幅（文案+「切回自带 Agent」按钮），`externalEngines.js:331-343` syncExternalFallback 显示；`events.js:298-301` 按钮切回 builtin |
+| 应修 A3 | 外部模式未隐藏模型选择器、缺只读标签/输入区说明 | **基本关闭**。`ui.js:10-31` 外部对话移除 `#model-searchable-select` 并显示 `#external-model-label` →「Codex · <model>」、title「由 Codex 执行，使用其自身登录与额度…」；test:external 断言 modelSelectPresent:false、label 含 Codex。**残留**：输入区正文无可见提示（仅 label title） |
+| 低 L1 | 徽标文案「Codex（L1）」 | **关闭** `agent.js:321` 「Codex · 实验性 · 仅文本」 |
+| 低 L2 | 确认文案缺指定句 | **关闭** `externalEngines.js:278` 含「历史步骤保留可见」「Codex 不继承本对话之前的上下文」（独立 VM 已核） |
+| 低 L3 | 消息级引擎元信息未渲染 | **关闭** `chat.js:846-856` `.message-engine-meta`（由 Codex 执行 · thread 前 8 位 · 模型）+ `agent.js` messageFromRun 回填；renderer-fixes 双测 |
+| 低 L4 | startedWith 不精确 | **已修**（上轮 2e58d30，`run.js` 回退分支） |
+| 低 L5 | 早期失败无 run 文件 | **关闭** `run.js` ensureEarlyRun（catch 且 probe 通过时 createRun）；ipc.test L5 用例 |
+| 低 L6 | Jest worker 告警 | **未修**（notes 明示）；本轮 --ci --runInBand 未复现 |
+| 低 L7 | CHAT_IN_ONE_CODEX_BIN 打包版生效 | **关闭** `probe.js:71-83` envOverrideAllowed（isPackaged→仅 CHAT_IN_ONE_CODEX_TEST_SMOKE=1 允许）；R4/L7 单测 |
+| 低 L8 | 未以 store chat.backend 为权威 | **关闭** `ipc.js` send-message-stream 读 store chat.backend（不一致以 store 为准 + external_backend_mismatch notice）+ `run.js:51` readStoredChatBackend 二次校验；R2/L8 单测 |
+
+### 13.4 安全评审 R1–R13 复核（全部声称已修）
+
+- **R1 TOCTOU**：`run.js:299` 在第一个 await 前 `activeExternalRuns.set(controller)` 预留槽位（同处注册 shutdown hook，finally 统一 delete）→ 关闭；`agent-external-ipc.test.js` R1 并发用例通过。
+- **R2/L8 权威**：`ipc.js` 路由按 store chat.backend + `external_backend_mismatch` notice；`run.js:266` 二次拒绝 builtin chat → 关闭。
+- **R3 权限更严**：`run.js:318` `getEffectiveAuthoritativeState` + `stricterPermissionMode` 再 mapPermissionMode，收紧发 `external_permission_clamped` → 关闭。
+- **R4/L7**：`probe.js:71-83` `envOverrideAllowed()`（打包版仅 `CHAT_IN_ONE_CODEX_TEST_SMOKE=1`）→ 关闭。
+- **R5**：`probe.js:156-158` `requireConfigured` 默认 true（未配置直接 not_configured，不 discover/spawn）；`ipc.js` test-external-engine 未配置返 not_configured → 关闭。
+- **R6**：`run.js` `MAX_CONSECUTIVE_BAD_LINES=20` + `failFatal`；`processHost.js` 超长行 fail+killTree；onProtocolError/onProcessError→failFatal → 关闭。
+- **R7**：`run.js` `throwIfAborted()` 在 probe/initialize/thread/startTurn 各边界 + abort 监听 client.close → 关闭（R7 单测）。
+- **R8**：`processHost.js:85` `killProcessTree()` 供 host 与 runCapture 共用 → 关闭（R8 单测）。
+- **R9**：`run.js:314` `workspaces.acquireWorkspace(...'external:...')` / finally release → 关闭（acceptance R9 用例）。
+- **R10**：`agent.js`/`agentUi.js` 恢复/继续过滤 external；continueRun 返回 `external_continue_unsupported` → 关闭（renderer-fixes 2 测）。
+- **R11**：`externalEngines.js` 切 external 时非 readonly 降只读 + warning；`agentUi.syncPermissionUi` 静默收紧补一次 showNotification → 关闭（renderer-fixes）。
+- **R12**：`ipc.js:882,952` request/set-agent-permission-mode 对 codex-cli 返 `external_full_auto_unsupported` → 关闭（R12 单测）。
+- **R13**：`run.js:72` `sanitizeErrorText`（executablePath/父目录→`<external-engine>`、C:\Users\→%USERPROFILE%），notice/stream-error/catch 走它 → 关闭（R13 单测）。
+
+### 13.5 AC 复验四态（更新）
+
+| AC | 前次 | 本次 | 依据 |
+|---|---|---|---|
+| AC-1 | 部分通过 | **通过** | readiness 门禁 + aria-disabled + 原因提示（VM 探针：未配置→false+「外部引擎未配置…」；默认仍 builtin） |
+| AC-2 | 部分通过 | **通过** | 空对话直切（需 workspace）+ 徽标「Codex · 实验性 · 仅文本」 |
+| AC-3 | 部分通过 | **通过** | 确认文案已含「历史步骤保留可见」「Codex 不继承本对话之前的上下文」；取消不变（VM 已核） |
+| AC-4 | 部分通过 | **部分通过** | 运行中点击被拒+toast 仍在；badge 无 busy 禁用态（aria-disabled 只看 readiness）→ 未变 |
+| AC-5 | 部分通过 | **通过** | 切回内置清 externalThreads + 下一轮走内置（VM）；thread/resume 第二轮由冒烟报告 #9 证实 |
+| AC-6 | 部分通过 | **部分通过** | run-header.external 已断言、test:external 有 UI 链路；仍无「重载应用后还原」的 E2E；L1 无工具卡/审批（M2） |
+| AC-7 | 未通过 | **通过** | 独立 VM：无工作区→false+「外部引擎需要工作区：…」；未就绪→false+reason；就绪→true；`externalEngines.js:227-241` |
+| AC-8 | 通过 | **通过** | 不变（cwd 三处一致、渲染层路径忽略） |
+| AC-9 | 通过 | **通过** | 不变（只读 → approvalPolicy never + 服务端请求 -32601） |
+| AC-10 | 未验证 | **未验证（M2）** | 标准档暂不开放（permissionModes=['readonly']），审批桥 M2 才做 |
+| AC-11 | 通过 | **通过** | 全自动→只读（更严格，按 readonly-only 口径）+ notice；「标准」项亦置灰「待验证」（`agentUi.js:654-663`） |
+| AC-26 | 部分通过 | **部分通过** | 导出/导入保留 backend/externalThreads;schemaVersion 2；回滚实测未做 → 未变 |
+
+### 13.6 剩余缺陷 / 覆盖缺口
+
+- **低优先（未修）**：L6 Jest worker 未优雅退出告警（notes 明示未修；本轮未复现）。
+- **残留小项**：AC-4 的「入口禁用」只在 selectChatBackend 内提示，badge 无 busy 的 aria-disabled/disabled；A3 的输入区正文提示仍只有 `#external-model-label` 的 title 属性；PRD §8「输入区提示」未见独立可见元素。
+- **未验证/覆盖**：AC-6 重载还原无 E2E；AC-26 回滚实测未做；真实 Codex 冒烟为本机 Responses 桩（真实模型输出/真实模型自发提权未验）；打包版未验。
+- **建议项未做（security review S2/S8/S10 等）**：notes 自述 S2（导出导入 backend 清洗）、S8（L1 审批回 decline 而非 -32601）、S10（settings 全量白名单）未做。
+- 与安全评审的最终判定：`docs/reviews/security-review-v2.2-m1.md` §7 复评已落盘 **Go**（2 阻断→0、R1–R13 13/13 已修）；其 7.3 剩余风险（S2/S8/S10 未做、S3 半修、R9 token 可撞、旧索引 backend 缺失、POSIX kill 分支）均不阻断，供 M2 前参考。本复验只针对 R1–R13 / L1–L8 修复与 AC。
+
+### 13.7 复验总结
+
+上轮 1 阻断（smoke 缺失+standard 开放）+ 3 应修（A1–A3）+ 7 项低优先可复核项均已在 2e58d30/5a2d7fe 修复；安全评审 R1–R13 全部有实现与测试；五条基线 + test:external 全绿；AC 从 3/7/1/1 更新为 **8/3/0/1**。**M1 复验通过，可进入 M2。**

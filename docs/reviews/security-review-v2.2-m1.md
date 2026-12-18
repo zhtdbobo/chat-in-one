@@ -1,5 +1,7 @@
 # chat-in-one v2.2 M1 安全评审（外部 Agent 后端骨架）
 
+> 复评更新（2026-12-18，HEAD `5a2d7fe`）：见 §7；复评结论 **Go**（§0 的 No-Go 只针对原 HEAD `a802051`）。
+
 - 评审日期：2026-12-18
 - 评审对象：HEAD `a802051`（M1 实现提交 `a180fe5` + 测试修复 `a802051`）。**行号均指 HEAD `a802051`**；评审期间工作区另有未提交改动（`backendRegistry.js`/`run.js`/`test/unit/agent-external-process.test.js` 等，见 §2 B2 末尾「评审期间进展」），不影响本报告对 HEAD 的结论。
 - 评审范围：`src/js/main/agent/external/{backendRegistry,probe,processHost,jsonRpcClient,codexAppServer,run}.js`、`src/js/main/ipc.js`、`src/js/main/store.js`、`src/js/main/agent/loop.js`、`src/js/main/agent/session.js`、`src/js/externalEngines.js`、`src/js/agent.js`、`src/js/agentUi.js`、`src/js/mcp.js`、`src/js/chat.js`、`src/js/export.js`、`preload.js`、`index.html`
@@ -163,3 +165,54 @@ M1 的安全设计主体方向正确（配置主进程独占、最小环境变�
 2. B2：`turn/start` 传对象形 `sandboxPolicy`（或保留 thread sandbox 并省略该字段），且 fake fixture 校验字段类型、真实 Codex 冒烟通过；`thread/start` 的 `sandbox` 仍为 `read-only`，`approvalPolicy` 仍为 `never`/`on-request`。
 3. R1–R13 中至少 R1/R2/R3/R4/R5/R6/R7 已修并有单测；R8–R13 给出修复或明确的延期记录。
 4. 复跑 `npm test`（33 套件/407 项基线）、`npm run test:agent`、`npm run test:electron` 全绿，新增测试覆盖上述攻击路径。
+
+---
+
+## 7. 复评（2026-12-18，HEAD `5a2d7fe`）
+
+- 复评对象：`5a2d7fe`（R1–R13 修复）并复核 `2e58d30`（B1/B2 修复）；上轮评审基线 `a802051`。
+- 复评方式：看 `git show 5a2d7fe` 的 16 个文件 diff 与最终源码（不只看 `docs/agent-v2.2-m1-notes.md` §9），并本地复跑：`npx jest --runInBand` = **35 套件 / 436 项全过**；`npm run test:external` = **9/9 通过**；`npm run test:electron` 退出码 0。
+- **复评结论：Go**（M1 安全整改通过；§0 的 No-Go 只针对 `a802051`，由本节结论取代）。
+- 计分：**原 2 阻断 → 0 剩余阻断**（B1/B2 已修复）；**R1–R13：13/13 已修复（已修复 13、部分修复 0、未修复 0）**；无新增阻断。
+
+### 7.1 B1/B2 复核（已修复）
+
+- **B1 已修复**：`loop.js:1336-1353` 现在收集 `externalShutdowns`（hook 返回 Promise 时 `Promise.resolve(...).catch`）并与内置 `runs.map(done)` 一起放入 `Promise.race` 的 `Promise.all`，同一 `timeoutMs` 预算内等待；`run.js:303-311` 的 hook 在 `server` 已存在时 `server.client.close('app-quit')` 并 `return Promise.resolve(server.killTree())`。`server` 未创建（probe 阶段）无子进程，`throwIfAborted` 会终止。验收测试 `test/unit/agent-v2.2-m1-acceptance.test.js:451-474`（hang 场景，断言 1.5s 预算内返回且 active 清零）。
+- **B2 已修复**：`backendRegistry.js:84-86` 的 `codexPolicyFor` 返回 `sandbox:'read-only'` + `sandboxPolicy:{type:'readOnly'}`（对象形，schema 正确）；`run.js:502` 用 `policy.sandboxPolicy`；`run.js:442` 的 `thread/start` 仍传 `sandbox:'read-only'`；`run.js:391,395,505` 记录 `turnId`，`run.js:525` 的 `turn/interrupt` 传 `{threadId, turnId}`。真实 Codex 0.147.0 冒烟见 `docs/agent-v2.2-m1-smoke-report.md`（已修协议字段）。此前 `run.js:316` 字符串问题已不存在。
+- 补充：`2e58d30` 将外部权限收窄为 **readonly-only**（`backendRegistry.js:36` `permissionModes:['readonly']`；`mapPermissionMode` 64-73 把 standard 降为 readonly + `unsupportedMode`；`chat.js:1023`/`agent.js:805` 固定发 `permissionMode:'readonly'`）。这比上轮要求的“取更严”更严，可接受，不是回归（`standard` 待 M2 审批桥）。
+
+### 7.2 R1–R13 逐项复核
+
+| 项 | 结论 | 复核证据（5a2d7fe） |
+|---|---|---|
+| R1 并发 TOCTOU | **已修复** | `run.js:290-299`：计数检查→`acquireChatController`→`activeExternalRuns.set(controller)` 全在同一同步块，首个 `await` 在 `run.js:339`；`finally` `run.js:565` delete。测试 `test/unit/agent-external-ipc.test.js:375`（并发 4 请求只剩 1 个 `external_too_many_runs`、计数 3）。 |
+| R2 store `chat.backend` 权威 | **已修复** | `ipc.js:419-448`：`readStoredChatBackend(data.chatId)`，不一致以 store 为准并 `agent-notice{code:'external_backend_mismatch'}`（434-437），未知 id 仍 fail-closed；`run.js:51-62` 实现，`run.js:266-270` handler 内二次拒绝 builtin chat。测试 `agent-external-ipc.test.js:397`。 |
+| R3 权限取更严 | **已修复** | `run.js:318-331`：`getEffectiveAuthoritativeState(chatId, workspaceId)` + `stricterPermissionMode(authoritative.mode, requestedRaw)` → `mapPermissionMode`；被收紧发 `external_permission_clamped`（330）。`backendRegistry.js:36` 起只允许 readonly。测试 `agent-external-ipc.test.js:421`。 |
+| R4 打包版 env override | **已修复** | `probe.js:71-83` `envOverrideAllowed()`：`app.isPackaged===true` 时仅 `CHAT_IN_ONE_CODEX_TEST_SMOKE==='1'` 才允许；`resolveAllowEnv` 用于 `probe.js:99,106,163`。测试 `agent-external-ipc.test.js:439`（isPackaged true → env 被忽略）。 |
+| R5 未配置不 spawn | **已修复** | `probe.js:157-159` 默认 `requireConfigured !== false` 且 `!configured` → 直接 `not_configured`，不 discover/不 spawn；`ipc.js:568-570` `test-external-engine` 先 `isConfiguredEngine` 拒绝；list/probe 默认走该分支。测试 `agent-external-ipc.test.js:459`。注：已配置但 enabled=false 仍可 probe/test 属设置页「测试连接」预期，用户已通过原生对话框选过 path。 |
+| R6 坏行/超长行终止 | **已修复** | `processHost.js:156-162` 带换行超长行 `fail` + `killTree` + return（`145-150` 无换行同路）；`run.js:368-379` 传 `onBadLine` 计数（首行 notice、>=20 行 `failFatal('external_protocol_error')`），`onMessage` 清零（368）；`run.js:418-425` 协议/进程错误改 `failFatal`（`processHost` 146/159 的 `external_protocol_line_too_long` 分支）；`codexAppServer.js:23-30` 透传 `onMessage`。测试 `agent-external-ipc.test.js:477`。 |
+| R7 取消后不 spawn/turn | **已修复** | `run.js:216-220` `throwIfAborted`；调用点 337/342/364/438/440/451/458/461/496（probe 前后、spawn 前、initialize 前后、thread 前后、startTurn 前）；abort 监听 `run.js:429-433` 在 `!turnStarted` 时 `server.client.close('cancelled')` 立即解除 pending RPC。测试 `agent-external-ipc.test.js:490`（hang-init 中止后日志无 `turn/start`）。 |
+| R8 runCapture 杀进程树 | **已修复** | `processHost.js:85-106` 抽出 `killProcessTree(child)`（Windows `taskkill /T /F`）；`processHost.js:192-196` `killTree` 委托；`processHost.js:279-280` `runCapture` 超时改 `void killProcessTree(child)`。测试 `agent-external-process.test.js:257`。 |
+| R9 工作区占用 | **已修复** | `run.js:313-314` `workspaces.acquireWorkspace(workspaceId, workspaceRunToken)`（在首个 await 前），`run.js:566-568` finally `releaseWorkspace`；`workspaces.js:102` `removeWorkspace` → `isWorkspaceActive` → `in_use`。测试 `agent-v2.2-m1-acceptance.test.js:476`。 |
+| R10 不恢复/不 continue | **已修复** | `session.js:551,766` 索引 add `backend`；`agent.js:1307` `refreshRecoveryMap` 过滤非 builtin；`agent.js:1377` `getRecoveryInfo` 过滤；`agent.js:1442-1443` `continueRun` 返回 `external_continue_unsupported`；`agentUi.js:2263-2267` 过滤。测试 `agent-v2.2-m1-renderer-fixes.test.js:38,51`。 |
+| R11 降档原因提示 | **已修复** | `agentUi.js:633-645` `_externalReadonlyNotified` 每 chat 一次 `showNotification('外部引擎仅开放只读权限，已自动切换为只读…')`；`externalEngines.js:243-268` 切到 codex 时降 readonly 并发 warning。测试 `agent-v2.2-m1-renderer-fixes.test.js:78`。 |
+| R12 外部禁 full-auto | **已修复** | `ipc.js:880-883` `request-agent-permission-mode` 在原生确认前对 `chat.backend==='codex-cli'` 返回 `external_full_auto_unsupported`；`ipc.js:947-954` `set-agent-permission-mode` 在消费 token 前同样拒绝。测试 `agent-external-ipc.test.js:512`。 |
+| R13 错误脱敏 | **已修复** | `run.js:72-96` `sanitizeErrorText(text, executablePath, workspacePath)`：executablePath 及父目录→`<external-engine>`、`C:\Users\<user>`→`%USERPROFILE%`；`emitNotice`（177）、`emitTerminalError`（186）、`failFatal`（210）统一走它；`ipc.js:578,597` 的 test-external-engine 消息也 sanitize。测试 `agent-external-ipc.test.js:521`。 |
+
+### 7.3 剩余风险（均不阻断，建议后续）
+
+1. **上轮建议项仍未做**（`docs/agent-v2.2-m1-notes.md:148` 承认）：S2 导入清洗未除 `backend`/`externalThreads`（`export.js:66-78`）；S8 L1 审批请求仍回 `-32601` 而非 `{decision:'decline'}`（`run.js:416`）；S10 顶层 settings 未全量白名单。均非本轮 R 项，不阻断。
+2. **S3 只修了一半**：`processHost.js:158` 的完整行超限判定已用 `Buffer.byteLength`，但无换行流式缓冲 `processHost.js:145` 仍用 `buffer.length`（UTF-16 码元）与 8MB 比较，极端多字节输入可到 ~24MB 才被杀。低危。
+3. **R9 token 可撞**：`run.js:313` `workspaceRunToken = 'external:' + String(requestId || chatId || controller.chatId || 'run')`，来自渲染层可重放的 `requestId`。恶意渲染层若对同一 workspace 的两个不同 chat 发同一 `requestId` 的两个外部 run，`activeWorkspaceRuns` 的 Set 只存一个 token，先结束者 `releaseWorkspace` 会把第二个 run 的占用一起清掉 → `removeWorkspace` 可成功。建议 token 用内部随机值/`controller`（非请求字段）。低危（需要渲染层已 compromised）。
+4. **旧索引兼容**：`session.js:551` 只在新写入的 index 里有 `backend`；5a2d7fe 之前产生的旧 index 条目缺该字段，会被 `(!run.backend || run.backend==='builtin')` 当成内置。属迁移边角（M1 未发布）。建议 fallback 读 run header。
+5. `killProcessTree` POSIX 分支依赖 `process.kill(-pid)`，但 `spawn` 未设 `detached:true` → POSIX 下进程组 kill 不生效（回退 child.kill 只杀直接子）。项目 Windows-only，不阻断；如未来跨平台需 `detached:true`。
+6. B1 的 `run.js:306` 在 `server===null` 时 hook 返回 `undefined`：此时尚未 spawn，无子进程可杀，`throwIfAborted` 会中止；已知可接受（无子进程）。
+
+### 7.4 复评条件对照
+
+- §6-1 B1：等待外部 `done` + 预算内 `killTree` ✔ + `agent-v2.2-m1-acceptance.test.js:451` 挂起测试 ✔。
+- §6-2 B2：对象形 `sandboxPolicy` + `thread/start sandbox:'read-only'` 保留 ✔ + 真实 Codex 冒烟（`agent-v2.2-m1-smoke-report.md`） ✔。
+- §6-3 R1–R13：13/13 已修 + 对应单测 ✔（R1–R7、R12、R13 在 `agent-external-ipc.test.js:375-521`；R8 在 `agent-external-process.test.js:257`；R9 在 `agent-v2.2-m1-acceptance.test.js:476`；R10/R11 在 `agent-v2.2-m1-renderer-fixes.test.js:38-78`）。
+- §6-4 测试：`npx jest --runInBand` 35 suites / 436 tests 全过（本地复跑）；`npm run test:external` 9/9；`npm run test:electron` exit 0；`npm run test:agent` exit 0（本地复跑）。
+
+**最终结论：Go。** 无剩余阻断；未修复的安全应修为 0。上轮 No-Go 由本节复评关闭。
