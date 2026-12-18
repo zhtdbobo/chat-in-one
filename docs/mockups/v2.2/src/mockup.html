@@ -1,0 +1,756 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <title>chat-in-one · v2.2 界面样图：todo 清单 · 审批交互打磨 · 权限档</title>
+    <!-- Same assets as index.html, copied verbatim into this mockup folder (2026-12-19 snapshot). -->
+    <link rel="stylesheet" href="vendor/phosphor/regular/style.css">
+    <link rel="stylesheet" href="vendor/phosphor/fill/style.css">
+    <link rel="stylesheet" href="fonts/inter.css">
+    <link rel="stylesheet" href="css/index.css">
+    <link rel="stylesheet" href="mockup.css">
+</head>
+
+<body class="dark-theme">
+    <div class="titlebar-drag-region">
+        <span class="app-title">chat-in-one</span>
+    </div>
+    <div id="stage"></div>
+
+    <script>
+    (function () {
+        'use strict';
+
+        var WORKSPACE = {
+            id: 'ws-chat-in-one', name: 'chat-in-one',
+            path: 'D:\\Program\\Compiler\\GitFile\\chat-in-one'
+        };
+        var DEFAULT_WS = {
+            id: 'ws-default', name: '默认工作区', badge: '默认',
+            path: 'C:\\Users\\Lenovo\\Documents\\chat-in-one\\workspace',
+            badgeTitle: '主进程自动创建的默认工作区'
+        };
+        var DOCS_WS = { id: 'ws-docs', name: 'docs', path: 'D:\\work\\docs' };
+
+        var SIDEBAR = [
+            { ws: DEFAULT_WS, expanded: true, chats: [
+                { title: '整理会议纪要' },
+                { title: '解释这段 SQL' }
+            ] },
+            { ws: WORKSPACE, expanded: true, chats: [
+                { title: '修复登录校验', active: true },
+                { title: '重构侧边栏' }
+            ] },
+            { ws: DOCS_WS, expanded: false, chats: [
+                { title: '发布检查清单' }
+            ] }
+        ];
+
+        var ABS_LOGIN = 'D:\\Program\\Compiler\\GitFile\\chat-in-one\\src\\login.js';
+
+        /* ------------------------------------------------------- helpers */
+        function esc(value) {
+            return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+            });
+        }
+
+        function icon(name, cls) {
+            return '<i class="ph ' + name + (cls ? ' ' + cls : '') + '"></i>';
+        }
+
+        function chatItem(chat) {
+            return '<div class="chat-item' + (chat.active ? ' active' : '') + '" data-chat-id="c-' + esc(chat.title) + '">' +
+                '<i class="ph ph-chat-circle"></i><span class="chat-item-title">' + esc(chat.title) + '</span></div>';
+        }
+
+        function groupMarkup(group) {
+            var ws = group.ws;
+            var expanded = group.expanded !== false;
+            var chats = group.chats || [];
+            var bodyId = 'ws-chats-' + ws.id;
+            var isDefault = ws.id === 'ws-default';
+            var html = '<section class="workspace-group" data-workspace-id="' + esc(ws.id) + '"' + (isDefault ? ' data-default="true"' : '') + '>';
+            html += '<header class="workspace-group-header">';
+            html += '<button type="button" class="workspace-group-toggle" aria-expanded="' + (expanded ? 'true' : 'false') + '" aria-controls="' + bodyId + '" aria-label="折叠/展开 ' + esc(ws.name) + '" title="折叠/展开"><i class="ph ph-caret-right"></i></button>';
+            html += '<span class="workspace-group-icon" aria-hidden="true"><i class="ph ph-folder"></i></span>';
+            html += '<span class="workspace-group-name" title="' + esc(ws.path) + '">' + esc(ws.name) + '</span>';
+            if (ws.badge) html += '<span class="workspace-group-badge" title="' + esc(ws.badgeTitle || ws.badge) + '">' + esc(ws.badge) + '</span>';
+            html += '<span class="workspace-group-count" aria-label="' + chats.length + ' 个对话">' + chats.length + '</span>';
+            html += '<button type="button" class="workspace-group-new" data-action="new-chat" title="' + (isDefault ? '在此工作区新建对话 (Ctrl+N)' : '在此工作区新建对话') + '" aria-label="在' + esc(ws.name) + '新建对话"><i class="ph ph-plus"></i></button>';
+            html += '<div class="workspace-group-actions">';
+            html += '<button type="button" class="workspace-group-more" data-action="workspace-menu" title="工作区操作" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(ws.name) + ' 工作区操作"><i class="ph ph-dots-three-outline"></i></button>';
+            html += '<div class="workspace-group-menu" role="menu" hidden>' +
+                '<button type="button" role="menuitem" data-action="rename-workspace"><i class="ph ph-pencil-simple"></i>重命名</button>' +
+                '<button type="button" role="menuitem" data-action="open-workspace"><i class="ph ph-folder-open"></i>打开文件夹</button>' +
+                (isDefault ? '<p class="workspace-group-menu-note" role="presentation">默认工作区不可移除</p>'
+                    : '<button type="button" role="menuitem" class="danger" data-action="remove-workspace"><i class="ph ph-trash"></i>移除工作区</button>') +
+                '</div></div></header>';
+            html += '<div class="workspace-group-chats" id="' + bodyId + '"' + (expanded ? '' : ' hidden') + '>';
+            chats.forEach(function (chat) { html += chatItem(chat); });
+            html += '</div></section>';
+            return html;
+        }
+
+        function sidebarMarkup() {
+            var html = '<aside class="sidebar" id="sidebar" style="width: 220px; min-width: 220px;">';
+            html += '<div class="sidebar-header">';
+            html += '<div class="sidebar-toolbar"><span class="sidebar-section-title">工作区</span>' +
+                '<button type="button" id="add-workspace-btn" class="btn btn-ghost sidebar-tool-btn" title="添加工作区文件夹（选择文件夹后在该工作区新建对话）">' +
+                '<i class="ph ph-folder-plus"></i><span>添加工作区</span></button></div>';
+            html += '<div id="sidebar-actions-default" style="display: flex; gap: 8px;">' +
+                '<button id="export-chats-btn" class="btn btn-ghost" style="flex: 1; font-size: 13px; padding: 8px 6px;" title="导出对话记录">' +
+                '<i class="ph ph-file-arrow-up" style="color: #10b981; font-size: 16px;"></i> 导出</button>' +
+                '<button id="import-chats-btn" class="btn btn-ghost" style="flex: 1; font-size: 13px; padding: 8px 6px;" title="导入对话记录">' +
+                '<i class="ph ph-file-arrow-down" style="color: #3b82f6; font-size: 16px;"></i> 导入</button></div>';
+            html += '</div>';
+            html += '<div class="chat-list workspace-chat-list" id="chat-list">';
+            SIDEBAR.forEach(function (group) { html += groupMarkup(group); });
+            html += '<button type="button" id="add-workspace-row" class="workspace-add-row"><i class="ph ph-folder-plus"></i> 添加工作区…</button>';
+            html += '</div>';
+            html += '<div class="sidebar-footer">' +
+                '<button id="companions-btn" class="btn btn-ghost btn-block"><i class="ph ph-users"></i> 我的搭档</button>' +
+                '<button id="settings-btn" class="btn btn-ghost btn-block"><i class="ph ph-gear"></i> 设置</button>' +
+                '<button id="about-btn" class="btn btn-ghost btn-block"><i class="ph ph-info"></i> 关于</button></div>';
+            html += '</aside>';
+            return html;
+        }
+
+        function headerMarkup(data) {
+            var chat = data.chat || {};
+            var external = chat.backend === 'codex-cli';
+            var permission = chat.permission || 'standard';
+            var html = '<header class="chat-header">';
+            html += '<div class="chat-title" id="current-chat-title" style="flex: 1;">' + esc(chat.title || '新对话') + '</div>';
+            html += '<div class="agent-header-controls" id="agent-header-controls">';
+            html += '<span class="agent-backend-badge" id="agent-backend-badge" title="' +
+                (external ? '本对话由外部引擎（Codex）执行：实验性 · 仅文本输出；外部引擎自行管理工具与权限，本客户端不展示其步骤与审批'
+                    : '本对话由内置 Agent 执行（点击切换到外部引擎 Codex）') +
+                '" data-backend="' + (external ? 'codex-cli' : 'builtin') + '" data-engine-ready="true">' +
+                (external ? 'Codex · 实验性 · 仅文本' : '内置 Agent') + '</span>';
+            html += '<button type="button" class="agent-workspace-chip" id="agent-workspace-chip" title="工作区：' + esc(WORKSPACE.path) + '（点击切换）" data-workspace-state="selected">' +
+                '<i class="ph ph-folder"></i><span id="agent-workspace-name">' + esc(WORKSPACE.name) + '</span></button>';
+            var modeLabel = permission === 'readonly' ? '只读' : (permission === 'full-auto' ? '全自动' : '标准（默认）');
+            var fullOption = external
+                ? '<option value="full-auto" disabled>全自动（外部引擎不支持）</option>'
+                : '<option value="full-auto"' + (permission === 'full-auto' ? ' selected' : '') + '>全自动</option>';
+            var standardOption = external
+                ? '<option value="standard" disabled>标准（外部引擎待验证）</option>'
+                : '<option value="standard"' + (permission === 'standard' ? ' selected' : '') + '>标准（默认）</option>';
+            var selectTitle = external
+                ? '外部引擎当前仅开放只读权限（标准档需审批桥，待验证）'
+                : '未选择工作区时不能使用全自动';
+            html += '<label class="agent-permission-control" id="agent-permission-control" for="agent-permission-mode">' +
+                '<i class="ph ph-shield-check" aria-hidden="true"></i><span class="agent-permission-label">权限</span>' +
+                '<select id="agent-permission-mode" class="agent-permission-select" aria-label="Agent 权限档位：' + esc(modeLabel) + '" title="' + esc(selectTitle) + '">' +
+                '<option value="readonly"' + (permission === 'readonly' ? ' selected' : '') + '>只读</option>' +
+                standardOption + fullOption + '</select></label>';
+            if (!external) {
+                html += '<div class="agent-mcp-control" id="agent-mcp-control">' +
+                    '<button type="button" class="agent-mcp-btn" id="agent-mcp-btn" aria-haspopup="menu" aria-expanded="false" aria-label="本对话 MCP 服务器（已选 1）" title="选择本对话可用的 MCP 服务器">' +
+                    '<i class="ph ph-plugs" aria-hidden="true"></i><span>MCP</span><span class="agent-mcp-count" id="agent-mcp-count">1</span></button>' +
+                    '<div class="agent-mcp-menu" id="agent-mcp-menu" role="menu" aria-label="按对话 MCP 服务器" hidden></div></div>';
+            }
+            html += '</div></header>';
+            return html;
+        }
+
+        function bannerMarkup(visible) {
+            return '<div class="agent-full-auto-banner" id="agent-full-auto-banner" role="alert"' + (visible ? '' : ' hidden') + '>' +
+                '<i class="ph ph-warning agent-full-auto-banner-icon" aria-hidden="true"></i>' +
+                '<span class="agent-full-auto-banner-text" id="agent-full-auto-banner-text">全自动 · 本会话 · 写文件/改文件/执行命令不再确认（非沙箱，可访问工作区外与网络，无回滚）</span>' +
+                '<button type="button" class="agent-link-btn" id="agent-full-auto-banner-revert">切回标准</button></div>';
+        }
+
+        function inputAreaMarkup(data) {
+            var busy = data.busy !== false;
+            var html = '<div class="input-area" id="input-area"><div class="input-wrapper">';
+            html += '<div class="agent-first-guide" id="agent-first-guide" role="status" hidden></div>';
+            html += '<div class="agent-permission-hint" id="agent-permission-hint">读文件和搜索自动执行，写文件、执行命令必先问你</div>';
+            html += '<div class="agent-input-hint" id="agent-input-hint" hidden></div>';
+            html += '<div class="input-row-main" style="position: relative;"><div style="position: relative; flex: 1;">' +
+                '<div id="attachments-preview" class="attachments-preview" style="display: none;"></div>' +
+                '<textarea id="message-input" placeholder="描述你要做的事…（读文件和搜索自动执行，写文件、执行命令必先问你）" rows="1" style="width: 100%; padding-right: 80px;"></textarea></div>' +
+                '<div class="send-stop-container">' +
+                '<button id="send-btn" class="btn btn-icon btn-send" title="发送 (Enter)"' + (busy ? ' style="display: none;"' : '') + '><i class="ph-fill ph-paper-plane-right"></i></button>' +
+                '<button id="stop-btn" class="btn btn-icon btn-stop" title="停止"' + (busy ? ' style="display: flex;"' : ' style="display: none;"') + '><i class="ph-fill ph-stop-circle"></i></button>' +
+                '</div></div>';
+            html += '<div class="input-row-tools"><div class="tools-left">' +
+                '<button id="add-btn" class="tool-btn" title="添加内容"><i class="ph ph-plus"></i></button>' +
+                '<button id="context-compress-btn" class="tool-btn" title="上下文压缩 / 查看占用"><i class="ph ph-arrows-in"></i></button>' +
+                '<button class="tool-btn" title="集成知识库"><i class="ph ph-books"></i></button>' +
+                '<button id="conversation-settings-btn" class="tool-btn" title="对话设置"><i class="ph ph-sliders"></i></button>' +
+                '</div><div class="tools-right"><div class="model-select-wrapper" id="model-select-wrapper" style="display: flex; align-items: center; gap: 6px;">' +
+                '<div class="searchable-select" id="model-searchable-select"><div class="select-trigger">' +
+                '<i class="ph ph-cpu"></i><span class="selected-value">DeepSeek-V3.2</span><i class="ph ph-caret-down"></i>' +
+                '</div></div></div></div></div>';
+            html += '</div><div class="ai-disclaimer">内容由 AI 生成，可能存在不准确或错误，请仔细甄别和核实重要信息。</div></div>';
+            return html;
+        }
+
+        function userMessage(text) {
+            return '<div class="message user"><div class="avatar"><i class="ph ph-user"></i></div><div class="message-content">' +
+                '<div class="message-scroll"><div class="markdown-body"><p>' + esc(text) + '</p></div></div>' +
+                '</div></div>';
+        }
+
+        function requestStatusMarkup(data) {
+            var busy = data.busy !== false;
+            if (!busy) return '';
+            return '<div class="request-status" data-agent-status="true" role="status">' +
+                '<span class="request-status-phase" role="status" aria-live="polite" aria-atomic="true">' + esc(data.phase || '步骤 3/20 · 正在执行工具 (2/3)') + '</span>' +
+                '<span class="request-status-metrics" aria-hidden="true"> · 首个回复片段 0.8s · 总耗时 2.4s · 已接收 1,204 字符</span></div>';
+        }
+
+        /* ------------------------------------------------- todo panel (createTodoPanel) */
+        function todoPanelMarkup(todos) {
+            var items = todos.items || [];
+            var open = todos.open != null ? todos.open : items.length <= 8;
+            var html = '<details class="agent-todo-panel" data-field="todoPanel" data-count="' + items.length + '"' + (open ? ' open' : '') + '>';
+            html += '<summary class="agent-todo-head">' +
+                '<span class="agent-todo-title">待办清单</span>' +
+                '<span class="agent-todo-count">' + (items.length > 8 ? '共 ' + items.length + ' 项，展开' : '共 ' + items.length + ' 项') + '</span>' +
+                '</summary>';
+            html += '<ul class="agent-todo-list">';
+            items.forEach(function (item, index) {
+                var mark = item.status === 'completed' ? '✓' : (item.status === 'in_progress' ? '◐' : '○');
+                var textEl = item.status === 'completed'
+                    ? '<s class="agent-todo-text" style="text-decoration: line-through">' + esc(item.text) + '</s>'
+                    : '<span class="agent-todo-text">' + esc(item.text) + '</span>';
+                html += '<li class="agent-todo-item" data-status="' + item.status + '" data-todo-id="' + esc(item.id || ('t' + (index + 1))) + '">' +
+                    '<span class="agent-todo-mark" aria-hidden="true">' + mark + '</span>' + textEl + '</li>';
+            });
+            html += '</ul>';
+            if (todos.explanation) {
+                html += '<p class="agent-todo-explanation" data-field="todoExplanation">' + esc(todos.explanation) + '</p>';
+            }
+            html += '</details>';
+            return html;
+        }
+
+        /* ------------------------------------------- tool card (createToolCard) */
+        function toolCardMarkup(call) {
+            var status = call.status;
+            var statusLabel = { ok: '成功', running: '执行中', awaiting_approval: '待审批', denied: '已拒绝', error: '失败' }[status] || status;
+            var statusIcon = { ok: 'ph-check-circle', running: 'ph-spinner', awaiting_approval: 'ph-hand', denied: 'ph-prohibit', error: 'ph-x-circle' }[status] || 'ph-clock';
+            var auto = call.permission === 'auto' && call.source !== 'mcp';
+            var html = '<details class="agent-tool-card agent-tool-details" data-call-id="' + esc(call.callId) + '" data-tool="' + esc(call.tool) + '" data-source="' + esc(call.source || 'builtin') + '" data-status="' + status + '" data-permission="' + esc(call.permission || 'auto') + '"' + (call.open ? ' open' : '') + '>';
+            html += '<summary class="agent-tool-summary agent-tool-head">' +
+                '<i class="ph ' + call.icon + ' agent-tool-icon"></i>' +
+                '<span class="agent-tool-title agent-tool-name" title="' + esc(call.tool) + '">' + esc(call.title) + '</span>' +
+                '<span class="agent-tool-target" title="' + esc(call.targetTitle || call.target) + '">' + esc(call.target) + '</span>' +
+                '<span class="agent-tool-auto-badge"' + (auto ? ' title="自动执行：读文件和搜索无需确认"' : ' hidden') + '>自动执行</span>' +
+                '<span class="agent-tool-status" data-status="' + status + '"><i class="ph ' + statusIcon + ' agent-tool-status-icon' + (status === 'running' ? ' agent-spin' : '') + '"></i><span class="agent-tool-status-text">' + statusLabel + '</span></span>' +
+                '<span class="agent-tool-duration"' + (call.duration ? '' : ' hidden') + '>' + esc(call.duration || '') + '</span>' +
+                '<i class="ph ph-caret-right agent-tool-caret"></i></summary>';
+            html += '<div class="agent-tool-body">';
+            html += '<p class="agent-tool-purpose"><span class="agent-tool-purpose-label">用途：</span><span class="agent-tool-purpose-text">' + esc(call.purpose) + '</span></p>';
+            if (call.commandActions && call.commandActions.length) {
+                html += '<p class="agent-tool-command-actions">动作摘要：' + esc(call.commandActions.join('、')) + '</p>';
+            }
+            if (call.args) {
+                html += '<section class="agent-tool-section" data-section="args"><h4 class="agent-tool-section-title">参数</h4><pre class="agent-tool-pre agent-tool-args">' + esc(call.args) + '</pre></section>';
+            }
+            if (call.errorText) {
+                html += '<div class="agent-tool-error"><i class="ph ph-warning-circle agent-tool-error-icon"></i><span class="agent-tool-error-text">' + esc(call.errorText) + '</span></div>';
+            }
+            if (call.stateNote) {
+                html += '<p class="agent-tool-state-note">' + esc(call.stateNote) + '</p>';
+            }
+            html += '</div></details>';
+            return html;
+        }
+
+        function stepMarkup(step) {
+            var html = '<div class="agent-step" data-step="' + step.step + '">';
+            html += '<div class="agent-step-head agent-step-header">' +
+                '<span class="agent-step-title agent-step-label">第 ' + step.step + ' 步</span>' +
+                '<span class="agent-step-meta">' + esc(step.meta || '') + '</span></div>';
+            html += '<div class="agent-step-text" hidden></div>';
+            html += '<div class="agent-step-cards agent-step-tools">';
+            step.cards.forEach(function (card) { html += toolCardMarkup(card); });
+            html += '</div></div>';
+            return html;
+        }
+
+        function processMarkup(data) {
+            var p = data.process || {};
+            var permission = data.chat && data.chat.permission || 'standard';
+            var external = data.chat && data.chat.backend === 'codex-cli';
+            var state = p.state || 'running';
+            var stateLabel = { running: '运行中', completed: '已完成', error: '失败' }[state] || state;
+            var stateIcon = { running: 'ph-spinner', completed: 'ph-check-circle', error: 'ph-x-circle' }[state] || 'ph-spinner';
+            var label = external ? ('Codex · ' + stateLabel) : stateLabel;
+            var permBadge = permission === 'full-auto'
+                ? '<span class="agent-process-permission" data-permission-mode="full-auto" title="本会话为全自动：写文件、执行命令不再逐次确认（非沙箱，可访问本机）">全自动</span>'
+                : (permission === 'readonly'
+                    ? '<span class="agent-process-permission" data-permission-mode="readonly" title="本会话为只读：写文件和执行命令会被直接拒绝，不会弹出审批">只读</span>'
+                    : '<span class="agent-process-permission" hidden></span>');
+            var html = '<details class="agent-process" data-state="' + state + '" data-user-toggled="false"' + (p.open !== false ? ' open' : '') + '>';
+            html += '<summary class="agent-process-head">' +
+                '<i class="ph ph-caret-right agent-process-caret"></i>' +
+                '<span class="agent-process-title">执行过程</span>' +
+                '<span class="agent-process-stats">' + esc(p.stats || '') + '</span>' +
+                permBadge +
+                '<span class="agent-process-state" data-state="' + state + '"><i class="ph ' + stateIcon + ' agent-process-state-icon' + (state === 'running' ? ' agent-spin' : '') + '"></i><span class="agent-process-state-text">' + label + '</span></span>' +
+                '<button type="button" class="agent-link-btn agent-process-collapse-all" title="收起本消息内的全部步骤和工具卡片">收起全部</button>' +
+                '</summary>';
+            html += '<div class="agent-process-body">';
+            if (p.todo) html += todoPanelMarkup(p.todo);
+            (p.steps || []).forEach(function (step) { html += stepMarkup(step); });
+            html += '</div></details>';
+            return html;
+        }
+
+        function liveMessageMarkup(data) {
+            var html = '<div class="message assistant agent-message" data-run-status="running" data-run-id="run-8f3a1c2e">' +
+                '<div class="avatar"><i class="ph ph-robot"></i></div><div class="message-content"><div class="message-scroll">';
+            html += '<div class="agent-timeline">' +
+                '<div class="sr-only agent-status-live" role="status" aria-live="polite" aria-atomic="true">步骤 3/20</div>' +
+                '<div class="agent-thinking-host" hidden></div>';
+            var notices = data.notices || [];
+            html += '<div class="agent-notices" role="status" aria-live="polite"' + (notices.length ? '' : ' hidden') + '>';
+            notices.forEach(function (notice) {
+                html += '<div class="agent-notice agent-notice-warn" data-level="warn"' + (notice.code ? ' data-code="' + esc(notice.code) + '"' : '') + '>' + esc(notice.message) + '</div>';
+            });
+            html += '</div>';
+            html += processMarkup(data);
+            html += '<div class="agent-timeline-output"><div class="agent-answer markdown-body" hidden></div></div>' +
+                '<div class="agent-pause-host" hidden></div>';
+            html += '</div></div>';
+            html += requestStatusMarkup(data);
+            html += '</div></div>';
+            return html;
+        }
+
+        function historyMessageMarkup(data) {
+            var html = '<div class="message assistant agent-message" data-run-status="completed" data-run-id="run-6b2d4f11">' +
+                '<div class="avatar"><i class="ph ph-robot"></i></div><div class="message-content"><div class="message-scroll">';
+            html += '<div class="markdown-body agent-answer"><p>' + esc(data.answer) + '</p></div>';
+            html += processMarkup(data);
+            html += '<details class="agent-run-record" data-run-id="run-6b2d4f11" data-loaded="false" data-loading="false" data-status="completed">' +
+                '<summary class="agent-run-record-head">' +
+                '<i class="ph ph-caret-right agent-process-caret agent-run-record-caret"></i>' +
+                '<span class="agent-run-record-title">运行记录</span>' +
+                '<span class="agent-run-record-meta">' + esc(data.runRecordMeta) + '</span></summary>' +
+                '<div class="agent-run-record-body"><p class="agent-run-record-loading" role="status" hidden></p>' +
+                '<p class="agent-run-record-error" role="alert" hidden></p>' +
+                '<div class="agent-run-record-content" hidden></div></div></details>';
+            html += '</div><div class="message-meta">' + esc(data.meta) + '</div></div></div>';
+            return html;
+        }
+
+        /* ------------------------------------------- approval card (createApprovalItem) */
+        function riskBadge(risk, label, iconName) {
+            return '<span class="agent-risk-badge" data-risk="' + risk + '"><i class="ph ' + iconName + '"></i><span>' + esc(label) + '</span></span>';
+        }
+
+        function fieldMarkup(label, cls, dataField, value, extraHtml) {
+            return '<div class="agent-approval-field"><dt>' + esc(label) + '</dt>' +
+                '<dd' + (cls ? ' class="' + cls + '"' : '') + (dataField ? ' data-field="' + dataField + '"' : '') + '>' + value + (extraHtml || '') + '</dd></div>';
+        }
+
+        function approvalItemMarkup(item) {
+            var html = '<article class="agent-approval-item" data-approval-id="' + esc(item.approvalId) + '" data-call-id="' + esc(item.callId) + '" data-risk="' + item.risk + '" data-submitting="false">';
+            html += '<p class="agent-approval-summary" data-field="summary">' + esc(item.summary) + '</p>';
+            if (item.external) {
+                html += '<span class="agent-approval-engine-badge" data-field="engineBadge">Codex</span>';
+                html += '<p class="agent-approval-external-note" data-field="externalNote">外部引擎（Codex）审批：仅本次有效；其沙箱策略与自带 Agent 不同，部分操作可能不弹卡；不保证读取范围。</p>';
+            }
+            if (item.seq) {
+                html += '<p class="agent-approval-seq" data-field="confirmSeq" data-seq="' + item.seq + '">本次任务第 ' + item.seq + ' 次确认</p>';
+            }
+            html += '<div class="agent-approval-item-head">' + riskBadge(item.risk, item.riskLabel, item.riskIcon) +
+                '<span class="agent-approval-tool">' + esc(item.toolName) + '</span></div>';
+            if (item.purpose) html += '<p class="agent-approval-purpose">' + esc(item.purpose) + '</p>';
+            if (item.reason) html += '<p class="agent-approval-reason" data-field="reason">为什么需要这一步：' + esc(item.reason) + '</p>';
+            html += '<dl class="agent-approval-fields">';
+            html += fieldMarkup('工作区', 'agent-approval-workspace', 'workspace', esc(WORKSPACE.name));
+            html += fieldMarkup('操作类型', 'agent-approval-operation', 'operation', esc(item.operation));
+            if (item.kind === 'command') {
+                html += fieldMarkup('完整命令', '', 'command', '<pre class="agent-tool-pre agent-approval-command">' + esc(item.command) + '</pre>');
+                html += fieldMarkup('工作目录', 'agent-approval-cwd', 'cwd', esc(item.cwdDisplay));
+                if (item.timeout) html += fieldMarkup('超时', 'agent-approval-timeout', 'timeout', esc(item.timeout));
+                html += '<div class="agent-approval-command-actions" data-field="commandActions">' +
+                    '<span class="agent-approval-command-actions-label">动作摘要：</span>';
+                item.commandActions.forEach(function (action) {
+                    html += '<span class="agent-approval-command-action">' + esc(action) + '</span>';
+                });
+                html += '</div>';
+            } else if (item.kind === 'write') {
+                html += fieldMarkup('绝对路径', 'agent-approval-path agent-approval-path-small', 'path', esc(item.absolutePath),
+                    '<button type="button" class="agent-link-btn agent-approval-copy-btn" title="复制绝对路径" aria-label="复制绝对路径">复制</button>');
+                html += fieldMarkup('工作区内路径', 'agent-approval-relpath', 'relativePath', esc(item.relativePath));
+            } else if (item.kind === 'mcp') {
+                html += fieldMarkup('服务器', 'agent-approval-server', 'server', esc(item.server));
+                html += fieldMarkup('工具名称', 'agent-approval-mcp-tool', 'tool', esc(item.mcpTool));
+            }
+            html += '</dl>';
+            if (item.diff) {
+                html += '<div class="agent-approval-preview" data-kind="diff">' + diffMarkup(item.diff) + '</div>';
+            } else {
+                html += '<div class="agent-approval-preview" hidden></div>';
+            }
+            html += '<p class="agent-approval-impact"><i class="ph ph-info"></i><span><strong>预期影响：</strong>' + esc(item.impact) + '</span></p>';
+            html += '<p class="agent-approval-consent-note">此操作每次都会单独询问；不会记住为会话或永久授权。此操作无法自动撤销。允许后仅执行这一次；拒绝则不会执行该操作，任务会继续。</p>';
+            html += '<p class="agent-approval-invalid" role="alert" hidden>审批信息不完整，无法确认。你可以拒绝此操作或停止运行。</p>';
+            html += '<p class="agent-approval-error" role="alert" hidden></p>';
+            html += '<div class="agent-approval-actions">' +
+                '<button class="btn btn-ghost agent-approval-deny" type="button" data-decision="deny" title="拒绝：不执行此操作，任务继续">拒绝</button>' +
+                '<button class="btn btn-primary agent-approval-allow" type="button" data-decision="allow_once" title="允许后仅执行这一次；此操作无法自动撤销">允许一次</button></div>';
+            html += '<details class="agent-approval-feedback"' + (item.feedbackOpen ? ' open' : '') + '>' +
+                '<summary class="agent-approval-feedback-summary">拒绝并说明原因（可选）</summary>' +
+                '<textarea class="agent-approval-feedback-input" data-field="feedback" maxlength="500" rows="2" placeholder="拒绝并说明原因（可选，≤500 字）">' +
+                (item.feedbackValue ? esc(item.feedbackValue) : '') + '</textarea></details>';
+            html += '</article>';
+            return html;
+        }
+
+        function diffMarkup(diff) {
+            var html = '<div class="agent-diff" data-truncated="false">' +
+                '<div class="agent-diff-head"><span class="agent-diff-title">变更预览</span>' +
+                '<span class="agent-diff-stats">新增 ' + diff.additions + ' 行 · 删除 ' + diff.deletions + ' 行</span></div>' +
+                '<div class="agent-diff-body" role="group" tabindex="0" aria-label="变更预览：新增 ' + diff.additions + ' 行，删除 ' + diff.deletions + ' 行">';
+            diff.lines.forEach(function (line) {
+                var cls = line.type === 'add' ? 'add' : (line.type === 'del' ? 'del' : 'context');
+                var sign = line.type === 'add' ? '+' : (line.type === 'del' ? '−' : ' ');
+                html += '<div class="agent-diff-line ' + cls + '">' +
+                    '<span class="agent-diff-gutter" aria-hidden="true">' +
+                    '<span class="agent-diff-num agent-diff-old">' + (line.oldNum || '') + '</span>' +
+                    '<span class="agent-diff-num agent-diff-new">' + (line.newNum || '') + '</span>' +
+                    '<span class="agent-diff-sign">' + sign + '</span></span>' +
+                    '<code class="agent-diff-code">' + esc(line.text) + '</code></div>';
+            });
+            html += '</div></div>';
+            return html;
+        }
+
+        function approvalModalMarkup(items, visible) {
+            var html = '<div class="agent-approval-overlay" id="agent-approval-modal" role="dialog" aria-modal="true" aria-labelledby="agent-approval-title" aria-describedby="agent-approval-desc"' + (visible ? '' : ' hidden') + '>';
+            html += '<div class="agent-approval-panel" tabindex="-1">' +
+                '<header class="agent-approval-header"><div class="agent-approval-heading">' +
+                '<h2 id="agent-approval-title">需要你的确认</h2>' +
+                '<p id="agent-approval-desc">Agent 请求执行以下操作。允许前不会产生任何改动。</p></div>' +
+                '<span class="agent-approval-count" id="agent-approval-count" aria-live="polite">待确认 ' + items.length + ' 项</span>' +
+                '<button type="button" class="btn btn-ghost btn-sm agent-approval-stop" id="agent-approval-stop-btn">停止运行</button></header>';
+            html += '<div class="agent-approval-body" id="agent-approval-list">';
+            items.forEach(function (item) { html += approvalItemMarkup(item); });
+            html += '</div><footer class="agent-approval-footer"><p class="agent-approval-footnote">此操作每次都会单独询问；不会记住为会话或永久授权。按 Esc 或点击空白处不会关闭本窗口。</p></footer></div></div>';
+            return html;
+        }
+
+        function mainMarkup(data) {
+            var html = '<main class="chat-area" data-mode="agent" data-permission-mode="' + (data.chat.permission || 'standard') + '">';
+            html += headerMarkup(data);
+            html += bannerMarkup(data.chat.permission === 'full-auto');
+            html += '<div class="message-container" id="message-container"><div id="messages-list">';
+            html += userMessage(data.userText);
+            html += data.history ? historyMessageMarkup(data) : liveMessageMarkup(data);
+            html += '</div></div>';
+            html += inputAreaMarkup(data);
+            html += '</main>';
+            return html;
+        }
+
+        function sceneMarkup(data) {
+            var root = document.createElement('div');
+            root.className = 'mockup-scene';
+            root.dataset.scene = data.id;
+            if (data.theme === 'light') root.classList.add('light-theme');
+            root.innerHTML = '<div class="app-container">' + sidebarMarkup() + '<div class="sidebar-resizer"></div>' + mainMarkup(data) +
+                approvalModalMarkup(data.approvals || [], !!(data.approvals && data.approvals.length)) + '</div>';
+            return root;
+        }
+
+        /* ----------------------------------------------------------- data */
+        var TODO_5 = {
+            items: [
+                { id: 't1', text: '读取 src/login.js 了解现有登录校验', status: 'completed' },
+                { id: 't2', text: '补上密码为空的校验', status: 'completed' },
+                { id: 't3', text: '运行 npm test 验证修复', status: 'in_progress' },
+                { id: 't4', text: '更新登录接口文档', status: 'pending' },
+                { id: 't5', text: '整理变更说明', status: 'pending' }
+            ],
+            explanation: '先读代码再改，最后跑测试验证。'
+        };
+        var TODO_10 = {
+            items: [
+                { id: 't1', text: '读取 src/login.js 了解现有登录校验', status: 'completed' },
+                { id: 't2', text: '补上密码为空的校验', status: 'completed' },
+                { id: 't3', text: '补充用户名为空的校验', status: 'completed' },
+                { id: 't4', text: '运行 npm test 验证修复', status: 'in_progress' },
+                { id: 't5', text: '运行构建检查', status: 'pending' },
+                { id: 't6', text: '更新登录接口文档', status: 'pending' },
+                { id: 't7', text: '整理变更说明', status: 'pending' },
+                { id: 't8', text: '检查错误提示文案', status: 'pending' },
+                { id: 't9', text: '确认没有其他调用方受影响', status: 'pending' },
+                { id: 't10', text: '整理回归测试报告', status: 'pending' }
+            ],
+            explanation: '先读代码再改，最后跑测试验证。'
+        };
+
+        var READ_CARD = {
+            callId: 'call-read-1', tool: 'read_file', source: 'builtin', status: 'ok', permission: 'auto',
+            icon: 'ph-file-text', title: '读取文件', target: 'src/login.js', targetTitle: ABS_LOGIN, duration: '96ms',
+            purpose: '读取文件：src/login.js',
+            args: '{\n  "path": "src/login.js"\n}'
+        };
+        var EDIT_CARD = {
+            callId: 'call-edit-1', tool: 'edit_file', source: 'builtin', status: 'ok', permission: 'ask',
+            icon: 'ph-pencil-simple', title: '编辑文件', target: 'src/login.js', targetTitle: ABS_LOGIN, duration: '85ms',
+            purpose: '编辑文件：src/login.js',
+            args: '{\n  "path": "src/login.js",\n  "replace_all": false\n}'
+        };
+        var RUN_CARD = {
+            callId: 'call-run-1', tool: 'run_command', source: 'builtin', status: 'running', permission: 'ask',
+            icon: 'ph-terminal-window', title: '执行命令', target: 'npm test && npm run build', targetTitle: 'npm test && npm run build',
+            open: true, purpose: '执行命令：npm test && npm run build',
+            commandActions: ['运行测试', '执行构建'],
+            args: '{"command": "npm test && npm run build", "cwd": "."}',
+            stateNote: '执行中…'
+        };
+        var MCP_CARD = {
+            callId: 'call-mcp-1', tool: 'mcp__Fake_MCP__echo', source: 'mcp', status: 'awaiting_approval', permission: 'ask',
+            icon: 'ph-plugs', title: 'MCP · Fake_MCP/echo', target: 'Fake_MCP / echo', targetTitle: 'Fake_MCP / echo',
+            open: true, purpose: '调用MCP · Fake_MCP/echo',
+            args: '{\n  "message": "hello from chat-in-one"\n}',
+            stateNote: '等待你的确认…'
+        };
+        var EXTERNAL_CARD = {
+            callId: 'codex_cmd_1', tool: 'codex:command', source: 'external', status: 'awaiting_approval', permission: 'ask',
+            icon: 'ph-wrench', title: '执行命令', target: 'npm test', targetTitle: 'npm test',
+            open: true, purpose: '运行测试确认登录校验的修复没有回归',
+            args: '{\n  "command": "npm test",\n  "cwd": "D:\\\\Program\\\\Compiler\\\\GitFile\\\\chat-in-one"\n}',
+            stateNote: '等待你的确认…'
+        };
+        var EXTERNAL_DENIED_CARD = {
+            callId: 'codex_cmd_2', tool: 'codex:command', source: 'external', status: 'denied', permission: 'ask',
+            icon: 'ph-wrench', title: '执行命令', target: 'npm test', targetTitle: 'npm test',
+            open: true, purpose: '运行测试确认登录校验的修复没有回归',
+            args: '{\n  "command": "npm test",\n  "cwd": "D:\\\\Program\\\\Compiler\\\\GitFile\\\\chat-in-one"\n}',
+            errorText: '你拒绝了此操作，未执行。'
+        };
+
+        var CMD_APPROVAL = {
+            approvalId: 'ap-command-1', callId: 'call-run-1', risk: 'command', riskLabel: '执行命令', riskIcon: 'ph-terminal-window',
+            toolName: '执行命令', kind: 'command',
+            summary: '将执行命令：npm test && npm run build',
+            seq: 2,
+            purpose: '执行命令：npm test && npm run build',
+            reason: '运行测试和构建，确认登录校验的修复没有回归',
+            operation: '执行命令',
+            command: 'npm test && npm run build',
+            cwdDisplay: WORKSPACE.path + '（工作区内：工作区根目录）',
+            commandActions: ['运行测试', '执行构建'],
+            impact: '将在工作区内执行上述命令。命令可能修改工作区文件，或在本机产生其他影响；命令以当前用户权限运行，可访问工作区外的文件与网络。'
+        };
+        var EDIT_APPROVAL = {
+            approvalId: 'ap-write-1', callId: 'call-edit-1', risk: 'write', riskLabel: '修改文件', riskIcon: 'ph-pencil-simple',
+            toolName: '编辑文件', kind: 'write',
+            summary: '将修改 src/login.js 1 处（+2 −1 行）',
+            seq: 3,
+            purpose: '编辑文件：src/login.js',
+            reason: '编辑文件：src/login.js（根据工具与目标推断）',
+            operation: '编辑文件',
+            absolutePath: ABS_LOGIN,
+            relativePath: 'src/login.js',
+            diff: {
+                additions: 2, deletions: 1,
+                lines: [
+                    { type: 'context', oldNum: 3, newNum: 3, text: "    if (!username || !password) {" },
+                    { type: 'del', oldNum: 4, newNum: '', text: "        return res.status(400).json({ error: 'Missing credentials' });" },
+                    { type: 'add', oldNum: '', newNum: 4, text: "        if (!password) return badRequest(res, 'Password required');" },
+                    { type: 'add', oldNum: '', newNum: 5, text: "        if (!username) return badRequest(res, 'Username required');" }
+                ]
+            },
+            impact: '将修改文件「src/login.js」中的指定内容（新增 2 行，删除 1 行），其余内容保持不变。'
+        };
+        var MCP_APPROVAL = {
+            approvalId: 'ap-mcp-1', callId: 'call-mcp-1', risk: 'mcp', riskLabel: 'MCP 工具', riskIcon: 'ph-plugs',
+            toolName: 'MCP · Fake_MCP/echo', kind: 'mcp',
+            summary: '将调用 Fake_MCP 的 echo',
+            seq: 1,
+            purpose: '调用MCP · Fake_MCP/echo',
+            reason: '调用MCP · Fake_MCP/echo（根据工具与目标推断）',
+            operation: '调用工具',
+            server: 'Fake_MCP', mcpTool: 'echo',
+            impact: '将调用 MCP 服务器「Fake_MCP」的工具「echo」。'
+        };
+        var EXTERNAL_APPROVAL = {
+            approvalId: 'ap-ext-1', callId: 'codex_cmd_1', risk: 'command', riskLabel: '执行命令', riskIcon: 'ph-terminal-window',
+            toolName: '执行命令', kind: 'command', external: true,
+            summary: '将执行命令：npm test',
+            seq: 1,
+            purpose: '运行测试确认登录校验的修复没有回归',
+            reason: '运行测试确认登录校验的修复没有回归',
+            operation: '执行命令',
+            command: 'npm test',
+            cwdDisplay: WORKSPACE.path + '（工作区内：工作区根目录）',
+            commandActions: ['运行测试'],
+            impact: '将执行上述命令；命令以当前用户权限运行，可能访问工作区外文件与网络；外部引擎沙箱策略见当前权限档。'
+        };
+
+        var USER_TEXT = '给 src/login.js 的登录函数补上密码为空的校验，改完跑一下测试和构建。';
+
+        var SCENES = {
+            '01': {
+                chat: { title: '修复登录校验', permission: 'standard' },
+                userText: '给 src/login.js 补上密码为空的校验。',
+                busy: true,
+                phase: '步骤 2/20 · 正在执行工具 (0/1)',
+                process: {
+                    state: 'running', open: true, stats: '2 步 · 2 次工具调用',
+                    todo: TODO_5,
+                    steps: [
+                        { step: 1, meta: '耗时 1.1s · 1,204 tokens', cards: [Object.assign({}, READ_CARD, { open: false })] },
+                        { step: 2, meta: '', cards: [Object.assign({}, RUN_CARD, { open: false })] }
+                    ]
+                }
+            },
+            '02': {
+                chat: { title: '修复登录校验', permission: 'standard' },
+                userText: USER_TEXT,
+                busy: false,
+                history: true,
+                answer: '已在 src/login.js 补上密码为空的校验，并通过测试与构建。',
+                meta: 'DeepSeek-V3.2 · 2,341 tokens · 68 words · 首个回复片段 0.8s · 总耗时 3.2s · 10:42',
+                runRecordMeta: '已完成 · 2 步 · 3 次工具调用',
+                process: {
+                    state: 'completed', open: true, stats: '2 步 · 3 次工具调用',
+                    todo: { items: TODO_5.items, explanation: TODO_5.explanation, open: false },
+                    steps: [
+                        { step: 1, meta: '耗时 1.1s · 1,204 tokens', cards: [READ_CARD] },
+                        { step: 2, meta: '耗时 0.7s · 980 tokens', cards: [EDIT_CARD] }
+                    ]
+                }
+            },
+            '03': {
+                chat: { title: '修复登录校验', permission: 'standard' },
+                userText: USER_TEXT,
+                busy: true,
+                phase: '步骤 3/20 · 等待确认：执行命令',
+                process: {
+                    state: 'running', open: true, stats: '3 步 · 3 次工具调用',
+                    steps: [
+                        { step: 1, meta: '耗时 1.1s · 1,204 tokens', cards: [READ_CARD] },
+                        { step: 2, meta: '耗时 0.7s · 980 tokens', cards: [EDIT_CARD] },
+                        { step: 3, meta: '', cards: [Object.assign({}, RUN_CARD, { status: 'awaiting_approval', stateNote: '等待你的确认…' })] }
+                    ]
+                },
+                approvals: [CMD_APPROVAL]
+            },
+            '04': {
+                chat: { title: '修复登录校验', permission: 'standard' },
+                userText: USER_TEXT,
+                busy: true,
+                phase: '步骤 3/20 · 等待确认：执行命令',
+                process: {
+                    state: 'running', open: true, stats: '3 步 · 3 次工具调用',
+                    steps: [
+                        { step: 1, meta: '耗时 1.1s · 1,204 tokens', cards: [READ_CARD] },
+                        { step: 2, meta: '耗时 0.7s · 980 tokens', cards: [EDIT_CARD] },
+                        { step: 3, meta: '', cards: [Object.assign({}, RUN_CARD, { status: 'awaiting_approval', stateNote: '等待你的确认…' })] }
+                    ]
+                },
+                approvals: [Object.assign({}, CMD_APPROVAL, {
+                    feedbackOpen: true,
+                    feedbackValue: '不要改测试文件，先看 src/auth/login.js'
+                })]
+            },
+            '05': {
+                theme: 'light',
+                chat: { title: '修复登录校验', permission: 'standard' },
+                userText: USER_TEXT,
+                busy: true,
+                phase: '步骤 2/20 · 等待确认：编辑文件',
+                process: {
+                    state: 'running', open: true, stats: '2 步 · 2 次工具调用',
+                    steps: [
+                        { step: 1, meta: '耗时 1.1s · 1,204 tokens', cards: [READ_CARD] },
+                        { step: 2, meta: '', cards: [Object.assign({}, EDIT_CARD, { status: 'awaiting_approval', duration: '', stateNote: '等待你的确认…' })] }
+                    ]
+                },
+                approvals: [EDIT_APPROVAL]
+            },
+            '06': {
+                chat: { title: '修复登录校验', permission: 'full-auto' },
+                userText: '先修掉 src/login.js 的空密码问题，再用 MCP 的 echo 确认服务能连上。',
+                busy: true,
+                phase: '步骤 3/20 · 等待确认：MCP · Fake_MCP/echo',
+                process: {
+                    state: 'running', open: true, stats: '2 步 · 2 次工具调用',
+                    steps: [
+                        { step: 1, meta: '耗时 1.1s · 1,204 tokens', cards: [READ_CARD] },
+                        { step: 2, meta: '', cards: [MCP_CARD] }
+                    ]
+                },
+                approvals: [MCP_APPROVAL]
+            },
+            '07': {
+                chat: { title: '修复登录校验', permission: 'readonly', backend: 'codex-cli' },
+                userText: '运行测试确认登录校验的修复没有回归。',
+                busy: true,
+                phase: 'Codex · 等待确认：执行命令',
+                process: {
+                    state: 'running', open: true, stats: '1 步 · 1 次工具调用',
+                    steps: [
+                        { step: 1, meta: '', cards: [EXTERNAL_CARD] }
+                    ]
+                },
+                approvals: [EXTERNAL_APPROVAL]
+            },
+            '08': {
+                chat: { title: '修复登录校验', permission: 'readonly', backend: 'codex-cli' },
+                userText: '运行测试确认登录校验的修复没有回归。',
+                busy: true,
+                phase: 'Codex · 正在执行',
+                notices: [
+                    { code: 'external_approval_incomplete', message: '外部引擎审批请求信息不完整，已自动拒绝：command missing' },
+                    { code: 'external_approval_readonly_denied', message: '只读权限档下外部引擎请求了审批操作，已自动拒绝。' }
+                ],
+                process: {
+                    state: 'running', open: true, stats: '1 步 · 1 次工具调用',
+                    steps: [
+                        { step: 1, meta: '', cards: [EXTERNAL_DENIED_CARD] }
+                    ]
+                }
+            },
+            '09': {
+                chat: { title: '修复登录校验', permission: 'standard' },
+                userText: USER_TEXT,
+                busy: false,
+                history: true,
+                answer: '已在 src/login.js 补上密码为空的校验，并通过测试与构建。',
+                meta: 'DeepSeek-V3.2 · 2,341 tokens · 68 words · 首个回复片段 0.8s · 总耗时 3.2s · 10:42',
+                runRecordMeta: '已完成 · 2 步 · 3 次工具调用',
+                process: {
+                    state: 'completed', open: true, stats: '2 步 · 3 次工具调用',
+                    todo: { items: TODO_10.items, explanation: TODO_10.explanation, open: false },
+                    steps: [
+                        { step: 1, meta: '耗时 1.1s · 1,204 tokens', cards: [READ_CARD] },
+                        { step: 2, meta: '耗时 0.7s · 980 tokens', cards: [EDIT_CARD] }
+                    ]
+                }
+            }
+        };
+
+        /* ----------------------------------------------------------- render */
+        var params = new URLSearchParams(location.search);
+        var sceneId = params.get('scene') || '01';
+        var data = SCENES[sceneId] || SCENES['01'];
+        data.id = sceneId;
+        var stage = document.getElementById('stage');
+        stage.appendChild(sceneMarkup(data));
+
+        // Light-theme scenes switch the real app's theme class on <body> too
+        // (applyTheme adds light-theme to body).
+        if (data.theme === 'light') {
+            document.body.classList.remove('dark-theme');
+            document.body.classList.add('light-theme');
+        }
+    })();
+    </script>
+</body>
+
+</html>
