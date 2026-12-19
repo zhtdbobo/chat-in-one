@@ -465,6 +465,17 @@
 .mcp-server-result.fail { color: var(--agent-error); }
 .mcp-server-actions { display: flex; gap: 6px; margin-top: 6px; }
 .mcp-server-empty { color: var(--text-muted); font-size: 12px; padding: 10px 0; }
+/* v2.3 M2: MCP schema v2 (transport, credential references, timeouts) */
+.mcp-server-credentials { margin-top: 4px; font-size: 11.5px; color: var(--text-muted); word-break: break-all; }
+.mcp-server-credential-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 8px; font-size: 11.5px; color: var(--text-muted); }
+.mcp-credential-status-label { color: var(--text-muted); }
+.mcp-credential-chip { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border-subtle); font-size: 11px; }
+.mcp-credential-chip.configured { color: var(--agent-ok); border-color: currentColor; }
+.mcp-credential-chip.missing { color: var(--agent-warn); border-color: currentColor; }
+.mcp-server-form-advanced { margin: 6px 0; font-size: 12px; color: var(--text-muted); }
+.mcp-server-form-advanced summary { cursor: pointer; }
+.mcp-server-form .form-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.mcp-server-form .form-row .form-group { flex: 1 1 120px; min-width: 0; }
 
 /* v2.2 M1: backend badge, external engine settings, external fallback bar */
 .agent-backend-badge {

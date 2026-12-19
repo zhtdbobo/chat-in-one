@@ -92,7 +92,7 @@ describe('MCP bridge definitions', () => {
         const defs = mcpBridge.buildMcpToolDefinitions(tools, { servers, session });
         const result = await defs[0].execute({ text: 'hi' }, {});
         expect(result.ok).toBe(false);
-        expect(result.error.code).toBe('mcp_tool_error');
+        expect(result.error.code).toBe('MCP_TOOL_ERROR');
         expect(mcpBridge.mcpToolResultToText({ content: [{ type: 'image', data: 'x' }, { type: 'text', text: 'ok' }] })).toMatch(/image|图像/);
         expect(mcpBridge.mcpToolResultToText({ content: [{ type: 'text', text: 'ok' }] })).toBe('ok');
     });
@@ -106,7 +106,7 @@ describe('MCP bridge definitions', () => {
             const defs = mcpBridge.buildMcpToolDefinitions(tools, { servers, session });
             const result = await defs[0].execute({ text: 'slow' }, { signal: new AbortController().signal });
             expect(result).toMatchObject({ ok: false, status: 'timeout' });
-            expect(result.error.code).toBe('timeout');
+        expect(result.error.code).toBe('MCP_TIMEOUT');
         } finally {
             if (prev === undefined) delete process.env.CHAT_IN_ONE_MCP_TOOL_TIMEOUT_MS; else process.env.CHAT_IN_ONE_MCP_TOOL_TIMEOUT_MS = prev;
         }

@@ -580,7 +580,8 @@ describe('v2.1.1 MCP：schema / manager / IPC CRUD 与探活', () => {
         expect(mcpSchema.validateMcpServerInput({ name: 'A', command: 'node', args: [], cwd: 'relative\\dir' }).code).toBe('invalid_cwd');
         expect(mcpSchema.validateMcpServerInput({ name: 'A', command: 'node', args: [], cwd: path.join(tmpRoot, 'missing-dir') }).code).toBe('invalid_cwd');
         expect(mcpSchema.validateMcpServerInput({ name: 'A', command: 'node', args: [], cwd: tmpCwd }).ok).toBe(true);
-        expect(mcpSchema.validateMcpServerInput({ name: 'A', command: 'node', args: [], transport: 'streamable-http' }).code).toBe('invalid_transport');
+        expect(mcpSchema.validateMcpServerInput({ name: 'A', command: 'node', args: [], transport: 'sse' }).code).toBe('invalid_transport');
+        expect(mcpSchema.validateMcpServerInput({ name: 'A', command: 'node', args: [], transport: 'streamable-http' }).code).toBe('invalid_url');
         expect(mcpSchema.validateMcpServerInput({ name: 'A', command: 'node', args: Array.from({ length: 101 }, (_, i) => 'a' + i) }).code).toBe('invalid_args');
         expect(mcpSchema.validateMcpServerInput({ name: 'A', command: 'node', args: ['x'.repeat(1001)] }).code).toBe('invalid_args');
         expect(mcpSchema.validateMcpServerInput({ name: 'x'.repeat(81), command: 'node', args: [] }).code).toBe('invalid_name');
@@ -666,7 +667,7 @@ describe('v2.1.1 MCP：schema / manager / IPC CRUD 与探活', () => {
         expect(JSON.stringify(listed)).not.toContain('secret-header');
 
         const saveMcp = handler('save-mcp-server');
-        const payload = { name: 'New MCP', command: 'node', args: ['s.js', '--flag'], cwd: tmpCwd, enabled: true, unknownField: 'evil', env: { K: 'v' } };
+        const payload = { name: 'New MCP', command: 'node', args: ['s.js', '--flag'], cwd: tmpCwd, enabled: true, unknownField: 'evil' };
         electron.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 });
         const cancelled = await saveMcp(trustedEvent(), payload);
         expect(cancelled).toMatchObject({ ok: false, code: 'confirm_cancelled' });
@@ -689,7 +690,8 @@ describe('v2.1.1 MCP：schema / manager / IPC CRUD 与探活', () => {
         expect(saved.server).toMatchObject({ name: 'New MCP', serverName: 'New_MCP', command: 'node', args: ['s.js', '--flag'], cwd: tmpCwd, enabled: true });
         const storedNew = storedServer(saved.server.id);
         expect(storedNew).not.toHaveProperty('unknownField');
-        expect(storedNew).not.toHaveProperty('env');
+        expect(storedNew.env).toEqual({});
+        expect(storedNew.headers).toEqual({});
         expect(storedNew).not.toHaveProperty('injected');
         expect(mcpManager.listMcpServers().find(s => s.id === saved.server.id).status).toBe('unverified');
 
@@ -801,7 +803,7 @@ describe('v2.1.1 MCP：schema / manager / IPC CRUD 与探活', () => {
         electron.dialog.showMessageBox.mockResolvedValue({ response: 0 });
         const draft = await probe(trustedEvent(), {
             name: 'Draft', serverName: 'draft_ns', command: 'node', args: [fakeMcpScript, 'std', 'DRAFT'], cwd: tmpCwd,
-            env: { TOKEN: 'draft-secret' }, headers: { Authorization: 'Bearer draft' }
+            env: { TOKEN: '${credential:TOKEN}' }, credentials: { TOKEN: 'draft-secret' }
         });
         expect(draft.ok).toBe(true);
         expect(draft.toolCount).toBe(3);
@@ -830,7 +832,7 @@ describe('v2.1.1 MCP：schema / manager / IPC CRUD 与探活', () => {
         });
         const failed = await probe(trustedEvent(), { id: 'broken' });
         expect(failed.ok).toBe(false);
-        expect(failed.code).toBe('mcp_server_unavailable');
+        expect(failed.code).toBe('MCP_SERVER_UNAVAILABLE');
         expect(typeof failed.error).toBe('string');
         const afterFail = handler('list-mcp-servers')(trustedEvent());
         expect(afterFail[0]).toMatchObject({ id: 'broken', status: 'unavailable' });
@@ -860,7 +862,7 @@ describe('v2.1.1 MCP：schema / manager / IPC CRUD 与探活', () => {
             { id: 'hang', name: 'Hang', serverName: 'hang', command: 'node', args: [hangScript, 'hang', 'H'] },
             { timeoutMs: 500, closeTimeoutMs: 300 }
         );
-        expect(timedOut).toMatchObject({ ok: false, code: 'mcp_timeout' });
+        expect(timedOut).toMatchObject({ ok: false, code: 'MCP_TIMEOUT' });
         expect(Date.now() - started).toBeLessThan(3000);
     });
 
@@ -1001,7 +1003,7 @@ describe('v2.1.1 MCP：同名工具、per-server 失败隔离、cwd 透传、dis
         const result = await mcpClient.getMcpTools(servers);
         try {
             expect(result.errors).toHaveLength(1);
-            expect(result.errors[0]).toMatchObject({ serverId: 'bad', serverName: 'bad_ns', code: 'mcp_server_unavailable' });
+        expect(result.errors[0]).toMatchObject({ serverId: 'bad', serverName: 'bad_ns', code: 'MCP_SERVER_UNAVAILABLE' });
             expect(typeof result.errors[0].error).toBe('string');
             expect(result.tools.filter(t => t.serverId === 'good')).toHaveLength(3);
             expect(result.tools.some(t => t.serverId === 'bad')).toBe(false);

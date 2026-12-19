@@ -26,6 +26,10 @@ contextBridge.exposeInMainWorld('api', {
     setMcpServerEnabled: (payload) => ipcRenderer.invoke('set-mcp-server-enabled', payload || {}),
     probeMcpServer: (payload) => ipcRenderer.invoke('probe-mcp-server', payload || {}),
     testMcpServer: (payload) => ipcRenderer.invoke('probe-mcp-server', payload || {}),
+    // v2.3 M2: MCP credentials are write-only (values never come back).
+    listMcpCredentials: () => ipcRenderer.invoke('list-mcp-credentials'),
+    saveMcpCredentials: (payload) => ipcRenderer.invoke('save-mcp-credentials', payload || {}),
+    clearMcpCredential: (payload) => ipcRenderer.invoke('clear-mcp-credential', payload || {}),
 
     // Generic file save
     saveJsonFile: (payload) => ipcRenderer.invoke('save-json-file', payload),

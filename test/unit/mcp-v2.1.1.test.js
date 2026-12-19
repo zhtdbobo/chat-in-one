@@ -96,7 +96,7 @@ test('v2.1.1 mcpClient: two servers with same raw tool name both survive; per-se
         { id: 'b', name: 'B', serverName: 'b', command: 'node', args: [] }
     ]);
     expect(failed.errors).toHaveLength(1);
-    expect(failed.errors[0]).toMatchObject({ serverId: 'bad', serverName: 'bad', code: 'mcp_server_unavailable' });
+    expect(failed.errors[0]).toMatchObject({ serverId: 'bad', serverName: 'bad', code: 'MCP_SERVER_UNAVAILABLE' });
     expect(failed.tools.some(t => t.serverId === 'b')).toBe(true);
 });
 
@@ -130,7 +130,7 @@ test('V211-A2: probe abort path still respects timeout + close budget when trans
         { timeoutMs: 60, closeTimeoutMs: 60 }
     );
     expect(result.ok).toBe(false);
-    expect(result.code).toBe('mcp_timeout');
+    expect(result.code).toBe('MCP_TIMEOUT');
     expect(Date.now() - started).toBeLessThan(1000);
 });
 
@@ -140,7 +140,7 @@ test('V211-A2-R: connect failure whose per-server transport.close hangs still re
         { id: 'fh', name: 'FH', serverName: 'fh', command: 'fail-hang-close', args: [] },
         { timeoutMs: 2000, closeTimeoutMs: 60 }
     );
-    expect(result).toMatchObject({ ok: false, code: 'mcp_server_unavailable' });
+    expect(result).toMatchObject({ ok: false, code: 'MCP_SERVER_UNAVAILABLE' });
     expect(Date.now() - started).toBeLessThan(1000);
     expect(mcpClient.activeMcpSessions.size).toBe(0);
 });

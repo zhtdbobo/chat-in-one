@@ -3305,6 +3305,9 @@ const AgentUi = {
         // v2.2 sandbox minimal hardening: heuristic risk tags are display-only.
         const riskTags = (Array.isArray(approval && approval.riskTags) ? approval.riskTags : (Array.isArray(args.riskTags) ? args.riskTags : []))
             .filter(tag => typeof tag === 'string' && tag).slice(0, 10);
+        // v2.3 M4: sandbox enforcement facts attached to run_command approvals
+        // (partial + unenforced['network','read'] for the Windows backend).
+        const sandbox = approval && approval.sandbox && typeof approval.sandbox === 'object' ? approval.sandbox : null;
 
         // Paths (write/edit tools), command/cwd, URL or MCP target.
         let relativePath = '';
@@ -3400,7 +3403,7 @@ const AgentUi = {
                 impact = '将修改工作区内的文件「' + relativeDisplay + '」，请仔细确认。';
             }
         } else if (risk === 'command' || tool === 'run_command') {
-            impact = '将在工作区内执行上述命令。命令可能修改工作区文件，或在本机产生其他影响；命令以当前用户权限运行，可访问工作区外的文件与网络。';
+            impact = '将在沙箱中执行上述命令（仅限制工作区写入，读取与网络不受限制，不是完整沙箱）。';
             if (riskTags.length) impact += '风险提示（启发式，未拦截）：' + riskTags.join('、');
         } else if (risk === 'network') {
             let host = url;
@@ -3437,6 +3440,7 @@ const AgentUi = {
                 : 'builtin',
             permissionMode: approval.permissionMode || '',
             reason: reasonText,
+            sandbox,
             commandActions: Array.isArray(approval.commandActions) ? approval.commandActions : [],
             riskTags,
             risk,
@@ -3575,6 +3579,18 @@ const AgentUi = {
             if (view.cwdOutside) cwdDd.dataset.outside = 'true';
             if (view.timeoutMs) {
                 this.buildApprovalField(dl, '超时', 'agent-approval-timeout', 'timeout', Math.round(view.timeoutMs) + ' ms');
+            }
+            if (view.sandbox && view.sandbox.mode) {
+                const sb = view.sandbox;
+                const modeLabel = sb.mode === 'workspace-write'
+                    ? '工作区写入沙箱（仅限制工作区写入）'
+                    : (sb.mode === 'read-only'
+                        ? '只读沙箱（所有写入都会被拒绝）'
+                        : (sb.mode === 'danger-full-access' ? '无沙箱（danger-full-access）' : String(sb.mode)));
+                const parts = [modeLabel];
+                if (sb.enforcement) parts.push('enforcement: ' + sb.enforcement);
+                if (Array.isArray(sb.unenforced) && sb.unenforced.length) parts.push('未强制：' + sb.unenforced.join('、'));
+                this.buildApprovalField(dl, '沙箱', 'agent-approval-sandbox', 'sandbox', parts.join(' · '));
             }
             const actionLabels = (Array.isArray(view.commandActions) ? view.commandActions : [])
                 .map(action => typeof action === 'string' ? action : String((action && (action.label || action.name || action.command || action.type)) || '').trim())

@@ -491,7 +491,7 @@ describe('M3 agentUi: approval card fields', () => {
         const impact = el.children.find(c => c.className && c.className.includes('agent-approval-impact'));
         const impactText = [impact.textContent, ...impact.children.map(c => c.textContent || ''),
             ...impact.children.flatMap(c => (c.children || []).map(g => g.textContent || ''))].join(' ');
-        expect(impactText).toContain('命令以当前用户权限运行');
+        expect(impactText).toContain('将在沙箱中执行上述命令');
 
         const safe = AgentUi.createApprovalItem({ requestId: 'r' }, { workspace: { path: 'C:\\ws' } }, {
             approvalId: 'ap-safe', tool: 'run_command', risk: 'command',

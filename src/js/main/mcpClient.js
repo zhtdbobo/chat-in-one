@@ -1,12 +1,57 @@
-// MCP stdio client lifecycle, extracted from stream.js. Normal chat keeps the
-// existing "connect per request, close in finally" behaviour.
+// MCP client lifecycle. Normal chat keeps the run-level "connect per run,
+// close in finally" behaviour (cross-run reuse is tracked as P1 remaining).
+// v2.3 M2: stdio + Streamable HTTP transports via mcp/transport.js,
+// credential template expansion (waiting-credentials), per-server isolation
+// with structured MCP_* error codes, per-server timeouts and close budgets.
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
-const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
 const { throwIfAborted, withAbort } = require('./modelTransport');
 const mcpSchema = require('./mcp/schema');
+const mcpTransport = require('./mcp/transport');
+const { MCP_ERROR_CODES, classifyMcpError, sanitizeMcpMessage } = require('./mcp/errors');
 
 const activeMcpSessions = new Set();
 const DEFAULT_MCP_CLOSE_TIMEOUT_MS = 5000;
+const DEFAULT_MCP_STARTUP_TIMEOUT_MS = 30000;
+const DEFAULT_MCP_LIST_TIMEOUT_MS = 60000;
+
+function positiveNumber(value) {
+    const number = Number(value);
+    return Number.isFinite(number) && number > 0 ? Math.floor(number) : 0;
+}
+
+function makeTimeoutError(message) {
+    const error = new Error(message || 'MCP 请求超时');
+    error.name = 'McpTimeoutError';
+    error.code = MCP_ERROR_CODES.TIMEOUT;
+    return error;
+}
+
+function withTimeout(promise, timeoutMs, message) {
+    const ms = positiveNumber(timeoutMs);
+    if (!ms) return Promise.resolve(promise);
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            reject(makeTimeoutError(message));
+        }, ms);
+        Promise.resolve(promise).then(
+            value => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve(value);
+            },
+            error => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                reject(error);
+            }
+        );
+    });
+}
 
 async function closeMcpSession(session) {
     if (!session) return;
@@ -16,7 +61,7 @@ async function closeMcpSession(session) {
     session.closePromise = (async () => {
         await Promise.all(session.clients.map(async entry => {
             try { await entry.transport?.close(); }
-            catch (error) { console.error('Error closing MCP transport:', error); }
+            catch (error) { console.error('Error closing MCP transport:', sanitizeMcpMessage(error?.message || error)); }
         }));
         activeMcpSessions.delete(session);
     })();
@@ -32,7 +77,7 @@ async function getMcpTools(servers, signal, options = {}) {
     const session = { clients: [], toolNameToServerMap: new Map(), closed: false, signal };
     const errors = [];
     const warnings = [];
-    const closeBudgetMs = Number(options.closeTimeoutMs) > 0 ? Number(options.closeTimeoutMs) : DEFAULT_MCP_CLOSE_TIMEOUT_MS;
+    const closeBudgetMs = positiveNumber(options.closeTimeoutMs) || DEFAULT_MCP_CLOSE_TIMEOUT_MS;
     session.onAbort = () => { void closeMcpSession(session); };
     activeMcpSessions.add(session);
     signal?.addEventListener('abort', session.onAbort, { once: true });
@@ -40,29 +85,72 @@ async function getMcpTools(servers, signal, options = {}) {
         throwIfAborted(signal);
         for (const server of servers) {
             throwIfAborted(signal);
-            if (!server.command) continue;
+            if (!server || typeof server !== 'object') continue;
+            const isHttp = server.transport === 'streamable-http';
+            if (!isHttp && !server.command) continue;
+            const serverId = String(server.id || '');
+            const serverName = String(server.serverName || server.name || serverId || 'mcp');
+            if (isHttp && !server.url) {
+                errors.push({
+                    serverId, serverName,
+                    code: MCP_ERROR_CODES.SERVER_UNAVAILABLE,
+                    error: '缺少 MCP 服务器 URL'
+                });
+                continue;
+            }
+            const prepared = mcpTransport.createMcpTransport(server, {
+                fetch: options.fetch,
+                resolve: options.credentialResolver
+            });
+            if (!prepared.ok) {
+                errors.push({
+                    serverId, serverName,
+                    code: prepared.code || MCP_ERROR_CODES.SERVER_UNAVAILABLE,
+                    error: sanitizeMcpMessage(prepared.error || 'MCP 服务器配置无效', []),
+                    ...(Array.isArray(prepared.missing) ? { missing: prepared.missing } : {})
+                });
+                continue;
+            }
             let entry;
+            let connected = false;
             try {
-                const transportOptions = {
-                    command: server.command,
-                    args: mcpSchema.normalizeArgs(server.args)
-                };
-                if (typeof server.cwd === 'string' && server.cwd) transportOptions.cwd = server.cwd;
-                const transport = new StdioClientTransport(transportOptions);
                 const client = new Client({ name: 'chat-in-one-client', version: '1.0.0' }, { capabilities: {} });
-                entry = { id: server.id, client, transport };
+                const entryCloseTimeoutMs = positiveNumber(server.closeTimeoutMs) || closeBudgetMs;
+                entry = {
+                    id: serverId,
+                    serverName,
+                    client,
+                    transport: prepared.transport,
+                    secrets: prepared.secrets || [],
+                    closeTimeoutMs: entryCloseTimeoutMs
+                };
                 // Register before connect so stopping an in-flight connection can close it.
                 session.clients.push(entry);
-                await withAbort(() => client.connect(transport), signal);
-                const result = await withAbort(() => client.listTools(undefined, { signal }), signal);
+                const startupTimeoutMs = positiveNumber(options.startupTimeoutMs)
+                    || positiveNumber(server.startupTimeoutMs) || DEFAULT_MCP_STARTUP_TIMEOUT_MS;
+                const listTimeoutMs = positiveNumber(options.listTimeoutMs)
+                    || positiveNumber(server.timeoutMs) || DEFAULT_MCP_LIST_TIMEOUT_MS;
+                await withTimeout(
+                    withAbort(() => client.connect(prepared.transport), signal),
+                    startupTimeoutMs,
+                    'MCP 服务器启动超时（' + startupTimeoutMs + 'ms）'
+                );
+                connected = true;
+                const result = await withTimeout(
+                    withAbort(() => client.listTools(undefined, { signal }), signal),
+                    listTimeoutMs,
+                    'MCP 工具列表超时（' + listTimeoutMs + 'ms）'
+                );
                 throwIfAborted(signal);
                 // v2.1.1: never dedupe by raw tool name across servers — the
                 // mcp__<serverName>__<rawName> namespace keeps both. Duplicate
                 // names only inside one server are skipped with a warning.
                 const seenToolNames = new Set();
-                for (const tool of result.tools) {
+                const tools = Array.isArray(result?.tools) ? result.tools : [];
+                for (const tool of tools) {
+                    if (!tool || typeof tool.name !== 'string' || !tool.name) continue;
                     if (seenToolNames.has(tool.name)) {
-                        warnings.push({ serverId: server.id, serverName: server.serverName || server.name || server.id, code: 'mcp_duplicate_tool_name', tool: tool.name });
+                        warnings.push({ serverId: server.id, serverName, code: 'mcp_duplicate_tool_name', tool: tool.name });
                         console.warn('Skipping duplicate MCP tool name:', tool.name, 'on server', server.id);
                         continue;
                     }
@@ -71,20 +159,25 @@ async function getMcpTools(servers, signal, options = {}) {
                     allTools.push({ ...tool, serverId: server.id });
                 }
             } catch (error) {
-                if (signal?.aborted || error.name === 'AbortError') throw error;
-                console.error('Failed to connect to MCP server ' + server.name + ':', error);
+                if (signal?.aborted || error?.name === 'AbortError') throw error;
+                const classified = classifyMcpError(error, {
+                    fallbackCode: MCP_ERROR_CODES.SERVER_UNAVAILABLE,
+                    stage: connected ? 'session' : 'connect'
+                });
+                const message = sanitizeMcpMessage(classified.message || 'MCP 服务器不可用', prepared.secrets || []);
+                console.error('Failed to connect to MCP server ' + server.name + ':', message);
                 errors.push({
                     serverId: server.id,
-                    serverName: server.serverName || server.name || server.id,
-                    code: 'mcp_server_unavailable',
-                    error: String(error?.message || error).slice(0, 500)
+                    serverName,
+                    code: classified.code,
+                    error: message
                 });
                 if (entry) {
                     session.clients = session.clients.filter(c => c !== entry);
                     // V211-A2-R: a failed server's transport.close() may hang;
                     // bound it with the same close budget so probe/run never
                     // blocks past its timeout/close budget.
-                    await closeEntryWithTimeout(entry, closeBudgetMs);
+                    await closeEntryWithTimeout(entry, entry.closeTimeoutMs || closeBudgetMs);
                 }
             }
         }
@@ -142,33 +235,57 @@ async function closeEntryWithTimeout(entry, timeoutMs) {
     return !timedOut;
 }
 
-// v2.1.1: one-shot probe (connect → listTools → close). Never registers tools
-// and never writes configuration. Default timeout 12s, close budget 5s.
+// One-shot probe (connect → listTools → close). Never registers tools and
+// never writes configuration. Supports both stdio and Streamable HTTP.
 async function probeMcpServer(server, options = {}) {
-    const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 12000;
-    const closeTimeoutMs = Number(options.closeTimeoutMs) > 0 ? Number(options.closeTimeoutMs) : 5000;
-    if (!server || typeof server !== 'object' || !server.command) {
-        return { ok: false, code: 'invalid_mcp_server', error: '缺少 MCP 服务器命令' };
+    const timeoutMs = positiveNumber(options.timeoutMs)
+        || positiveNumber(server?.startupTimeoutMs) || 12000;
+    const closeTimeoutMs = positiveNumber(options.closeTimeoutMs)
+        || positiveNumber(server?.closeTimeoutMs) || DEFAULT_MCP_CLOSE_TIMEOUT_MS;
+    const isHttp = server && server.transport === 'streamable-http';
+    if (!server || typeof server !== 'object' || (!server.command && !(isHttp && server.url))) {
+        return { ok: false, code: 'invalid_mcp_server', error: '缺少 MCP 服务器命令或 URL' };
     }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const start = Date.now();
     try {
-        const result = await getMcpTools([server], controller.signal, { closeTimeoutMs });
+        const result = await getMcpTools([server], controller.signal, {
+            closeTimeoutMs,
+            startupTimeoutMs: timeoutMs,
+            listTimeoutMs: timeoutMs,
+            fetch: options.fetch,
+            credentialResolver: options.credentialResolver
+        });
         if (result.errors && result.errors.length) {
             await closeWithTimeout(result.session, closeTimeoutMs);
             const failure = result.errors[0];
-            return { ok: false, code: failure.code || 'mcp_server_unavailable', error: failure.error || 'MCP 服务器不可用', latencyMs: Date.now() - start };
+            return {
+                ok: false,
+                code: failure.code || MCP_ERROR_CODES.SERVER_UNAVAILABLE,
+                error: failure.error || 'MCP 服务器不可用',
+                ...(Array.isArray(failure.missing) ? { missing: failure.missing } : {}),
+                latencyMs: Date.now() - start
+            };
         }
         const tools = (result.tools || []).map(tool => ({ name: String(tool.name || '') }));
         await closeWithTimeout(result.session, closeTimeoutMs);
         return { ok: true, toolCount: tools.length, tools, latencyMs: Date.now() - start };
     } catch (error) {
-        const aborted = controller.signal.aborted || error?.name === 'AbortError';
+        const aborted = controller.signal.aborted || error?.name === 'AbortError' || error?.name === 'McpTimeoutError';
+        if (aborted) {
+            return {
+                ok: false,
+                code: MCP_ERROR_CODES.TIMEOUT,
+                error: 'MCP 服务器响应超时（' + timeoutMs + 'ms）',
+                latencyMs: Date.now() - start
+            };
+        }
+        const classified = classifyMcpError(error, { fallbackCode: MCP_ERROR_CODES.SERVER_UNAVAILABLE });
         return {
             ok: false,
-            code: aborted ? 'mcp_timeout' : 'mcp_server_unavailable',
-            error: aborted ? 'MCP 服务器响应超时（' + timeoutMs + 'ms）' : String(error?.message || error).slice(0, 500),
+            code: classified.code,
+            error: sanitizeMcpMessage(classified.message || 'MCP 服务器不可用', []),
             latencyMs: Date.now() - start
         };
     } finally {
@@ -176,4 +293,12 @@ async function probeMcpServer(server, options = {}) {
     }
 }
 
-module.exports = { getMcpTools, closeMcpSession, cleanupMcpClients, activeMcpSessions, probeMcpServer };
+module.exports = {
+    getMcpTools,
+    closeMcpSession,
+    cleanupMcpClients,
+    activeMcpSessions,
+    probeMcpServer,
+    DEFAULT_MCP_CLOSE_TIMEOUT_MS,
+    DEFAULT_MCP_STARTUP_TIMEOUT_MS
+};

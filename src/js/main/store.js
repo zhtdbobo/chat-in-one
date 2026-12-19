@@ -321,7 +321,10 @@ async function initStore() {
                 settings: defaultSettings,
                 chats: [],
                 agentWorkspaces: [],
-                agentModelSupport: {}
+                agentModelSupport: {},
+                // v2.3 M2: main-process owned MCP credentials (safeStorage
+                // encrypted values, never part of `settings`).
+                mcpCredentials: {}
             }
         });
     } catch (e) {
@@ -332,7 +335,8 @@ async function initStore() {
                 settings: defaultSettings,
                 chats: [],
                 agentWorkspaces: [],
-                agentModelSupport: {}
+                agentModelSupport: {},
+                mcpCredentials: {}
             }
         });
     }
@@ -421,6 +425,12 @@ async function initStore() {
     if (!Array.isArray(store.get('agentWorkspaces'))) store.set('agentWorkspaces', []);
     if (!store.get('agentModelSupport') || typeof store.get('agentModelSupport') !== 'object' || Array.isArray(store.get('agentModelSupport'))) {
         store.set('agentModelSupport', {});
+    }
+    // v2.3 M2: MCP credentials live in their own top-level key so a renderer
+    // save-settings payload can never carry them; missing/invalid → {}.
+    const storedCredentials = store.get('mcpCredentials');
+    if (!storedCredentials || typeof storedCredentials !== 'object' || Array.isArray(storedCredentials)) {
+        store.set('mcpCredentials', {});
     }
 
     return store;

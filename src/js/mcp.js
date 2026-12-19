@@ -5,6 +5,7 @@ let mcpEditingServerId = null;
 let mcpSelectorServers = [];
 let mcpSelectorBound = false;
 let mcpSettingsBound = false;
+let mcpFormCredentialStatus = {};
 
 function bindMcpSettingsEvents() {
     if (mcpSettingsBound) return;
@@ -17,13 +18,26 @@ function bindMcpSettingsEvents() {
     if (test) test.addEventListener('click', () => { void testMcpServerFromForm(); });
     const cancel = document.getElementById('mcp-server-form-cancel');
     if (cancel) cancel.addEventListener('click', closeMcpServerForm);
+    const transport = document.getElementById('mcp-server-form-transport');
+    if (transport) transport.addEventListener('change', updateMcpFormTransportFields);
 }
 
 function mcpStatusText(server) {
     if (server.enabled === false) return '已禁用';
+    if (server.status === 'waiting-credentials') return '等待凭据';
     if (server.status === 'available') return '可用' + (Number.isFinite(server.toolCount) ? '（' + server.toolCount + ' 个工具）' : '');
     if (server.status === 'unavailable') return '不可用';
     return '未测试';
+}
+
+function mcpTransportLabel(server) {
+    return server && server.transport === 'streamable-http' ? 'Streamable HTTP' : '本地命令';
+}
+
+function mcpCredentialSummary(server) {
+    const refs = Array.isArray(server && server.credentialRefs) ? server.credentialRefs : [];
+    if (!refs.length) return '';
+    return refs.map(ref => (ref.name || '') + (ref.hasValue ? '（已配置）' : '（未配置）')).join('、');
 }
 
 function mcpResultText(result) {
@@ -65,7 +79,7 @@ function renderMCPServers() {
     if (!tempMCPServers.length) {
         const empty = document.createElement('div');
         empty.className = 'mcp-server-empty';
-        empty.textContent = '暂无 MCP 服务器。点击「添加 MCP 服务器」配置本地命令。';
+        empty.textContent = '暂无 MCP 服务器。点击「添加 MCP 服务器」配置本地命令或远程 Streamable HTTP 地址。';
         container.appendChild(empty);
         return;
     }
@@ -73,21 +87,27 @@ function renderMCPServers() {
         const item = document.createElement('div');
         item.className = 'mcp-server-item' + (server.enabled === false ? ' disabled' : '');
         item.dataset.mcpId = server.id;
+        item.dataset.transport = server.transport === 'streamable-http' ? 'streamable-http' : 'stdio';
         const args = Array.isArray(server.args) ? server.args : [];
-        const summary = [server.command || '', ...args].join(' ').trim() || '—';
+        const isHttp = server.transport === 'streamable-http';
+        const summary = isHttp
+            ? (server.url || '—')
+            : ([server.command || '', ...args].join(' ').trim() || '—');
+        const credentialSummary = mcpCredentialSummary(server);
         item.innerHTML = `
             <div class="mcp-server-header">
                 <div class="mcp-server-title">
                     <span class="mcp-status-dot ${server.enabled !== false && server.status === 'available' ? 'status-online' : 'status-offline'}"></span>
                     <strong class="mcp-server-name">${escapeHtml(server.name || server.id || '未命名')}</strong>
                     <span class="mcp-server-serverName">${escapeHtml(server.serverName || '')}</span>
-                    <span class="mcp-server-type">本地命令</span>
+                    <span class="mcp-server-type">${escapeHtml(mcpTransportLabel(server))}</span>
                     <span class="mcp-server-status">${escapeHtml(mcpStatusText(server))}</span>
                 </div>
                 <label class="mcp-server-enabled-label"><input type="checkbox" class="mcp-server-enabled" ${server.enabled !== false ? 'checked' : ''}> 启用</label>
             </div>
             <div class="mcp-server-command">${escapeHtml(summary)}</div>
             ${server.cwd ? `<div class="mcp-server-cwd">工作目录：${escapeHtml(server.cwd)}</div>` : ''}
+            ${credentialSummary ? `<div class="mcp-server-credentials">凭据引用：${escapeHtml(credentialSummary)}</div>` : ''}
             ${server.lastError ? `<div class="mcp-server-error">最近错误：${escapeHtml(server.lastError)}</div>` : ''}
             <div class="mcp-server-actions">
                 <button type="button" class="btn btn-ghost btn-sm mcp-server-edit">编辑</button>
@@ -115,14 +135,84 @@ function openMcpServerForm(server) {
     const set = (id, value) => { const el = document.getElementById(id); if (el) el.value = value == null ? '' : value; };
     set('mcp-server-form-name', server ? server.name : '');
     set('mcp-server-form-serverName', server ? server.serverName : '');
+    set('mcp-server-form-transport', server && server.transport === 'streamable-http' ? 'streamable-http' : 'stdio');
     set('mcp-server-form-command', server ? server.command : '');
     set('mcp-server-form-args', server && Array.isArray(server.args) ? server.args.join('\n') : '');
     set('mcp-server-form-cwd', server ? server.cwd : '');
+    const envRefs = server && server.envRefs && typeof server.envRefs === 'object' ? server.envRefs : {};
+    set('mcp-server-form-env', Object.entries(envRefs).map(([key, value]) => key + '=' + value).join('\n'));
+    set('mcp-server-form-url', server ? server.url || '' : '');
+    const headerRefs = server && server.headerRefs && typeof server.headerRefs === 'object' ? server.headerRefs : {};
+    set('mcp-server-form-headers', Object.entries(headerRefs).map(([key, value]) => key + ': ' + value).join('\n'));
+    set('mcp-server-form-timeoutMs', server && server.timeoutMs ? String(server.timeoutMs) : '');
+    set('mcp-server-form-startupTimeoutMs', server && server.startupTimeoutMs ? String(server.startupTimeoutMs) : '');
+    set('mcp-server-form-closeTimeoutMs', server && server.closeTimeoutMs ? String(server.closeTimeoutMs) : '');
+    // Credential values are write-only: never prefill or echo stored values.
+    set('mcp-server-form-credentials', '');
     const enabled = document.getElementById('mcp-server-form-enabled');
     if (enabled) enabled.checked = server ? server.enabled !== false : true;
+    mcpFormCredentialStatus = {};
+    for (const ref of (Array.isArray(server && server.credentialRefs) ? server.credentialRefs : [])) {
+        if (ref && ref.name) mcpFormCredentialStatus[ref.name] = !!ref.hasValue;
+    }
+    updateMcpFormTransportFields();
+    renderMcpFormCredentialStatus();
     const result = document.getElementById('mcp-server-form-result');
     if (result) { result.textContent = ''; result.className = 'mcp-server-result'; }
     form.hidden = false;
+}
+
+function updateMcpFormTransportFields() {
+    const select = document.getElementById('mcp-server-form-transport');
+    const isHttp = !!(select && select.value === 'streamable-http');
+    const stdioFields = document.getElementById('mcp-server-form-stdio-fields');
+    const httpFields = document.getElementById('mcp-server-form-http-fields');
+    if (stdioFields) stdioFields.hidden = isHttp;
+    if (httpFields) httpFields.hidden = !isHttp;
+}
+
+function renderMcpFormCredentialStatus() {
+    const container = document.getElementById('mcp-server-form-credential-status');
+    if (!container) return;
+    container.innerHTML = '';
+    const names = Object.keys(mcpFormCredentialStatus);
+    if (!names.length) return;
+    const label = document.createElement('span');
+    label.className = 'mcp-credential-status-label';
+    label.textContent = '已引用凭据：';
+    container.appendChild(label);
+    for (const name of names) {
+        const configured = !!mcpFormCredentialStatus[name];
+        const chip = document.createElement('span');
+        chip.className = 'mcp-credential-chip' + (configured ? ' configured' : ' missing');
+        chip.dataset.credentialName = name;
+        chip.textContent = name + (configured ? '（已配置，不可查看）' : '（未配置）');
+        container.appendChild(chip);
+        if (configured) {
+            const clearBtn = document.createElement('button');
+            clearBtn.type = 'button';
+            clearBtn.className = 'btn btn-ghost btn-sm mcp-credential-clear';
+            clearBtn.dataset.credentialName = name;
+            clearBtn.textContent = '清除';
+            clearBtn.addEventListener('click', () => { void clearMcpCredentialFromForm(name); });
+            container.appendChild(clearBtn);
+        }
+    }
+}
+
+async function clearMcpCredentialFromForm(name) {
+    try {
+        const result = await window.api.clearMcpCredential({ name });
+        if (!result || result.ok !== true) {
+            setMcpFormResult((result && result.error) || '清除凭据失败', false);
+            return;
+        }
+        mcpFormCredentialStatus[name] = false;
+        renderMcpFormCredentialStatus();
+        if (typeof showNotification === 'function') showNotification('已清除凭据引用：' + name + '（下次连接将等待重新填写）', 'info', 3000);
+    } catch (error) {
+        setMcpFormResult('清除凭据失败：' + (error && error.message ? error.message : error), false);
+    }
 }
 
 function closeMcpServerForm() {
@@ -131,18 +221,55 @@ function closeMcpServerForm() {
     if (form) form.hidden = true;
 }
 
+function parseMcpKeyValueLines(text, separator, label) {
+    const out = {};
+    const lines = String(text || '').split(/\r?\n/);
+    for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const index = line.indexOf(separator);
+        if (index <= 0) throw new Error(label + '格式无效（缺少「' + separator + '」）：' + line);
+        const key = line.slice(0, index).trim();
+        const value = line.slice(index + separator.length).trim();
+        if (!key) throw new Error(label + '格式无效：' + line);
+        out[key] = value;
+    }
+    return out;
+}
+
 function collectMcpServerForm() {
     const get = id => { const el = document.getElementById(id); return el ? el.value : ''; };
-    const args = String(get('mcp-server-form-args') || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    const transport = String(get('mcp-server-form-transport') || 'stdio') === 'streamable-http' ? 'streamable-http' : 'stdio';
     const enabledEl = document.getElementById('mcp-server-form-enabled');
     const payload = {
         name: String(get('mcp-server-form-name') || '').trim(),
         serverName: String(get('mcp-server-form-serverName') || '').trim(),
-        command: String(get('mcp-server-form-command') || '').trim(),
-        args,
-        cwd: String(get('mcp-server-form-cwd') || '').trim(),
+        transport,
         enabled: enabledEl ? enabledEl.checked !== false : true
     };
+    if (transport === 'streamable-http') {
+        payload.url = String(get('mcp-server-form-url') || '').trim();
+        payload.headers = parseMcpKeyValueLines(get('mcp-server-form-headers'), ':', '请求头');
+    } else {
+        payload.command = String(get('mcp-server-form-command') || '').trim();
+        payload.args = String(get('mcp-server-form-args') || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+        payload.cwd = String(get('mcp-server-form-cwd') || '').trim();
+        payload.env = parseMcpKeyValueLines(get('mcp-server-form-env'), '=', '环境变量');
+    }
+    const timeoutFields = [
+        ['timeoutMs', 'mcp-server-form-timeoutMs'],
+        ['startupTimeoutMs', 'mcp-server-form-startupTimeoutMs'],
+        ['closeTimeoutMs', 'mcp-server-form-closeTimeoutMs']
+    ];
+    for (const [field, id] of timeoutFields) {
+        const raw = String(get(id) || '').trim();
+        if (raw === '') continue;
+        const number = Number(raw);
+        if (!Number.isFinite(number) || number <= 0) throw new Error(field + ' 必须是正数（毫秒）');
+        payload[field] = number;
+    }
+    const credentialValues = parseMcpKeyValueLines(get('mcp-server-form-credentials'), '=', '凭据');
+    if (Object.keys(credentialValues).length) payload.credentials = credentialValues;
     if (mcpEditingServerId) payload.id = mcpEditingServerId;
     if (!payload.serverName) delete payload.serverName;
     return payload;
@@ -156,7 +283,9 @@ function setMcpFormResult(text, ok) {
 }
 
 async function saveMcpServerFromForm() {
-    const payload = collectMcpServerForm();
+    let payload;
+    try { payload = collectMcpServerForm(); }
+    catch (error) { setMcpFormResult(error && error.message ? error.message : String(error), false); return; }
     try {
         const result = await window.api.saveMcpServer(payload);
         if (!result || result.ok !== true) {
@@ -176,7 +305,9 @@ async function saveMcpServerFromForm() {
 async function testMcpServerFromForm() {
     // Editing an existing server: always probe the current unsaved form draft
     // (memory-only, still native-confirmed), never the previously saved config.
-    const payload = collectMcpServerForm();
+    let payload;
+    try { payload = collectMcpServerForm(); }
+    catch (error) { setMcpFormResult(error && error.message ? error.message : String(error), false); return; }
     delete payload.id;
     setMcpFormResult('测试中…', true);
     try {

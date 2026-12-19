@@ -1398,7 +1398,7 @@ async function main() {
 
                 // 2) 保存确认：落盘白名单字段、未知字段丢弃
                 confirmResponse = 0;
-                const saved = await exec(`window.api.saveMcpServer({ name: 'E2E MCP', serverName: 'e2e_a', command: 'node', args: ${scriptArgs}, cwd: ${JSON.stringify(workspaceDir)}, enabled: true, unknownField: 'evil', env: { K: 'v' } })`);
+                const saved = await exec(`window.api.saveMcpServer({ name: 'E2E MCP', serverName: 'e2e_a', command: 'node', args: ${scriptArgs}, cwd: ${JSON.stringify(workspaceDir)}, enabled: true, unknownField: 'evil' })`);
                 assert.ok(saved && saved.ok === true, '确认后保存应成功: ' + JSON.stringify(saved));
                 const serverId = saved.server.id;
                 assert.ok(serverId && serverId.startsWith('mcp-'), '保存应生成 mcp- 前缀 id: ' + serverId);
@@ -1410,7 +1410,8 @@ async function main() {
                 const storedList = store.get('settings').mcpServers || [];
                 assert.equal(storedList.length, 1);
                 assert.equal(storedList[0].unknownField, undefined);
-                assert.equal(storedList[0].env, undefined);
+                assert.deepEqual(storedList[0].env, {});
+                assert.deepEqual(storedList[0].headers, {});
 
                 // 3) 探活（V211-B1）：草稿与已存 id 均需确认；取消不得 spawn/不落盘
                 confirmCalls.length = 0;
@@ -1582,12 +1583,22 @@ async function main() {
         // ------------------------------------------------------------------
         await runCheck('v211:mcp-loop-same-name-isolation-approval', async () => {
             const previousServers = JSON.parse(JSON.stringify(store.get('settings').mcpServers || []));
+            const previousProviders = JSON.parse(JSON.stringify(store.get('settings').providers || []));
             const settings = JSON.parse(JSON.stringify(store.get('settings')));
             settings.mcpServers = [
                 { id: 'v211-srv-a', name: 'E2E A', serverName: 'e2e_a', command: 'node', args: [fakeMcpV211Script, 'A'], enabled: true },
                 { id: 'v211-srv-b', name: 'E2E B', serverName: 'e2e_b', command: 'node', args: [fakeMcpV211Script, 'B'], enabled: true },
                 { id: 'v211-srv-bad', name: 'E2E Bad', serverName: 'e2e_bad', command: 'definitely-missing-mcp-cmd-v211', args: [], enabled: true }
             ];
+            // v2.3 M1: main-process model metadata is authoritative; this scenario
+            // sends a 5000-char MCP tool call and expects it to stay in history,
+            // so the seeded model metadata must carry the same 32k window that
+            // the request hints below.
+            for (const provider of (settings.providers || [])) {
+                if (provider && provider.id === 'only-p1') {
+                    provider.allModels = JSON.stringify([{ id: 'only-model', context_length: 32768 }]);
+                }
+            }
             store.set('settings', settings);
             const chatId = 'v211-mcp-run-chat';
             const requestId = 'req-v211-mcp-run';
@@ -1639,6 +1650,7 @@ async function main() {
                 try {
                     const current = JSON.parse(JSON.stringify(store.get('settings')));
                     current.mcpServers = previousServers;
+                    current.providers = previousProviders;
                     store.set('settings', current);
                 } catch (_) { /* ignore */ }
                 try {

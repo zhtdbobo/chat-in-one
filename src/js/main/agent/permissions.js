@@ -35,6 +35,29 @@ const PERMISSION_MODES = Object.freeze(['readonly', 'standard', 'full-auto']);
 const READONLY_ALLOWED_TOOLS = Object.freeze(new Set(['list_dir', 'read_file', 'grep', 'fetch_url', 'todo_write']));
 const FULL_AUTO_BUILTIN_TOOLS = Object.freeze(new Set(['write_file', 'edit_file', 'run_command']));
 
+// v2.3 M4 (S2): permission presets project the three existing grades onto two
+// orthogonal dimensions (sandboxMode × approvalPolicy). MODES stays unchanged
+// for v2.1.1 compatibility. danger-full-access is NOT a fourth grade: it is a
+// separately confirmed override on top of full-auto (no sandbox, enforcement
+// none), never implied by full-auto itself.
+const SANDBOX_PRESETS = Object.freeze({
+    readonly: Object.freeze({ preset: 'readonly', sandboxMode: 'read-only', approvalPolicy: 'never' }),
+    standard: Object.freeze({ preset: 'standard', sandboxMode: 'workspace-write', approvalPolicy: 'on-request' }),
+    'full-auto': Object.freeze({ preset: 'full-auto', sandboxMode: 'workspace-write', approvalPolicy: 'never' }),
+    'danger-full-access': Object.freeze({
+        preset: 'danger-full-access', sandboxMode: 'danger-full-access', approvalPolicy: 'never',
+        requiresExplicitConfirmation: true
+    })
+});
+
+function resolvePermissionPreset(mode, options = {}) {
+    const normalized = normalizePermissionMode(mode);
+    if (normalized === 'full-auto' && options && options.dangerFullAccess === true) {
+        return { ...SANDBOX_PRESETS['danger-full-access'] };
+    }
+    return { ...SANDBOX_PRESETS[normalized] };
+}
+
 function isReadonlyAllowedTool(nameOrDefinition) {
     const name = typeof nameOrDefinition === 'string' ? nameOrDefinition : nameOrDefinition?.name;
     return typeof name === 'string' && READONLY_ALLOWED_TOOLS.has(name);
@@ -162,6 +185,8 @@ module.exports = {
     PERMISSION_MODES,
     READONLY_ALLOWED_TOOLS,
     FULL_AUTO_BUILTIN_TOOLS,
+    SANDBOX_PRESETS,
+    resolvePermissionPreset,
     normalizePermissionMode,
     evaluatePermissionMode,
     isReadonlyAllowedTool,

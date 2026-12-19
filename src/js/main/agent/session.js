@@ -351,8 +351,10 @@ function buildRunSummary(parsed, runId) {
         stepCount: steps.length,
         toolCallCount: countSummaryCalls(steps),
         permissionMode: header.permissionMode || 'standard',
-        sandboxMode: SANDBOX_MODE_NONE,
-        enforcement: ENFORCEMENT_NONE,
+        sandboxMode: header.sandboxMode || SANDBOX_MODE_NONE,
+        enforcement: header.enforcement || ENFORCEMENT_NONE,
+        ...(header.sandboxBackend ? { sandboxBackend: header.sandboxBackend } : {}),
+        ...(Array.isArray(header.sandboxUnenforced) ? { sandboxUnenforced: header.sandboxUnenforced.slice() } : {}),
         ...(header.backend && header.backend !== 'builtin' ? { backend: header.backend } : {}),
         ...(header.external && typeof header.external === 'object' ? {
             external: {
@@ -478,7 +480,9 @@ class RunStore {
                 // v2.2 sandbox minimal hardening: old records without these
                 // fields are read as 'none' (never backfilled as isolated).
                 // v2.2 has no sandbox backend: every run reads as 'none'.
-                header = { ...parsed, sandboxMode: SANDBOX_MODE_NONE, enforcement: ENFORCEMENT_NONE };
+                // v2.3 M4: keep the recorded real values; old records missing
+                // the fields read as 'none' (never backfilled as isolated).
+                header = { ...parsed, sandboxMode: parsed.sandboxMode || SANDBOX_MODE_NONE, enforcement: parsed.enforcement || ENFORCEMENT_NONE };
                 continue;
             }
             if (parsed.type === 'run-header') continue;
@@ -509,8 +513,10 @@ class RunStore {
                 toolCallCount: toolCalls.length,
                 modelName: parsed.header.modelName || '',
                 permissionMode: parsed.header.permissionMode || 'standard',
-                sandboxMode: SANDBOX_MODE_NONE,
-                enforcement: ENFORCEMENT_NONE,
+                sandboxMode: parsed.header.sandboxMode || SANDBOX_MODE_NONE,
+                enforcement: parsed.header.enforcement || ENFORCEMENT_NONE,
+                ...(parsed.header.sandboxBackend ? { sandboxBackend: parsed.header.sandboxBackend } : {}),
+                ...(Array.isArray(parsed.header.sandboxUnenforced) ? { sandboxUnenforced: parsed.header.sandboxUnenforced.slice() } : {}),
                 ...(parsed.header.continuationOf ? { continuationOf: parsed.header.continuationOf } : {})
             };
         }
@@ -586,8 +592,11 @@ class RunStore {
             maxSteps: Number(input.maxSteps) || 20,
             mode: 'agent',
             permissionMode: input.permissionMode || 'standard',
-            sandboxMode: SANDBOX_MODE_NONE,
-            enforcement: ENFORCEMENT_NONE,
+            sandboxMode: input.sandboxMode || SANDBOX_MODE_NONE,
+            enforcement: input.enforcement || ENFORCEMENT_NONE,
+            ...(input.sandboxBackend ? { sandboxBackend: String(input.sandboxBackend) } : {}),
+            ...(Array.isArray(input.sandboxUnenforced) ? { sandboxUnenforced: input.sandboxUnenforced.slice() } : {}),
+            ...(input.sandboxError ? { sandboxError: String(input.sandboxError) } : {}),
             permissionModeGrantId: input.permissionModeGrantId ? String(input.permissionModeGrantId) : null,
             permissionModeConfirmedAt: Number(input.permissionModeConfirmedAt) || null,
             // v2.2: optional external-backend metadata (absent for builtin runs).
@@ -603,8 +612,10 @@ class RunStore {
             chatId: header.chatId, status: 'running', startedAt: header.startedAt, updatedAt: header.startedAt,
             stepCount: 0, toolCallCount: 0, modelName: header.modelName,
             permissionMode: header.permissionMode,
-            sandboxMode: SANDBOX_MODE_NONE,
-            enforcement: ENFORCEMENT_NONE,
+            sandboxMode: header.sandboxMode || SANDBOX_MODE_NONE,
+            enforcement: header.enforcement || ENFORCEMENT_NONE,
+            ...(header.sandboxBackend ? { sandboxBackend: header.sandboxBackend } : {}),
+            ...(Array.isArray(header.sandboxUnenforced) ? { sandboxUnenforced: header.sandboxUnenforced.slice() } : {}),
             ...(header.backend ? { backend: header.backend } : {}),
             ...(header.continuationOf ? { continuationOf: header.continuationOf } : {})
         };
@@ -822,8 +833,10 @@ class RunStore {
                 stepCount: entry.stepCount || 0, toolCallCount: entry.toolCallCount || 0,
                 modelName: entry.modelName || '',
                 permissionMode: entry.permissionMode || 'standard',
-                sandboxMode: SANDBOX_MODE_NONE,
-                enforcement: ENFORCEMENT_NONE,
+                sandboxMode: entry.sandboxMode || SANDBOX_MODE_NONE,
+                enforcement: entry.enforcement || ENFORCEMENT_NONE,
+                ...(entry.sandboxBackend ? { sandboxBackend: entry.sandboxBackend } : {}),
+                ...(Array.isArray(entry.sandboxUnenforced) ? { sandboxUnenforced: entry.sandboxUnenforced.slice() } : {}),
                 ...(entry.backend ? { backend: entry.backend } : {}),
                 ...(entry.continuationOf ? { continuationOf: entry.continuationOf } : {})
             }))

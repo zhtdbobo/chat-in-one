@@ -3204,7 +3204,7 @@ async function runMainPhase() {
                 const resultEvent = events.find(event => eventTypeOf(event) === 'agent-tool-result' && payloadOf(event).callId === 'a4_slow_1');
                 assert.ok(resultEvent, 'MCP 超时应发出工具结果事件');
                 assert.equal(payloadOf(resultEvent).status, 'timeout', 'MCP 超时结果状态应为 timeout');
-                assert.equal(payloadOf(resultEvent).error && payloadOf(resultEvent).error.code, 'timeout', 'MCP 超时错误码应为 timeout');
+                assert.equal(payloadOf(resultEvent).error && payloadOf(resultEvent).error.code, 'MCP_TIMEOUT', 'MCP 超时错误码应为 MCP_TIMEOUT');
                 const bodies = bodiesByScenario.get('a4-mcp-timeout') || [];
                 assert.equal(bodies.length, 2, 'MCP 超时后模型应继续发起下一步请求');
                 const toolMessage = toolMessagesOf(bodies[1]).find(message => message.tool_call_id === 'a4_slow_1');

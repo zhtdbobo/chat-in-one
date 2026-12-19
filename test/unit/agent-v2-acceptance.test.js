@@ -848,7 +848,7 @@ describe('A4 MCP 进 Agent 循环', () => {
             expect(terminal.data.finalText).toBe('MCP-TIMEOUT-DONE');
             const resultEvent = agentEventsOf(sess.events).find(e => typeOf(e) === 'agent-tool-result' && e.callId === 'mcp_to_1');
             expect(resultEvent && resultEvent.status).toBe('timeout');
-            expect(resultEvent.error && resultEvent.error.code).toBe('timeout');
+            expect(resultEvent.error && resultEvent.error.code).toBe('MCP_TIMEOUT');
             expect(String(bodies[1].messages.find(m => m.role === 'tool').content)).toContain('timeout');
         } finally {
             delete process.env.CHAT_IN_ONE_MCP_TOOL_TIMEOUT_MS;

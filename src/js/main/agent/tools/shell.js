@@ -6,6 +6,7 @@ const { spawn } = require('node:child_process');
 const fsp = require('node:fs').promises;
 const path = require('node:path');
 const { resolveInside, revalidateInside } = require('../workspaces');
+const sandbox = require('../sandbox');
 
 const COMMAND_MAX_BYTES = 8 * 1024;
 const DEFAULT_TIMEOUT_MS = 60000;
@@ -15,6 +16,10 @@ const OUTPUT_HEAD_BYTES = 192 * 1024;
 const OUTPUT_TAIL_BYTES = 32 * 1024;
 const OUTPUT_LIMIT_BYTES = 256 * 1024;
 const TASKKILL_TIMEOUT_MS = 1500;
+// v2.3 M4: keep a bounded latin1 view of the output for sandbox denial
+// signature matching (localized GBK messages cannot match a UTF-8 string).
+const MATCH_HEAD_BYTES = 64 * 1024;
+const MATCH_TAIL_BYTES = 32 * 1024;
 
 // v2.2 sandbox minimal hardening (§4.1): heuristic command risk tags. This is
 // a display-only classifier: it never blocks, never changes execution, and a
@@ -129,10 +134,19 @@ function createOutputCollector(options = {}) {
     let tail = Buffer.alloc(0);
     let totalBytes = 0;
     let truncated = false;
+    let matchHead = '';
+    let matchTail = '';
     return {
         push(chunk) {
             const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
             totalBytes += buffer.length;
+            if (matchHead.length < MATCH_HEAD_BYTES) {
+                const remaining = MATCH_HEAD_BYTES - matchHead.length;
+                matchHead += buffer.subarray(0, Math.min(buffer.length, remaining)).toString('latin1');
+            }
+            if (truncated || totalBytes > limit) {
+                matchTail = (matchTail + buffer.toString('latin1')).slice(-MATCH_TAIL_BYTES);
+            }
             if (!truncated) {
                 if (headLength + buffer.length <= limit) {
                     headChunks.push(buffer);
@@ -157,6 +171,9 @@ function createOutputCollector(options = {}) {
             return Buffer.concat(headChunks).toString(encoding) +
                 '\n…[输出已截断：原始输出共 ' + totalBytes + ' 字节，保留头部与尾部]\n' +
                 tail.toString(encoding);
+        },
+        latin1() {
+            return truncated ? (matchHead + '\n' + matchTail) : matchHead;
         },
         get truncated() { return truncated; },
         get totalBytes() { return totalBytes; }
@@ -271,7 +288,20 @@ async function prepareCommand(rawArgs, ctx) {
         operation: 'command',
         ...(ctx.workspace.name ? { workspaceName: ctx.workspace.name } : {})
     };
-    const impact = '将在工作区内执行上述命令。命令可能修改工作区文件，或在本机产生其他影响；命令以当前用户权限运行，可访问工作区外的文件与网络。';
+    // v2.3 M4: impact text must match the real sandbox capability — the
+    // Windows backend only restricts workspace writes; reads and network stay
+    // unrestricted and it is never described as a complete sandbox.
+    const sandboxMode = ctx && ctx.sandboxPolicy && ctx.sandboxPolicy.mode;
+    let impact;
+    if (sandboxMode === 'read-only') {
+        impact = '将在只读沙箱中执行上述命令（所有写入都会被沙箱拒绝；读取与网络不受限制，不是完整沙箱）。';
+    } else if (sandboxMode === 'workspace-write') {
+        impact = '将在沙箱中执行上述命令（仅限制工作区写入，enforcement=partial；读取与网络不受限制，不是完整沙箱）。命令可能修改工作区文件，或在本机产生其他影响。';
+    } else if (sandboxMode === 'danger-full-access') {
+        impact = '将在无沙箱隔离的情况下执行上述命令（danger-full-access，需显式确认）。命令以当前用户权限运行，可访问工作区外的文件与网络。';
+    } else {
+        impact = '将在工作区内执行上述命令。命令可能修改工作区文件，或在本机产生其他影响；命令以当前用户权限运行，可访问工作区外的文件与网络。';
+    }
     const risk = classifyCommandRisk(input.command);
     const riskImpact = risk.tags.length
         ? '风险提示（启发式，未拦截）：' + risk.tags.join('、')
@@ -316,9 +346,44 @@ async function executeCommand(args, ctx, prepared) {
     const shell = resolveShell();
     const startedAt = Date.now();
     const timeoutMs = Number(prepared.timeoutMs) > 0 ? Number(prepared.timeoutMs) : DEFAULT_TIMEOUT_MS;
+    // v2.3 M4: every run_command goes through the sandbox seam. Missing policy
+    // (direct tool callers) defaults to workspace-write, never "no sandbox".
+    let sandboxPolicy = ctx.sandboxPolicy || null;
+    if (!sandboxPolicy) {
+        try {
+            sandboxPolicy = sandbox.resolveSandboxPolicy({ mode: 'workspace-write', workspaceRoot: ctx.workspace.path });
+        } catch (error) {
+            return {
+                ok: false, exitCode: null, stdout: '', stderr: '', timedOut: false, cancelled: false,
+                truncated: false, durationMs: Date.now() - startedAt,
+                error: { code: error?.code || 'SANDBOX_INVALID_ROOT', message: '沙箱策略无效，命令未执行：' + (error?.message || error) }
+            };
+        }
+    }
+    let confined;
+    try {
+        confined = await sandbox.confine([shell.executable, ...shell.buildArgs(args.command)], sandboxPolicy, {
+            signal, cwd: fresh.absolute, verbatimArguments: true
+        });
+    } catch (error) {
+        if (error?.name === 'AbortError' || signal?.aborted) throw abortError();
+        return {
+            ok: false, exitCode: null, stdout: '', stderr: '', timedOut: false, cancelled: false,
+            truncated: false, durationMs: Date.now() - startedAt,
+            error: { code: error?.code || 'SANDBOX_UNAVAILABLE', message: error?.message || '沙箱不可用，命令未执行' }
+        };
+    }
+    const sandboxInfo = {
+        mode: sandboxPolicy.mode,
+        enforcement: confined.enforcement,
+        backend: confined.backend,
+        unenforced: Array.isArray(confined.unenforced) ? confined.unenforced.slice() : []
+    };
+    const spawnExecutable = confined.argv[0];
+    const spawnArgs = confined.argv.slice(1);
     let child;
     try {
-        child = spawn(shell.executable, shell.buildArgs(args.command), {
+        child = spawn(spawnExecutable, spawnArgs, {
             cwd: fresh.absolute,
             env: minimalEnvironment(),
             windowsHide: true,
@@ -329,7 +394,7 @@ async function executeCommand(args, ctx, prepared) {
             stdio: ['ignore', 'pipe', 'pipe']
         });
     } catch (error) {
-        return { ok: false, error: { code: 'spawn_failed', message: '命令启动失败：' + (error?.message || '') } };
+        return { ok: false, sandbox: sandboxInfo, error: { code: 'runner_error', message: '沙箱执行器启动失败：' + (error?.message || '') } };
     }
     const stdout = createOutputCollector();
     const stderr = createOutputCollector();
@@ -360,7 +425,15 @@ async function executeCommand(args, ctx, prepared) {
             if (cancelled || signal?.aborted) {
                 return { ok: false, exitCode: null, stdout: stdout.text(), stderr: stderr.text(), timedOut: false, cancelled: true, truncated: stdout.truncated || stderr.truncated, durationMs, error: { code: 'cancelled', message: '命令已取消，进程树已终止' } };
             }
-            return { ok: false, exitCode: null, stdout: stdout.text(), stderr: stderr.text(), timedOut: false, truncated: stdout.truncated || stderr.truncated, durationMs, error: { code: 'spawn_failed', message: '命令启动失败：' + (outcome.error?.message || '') } };
+            const spawnFailure = sandbox.classifySandboxOutcome({ spawnError: outcome.error }, confined);
+            return {
+                ok: false, exitCode: null, stdout: stdout.text(), stderr: stderr.text(), timedOut: false,
+                truncated: stdout.truncated || stderr.truncated, durationMs, sandbox: sandboxInfo,
+                error: {
+                    code: (spawnFailure && spawnFailure.code) || 'runner_error',
+                    message: (spawnFailure && spawnFailure.message) || ('命令启动失败：' + (outcome.error?.message || ''))
+                }
+            };
         }
         const exitCode = typeof outcome.code === 'number' ? outcome.code : null;
         const truncated = stdout.truncated || stderr.truncated;
@@ -371,13 +444,36 @@ async function executeCommand(args, ctx, prepared) {
             stderr: stderr.text(),
             timedOut,
             truncated,
-            durationMs
+            durationMs,
+            sandbox: sandboxInfo
         };
         if (cancelled || signal?.aborted) {
             return { ...base, ok: false, cancelled: true, error: { code: 'cancelled', message: '命令已取消，进程树已终止' } };
         }
         if (timedOut) {
             return { ...base, ok: false, status: 'timeout', error: { code: 'timeout', message: '命令执行超时（' + timeoutMs + 'ms），进程树已终止' } };
+        }
+        const sandboxOutcome = sandbox.classifySandboxOutcome({
+            exitCode,
+            stdout: base.stdout,
+            stderr: base.stderr,
+            latin1Stdout: stdout.latin1(),
+            latin1Stderr: stderr.latin1()
+        }, confined);
+        if (sandboxOutcome && sandboxOutcome.kind === 'runner_error') {
+            return { ...base, ok: false, error: { code: sandboxOutcome.code, message: sandboxOutcome.message } };
+        }
+        if (sandboxOutcome && sandboxOutcome.kind === 'sandbox_denied') {
+            return {
+                ...base,
+                ok: false,
+                sandboxDenied: true,
+                error: {
+                    code: sandboxOutcome.code,
+                    message: sandboxOutcome.message,
+                    denialCode: sandboxOutcome.denialCode
+                }
+            };
         }
         if (exitCode !== 0) {
             return { ...base, ok: false, error: { code: 'command_failed', message: '命令退出码 ' + (exitCode == null ? 'null' : exitCode) + (outcome.closeSignal ? '（信号 ' + outcome.closeSignal + '）' : '') } };
@@ -387,7 +483,7 @@ async function executeCommand(args, ctx, prepared) {
         clearTimeout(timer);
         signal?.removeEventListener('abort', onAbort);
         if (killPromise) await killPromise;
-        return { ok: false, error: { code: 'command_failed', message: '命令执行失败：' + (error?.message || '') } };
+        return { ok: false, sandbox: sandboxInfo, error: { code: 'command_failed', message: '命令执行失败：' + (error?.message || '') } };
     }
 }
 

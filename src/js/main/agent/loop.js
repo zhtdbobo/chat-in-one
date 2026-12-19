@@ -23,6 +23,7 @@ const providerSchema = require('../llm/providerSchema');
 const llmCapabilities = require('../llm/capabilities');
 const llmErrors = require('../llm/errors');
 const llmRetry = require('../llm/retry');
+const sandbox = require('./sandbox');
 
 const MAX_TOOL_CALLS_PER_RUN = 200;
 const MAX_STEPS_LIMIT = 50;
@@ -385,6 +386,11 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
     let terminalStatus = null;
     let terminalError = null;
     let terminalDiagnostics = null;
+    // v2.3 M4: run-level sandbox projection (real values; legacy records
+    // without these fields are read as 'none' by session.js).
+    let runSandboxPolicy = null;
+    let runSandbox = { sandboxMode: 'none', enforcement: 'none', backend: 'none', unenforced: ['network', 'read', 'write'] };
+    let sandboxFatal = null;
     let lastAttemptsUsed = 0;
     let endpointForDiagnostics = '';
     let resolvedApiKeyForRedaction = '';
@@ -415,8 +421,10 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             totalDurationMs: Date.now() - startedAt, finishReason: lastFinishReason,
             time: formatTime(), agentRunId: run?.runId, agentStatus: terminalStatus,
             permissionMode,
-            sandboxMode: 'none',
-            enforcement: 'none',
+            sandboxMode: runSandbox.sandboxMode,
+            enforcement: runSandbox.enforcement,
+            ...(runSandbox.backend ? { sandboxBackend: runSandbox.backend } : {}),
+            ...(Array.isArray(runSandbox.unenforced) ? { sandboxUnenforced: runSandbox.unenforced.slice() } : {}),
             steps: bounded.steps,
             ...(bounded.truncated ? { stepsTruncated: true } : {}),
             usageTotal: { ...usageTotal },
@@ -488,19 +496,54 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         const getEffectivePermissionMode = () => permissionState.stricterPermissionMode(
             permissionState.getEffectiveAuthoritativeState(chatId, workspace ? workspace.id : null).mode,
             permissionSnapshotMode);
+        // v2.3 M4 (S2): project the permission preset onto sandboxMode ×
+        // approvalPolicy. full-auto = workspace-write + never; danger-full-access
+        // is only reachable through its own explicit confirmation grant.
+        const dangerFullAccessGranted = permissionMode === 'full-auto'
+            && permissionSnapshot.dangerFullAccess === true
+            && !permissionWorkspaceMismatch;
+        const sandboxPreset = permissions.resolvePermissionPreset(permissionMode, { dangerFullAccess: dangerFullAccessGranted });
+        if (workspace) {
+            try {
+                runSandboxPolicy = sandbox.resolveSandboxPolicy({ mode: sandboxPreset.sandboxMode, workspaceRoot: workspace.path });
+                runSandbox = sandbox.projectRunSandbox(runSandboxPolicy);
+            } catch (error) {
+                runSandboxPolicy = null;
+                runSandbox = {
+                    sandboxMode: sandboxPreset.sandboxMode,
+                    enforcement: 'none',
+                    backend: 'none',
+                    unenforced: ['network', 'read', 'write'],
+                    error: error?.code || 'SANDBOX_INVALID_ROOT',
+                    errorMessage: error?.message || ''
+                };
+            }
+        } else {
+            runSandboxPolicy = null;
+            runSandbox = { sandboxMode: 'none', enforcement: 'none', backend: 'none', unenforced: ['network', 'read', 'write'] };
+        }
+        const sandboxMode = runSandbox.sandboxMode;
+        const sandboxEnforcement = runSandbox.enforcement;
         noTools = data.noTools === true;
         run = runStore.createRun({
             chatId, requestId, providerId, modelName,
             workspace: workspace ? { id: workspace.id, name: workspace.name, path: workspace.path } : null,
             startedAt, maxSteps, mode: 'agent', permissionMode,
             permissionModeGrantId, permissionModeConfirmedAt,
-            // v2.2 sandbox minimal hardening: no OS sandbox exists. Always
-            // written explicitly (never omitted / never "full") so readers
-            // cannot mistake the run for sandboxed.
-            sandboxMode: 'none', enforcement: 'none',
+            // v2.3 M4: real sandbox projection. Windows backend is always
+            // 'partial' with unenforced ['network','read']; danger-full-access
+            // is 'none'. Never omitted.
+            sandboxMode, enforcement: sandboxEnforcement,
+            sandboxBackend: runSandbox.backend,
+            sandboxUnenforced: runSandbox.unenforced,
+            ...(runSandbox.error ? { sandboxError: runSandbox.error } : {}),
             ...(continueFromRunId ? { continuationOf: continueFromRunId } : {})
         });
         controller.runId = run.runId;
+        controller.sandboxMode = sandboxMode;
+        controller.enforcement = sandboxEnforcement;
+        controller.sandboxBackend = runSandbox.backend;
+        controller.sandboxUnenforced = Array.isArray(runSandbox.unenforced) ? runSandbox.unenforced.slice() : [];
         if (typeof chatId === 'string' && chatId) activeChatControllers.set(chatId, controller);
         if (workspace) workspaces.acquireWorkspace(workspace.id, run.runId);
 
@@ -512,8 +555,10 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             capabilities: modelCapabilities && typeof modelCapabilities === 'object' ? modelCapabilities : null,
             ...(contextWindowTokens ? { contextWindowTokens } : {}),
             permissionMode,
-            sandboxMode: 'none',
-            enforcement: 'none',
+            sandboxMode,
+            enforcement: sandboxEnforcement,
+            sandboxBackend: runSandbox.backend,
+            sandboxUnenforced: runSandbox.unenforced,
             permissionModeGrantId,
             permissionModeConfirmedAt,
             ...(noTools ? { noTools: true } : {}),
@@ -545,7 +590,9 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         }
         runStore.appendRecord(run.runId, {
             type: 'permission-mode', mode: permissionMode, action: 'run_start',
-            sandboxMode: 'none', enforcement: 'none',
+            sandboxMode, enforcement: sandboxEnforcement,
+            sandboxBackend: runSandbox.backend,
+            sandboxUnenforced: runSandbox.unenforced,
             grantId: permissionModeGrantId, confirmedAt: permissionModeConfirmedAt, ts: Date.now()
         });
         if (continueFromRunId) {
@@ -640,6 +687,10 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                         const failureNotice = {
                             level: 'warn', code: 'mcp_server_unavailable',
                             serverName: failure.serverName || failure.serverId || '',
+                            // v2.3 M2: structured per-server error code (MCP_*);
+                            // one failing server never disables the others.
+                            errorCode: failure.code || '',
+                            ...(Array.isArray(failure.missing) && failure.missing.length ? { missingCredentials: failure.missing } : {}),
                             message: 'MCP 服务器「' + (failure.serverName || failure.serverId || '未知') + '」连接失败，已跳过该服务器：' + (failure.error || '')
                         };
                         emitter.emit('agent-notice', failureNotice);
@@ -686,7 +737,9 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         const toolCtx = {
             workspace: workspace ? { id: workspace.id, name: workspace.name, path: workspace.path } : null,
             signal: controller.signal,
-            settings
+            settings,
+            sandboxPolicy: runSandboxPolicy,
+            sandboxProjection: runSandbox
         };
         const maxResultChars = settings.toolResultMaxChars || 24000;
 
@@ -1310,6 +1363,14 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                                         args: prepared.displayArgs || entry.parsed.args,
                                         impact: entry.impact,
                                         reason: entry.reason,
+                                        ...(entry.call.name === 'run_command' ? {
+                                            sandbox: {
+                                                mode: runSandbox.sandboxMode,
+                                                enforcement: runSandbox.enforcement,
+                                                backend: runSandbox.backend,
+                                                unenforced: Array.isArray(runSandbox.unenforced) ? runSandbox.unenforced.slice() : []
+                                            }
+                                        } : {}),
                                         ...(entry.commandActions.length ? { commandActions: entry.commandActions } : {}),
                                         ...(prepared.diff ? { diff: prepared.diff } : {}),
                                         ...(entry.prepared.approvalNote ? { note: entry.prepared.approvalNote } : {})
@@ -1372,6 +1433,11 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                                     status = toolResult.status === 'timeout' ? 'timeout' : statusForError(toolResult.error);
                                 }
                                 finalizeEntry(entry, toolResult, status, durationMs, { decision: entry.decision || 'auto' });
+                                // v2.3 M4: runner/backend failures are fatal for the
+                                // run (never fed back as a retryable command error).
+                                if (toolResult.ok !== true && sandbox.isSandboxFatalErrorCode(toolResult.error?.code)) {
+                                    sandboxFatal = { code: toolResult.error.code, message: toolResult.error.message || '沙箱执行器故障' };
+                                }
                                 if (controller.signal.aborted) runCancelled = true;
                             }
                         }
@@ -1380,6 +1446,11 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                 }
 
                 // Failure streak (per tool + same error code); success resets it.
+                if (sandboxFatal) {
+                    const fatalError = new Error(sandboxFatal.message);
+                    fatalError.code = sandboxFatal.code;
+                    throw fatalError;
+                }
                 const toolName = entry.call.name || '(unknown)';
                 if (entry.status === 'ok') {
                     failureStreak.delete(toolName);
@@ -1489,16 +1560,22 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             terminalError = providerSchema.redactSecrets(rawError, [resolvedApiKeyForRedaction]);
             // v2.3 M1: unified diagnostics on stream-error (redacted).
             let diagnostics = null;
-            try {
-                diagnostics = llmErrors.diagnosticsOf(
-                    timedOut ? new llmErrors.LlmError(rawError, 'TIMEOUT', {}) : error,
-                    {
-                        apiKey: resolvedApiKeyForRedaction, providerId, modelName, endpoint: endpointForDiagnostics,
-                        attempts: lastAttemptsUsed,
-                        retryable: llmRetry.isRetryableError(error)
-                    }
-                );
-            } catch (_) { diagnostics = null; }
+            if (sandbox.isSandboxFatalErrorCode(error?.code)) {
+                // v2.3 M4: sandbox backend failure (SANDBOX_UNAVAILABLE /
+                // runner_error / SANDBOX_INVALID_*): structured, never retried.
+                diagnostics = { code: error.code, message: terminalError, retryable: false };
+            } else {
+                try {
+                    diagnostics = llmErrors.diagnosticsOf(
+                        timedOut ? new llmErrors.LlmError(rawError, 'TIMEOUT', {}) : error,
+                        {
+                            apiKey: resolvedApiKeyForRedaction, providerId, modelName, endpoint: endpointForDiagnostics,
+                            attempts: lastAttemptsUsed,
+                            retryable: llmRetry.isRetryableError(error)
+                        }
+                    );
+                } catch (_) { diagnostics = null; }
+            }
             terminalDiagnostics = diagnostics;
             // The provider's x-request-id must not clobber the chat requestId
             // carried by every stream-error payload; expose it separately.
@@ -1627,7 +1704,10 @@ function notePermissionModeChange(chatId, change = {}) {
                 type: 'permission-mode',
                 mode: permissionState.normalizePermissionMode(change.mode),
                 action: typeof change.action === 'string' && change.action ? change.action : 'update',
-                sandboxMode: 'none', enforcement: 'none',
+                sandboxMode: controller.sandboxMode || 'none',
+                enforcement: controller.enforcement || 'none',
+                ...(controller.sandboxBackend ? { sandboxBackend: controller.sandboxBackend } : {}),
+                ...(Array.isArray(controller.sandboxUnenforced) ? { sandboxUnenforced: controller.sandboxUnenforced.slice() } : {}),
                 grantId: change.grantId || null,
                 confirmedAt: change.confirmedAt || at,
                 ts: at

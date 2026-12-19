@@ -66,7 +66,18 @@ let skipConfirmationWarned = false;
 const FULL_AUTO_CONFIRMATION_FACTS = Object.freeze([
     '开启后，本对话在当前工作区内写文件、编辑文件与运行命令不再逐次确认。',
     '提示注入风险：网页、文件或工具返回内容中的恶意指令可能诱导模型直接写文件或执行命令，全自动下不会有人工拦截。',
-    'run_command 不是沙箱：可访问工作区外的文件，并可访问网络。',
+    'run_command 的沙箱仅限制工作区写入（enforcement=partial），不是沙箱：读取不受限，可访问工作区外文件，并可访问网络。',
+    '沙箱只对工作区写入有强制力：读取与网络不受限制，NTFS 硬链接等边界仍可绕过；不得把它当作完整隔离。',
+    '无回滚：写入的文件与执行的命令无法自动撤销。',
+    '仅本会话有效：切换对话、切换权限档、新建对话、重启应用或窗口重新加载后即失效，需要重新确认。'
+]);
+
+// v2.3 M4: danger-full-access = full-auto WITHOUT sandbox; requires its own
+// explicit native confirmation (never implied by selecting full-auto).
+const DANGER_FULL_ACCESS_CONFIRMATION_FACTS = Object.freeze([
+    '开启后，本对话在当前工作区内写文件、编辑文件与运行命令不再逐次确认，且不启用任何沙箱隔离。',
+    '无沙箱：命令以当前用户权限运行，可访问工作区外的文件与网络，也可修改系统与启动项。',
+    '提示注入风险：网页、文件或工具返回内容中的恶意指令可能诱导模型直接写文件或执行命令，全自动下不会有人工拦截。',
     '无回滚：写入的文件与执行的命令无法自动撤销。',
     '仅本会话有效：切换对话、切换权限档、新建对话、重启应用或窗口重新加载后即失效，需要重新确认。'
 ]);
@@ -82,20 +93,32 @@ function fullAutoConfirmationPayload() {
     };
 }
 
+function dangerFullAccessConfirmationPayload() {
+    return {
+        ok: true,
+        title: '确认开启无沙箱全自动权限（danger-full-access）',
+        message: '确认开启无沙箱全自动权限？',
+        confirmLabel: '确认开启无沙箱',
+        cancelLabel: '取消',
+        facts: [...DANGER_FULL_ACCESS_CONFIRMATION_FACTS]
+    };
+}
+
 function prunePermissionModeTokens(now = Date.now()) {
     for (const [token, entry] of permissionModeTokens) {
         if (!entry || entry.expiresAt <= now) permissionModeTokens.delete(token);
     }
 }
 
-function mintPermissionModeToken(chatId, workspaceId, grantId, confirmedAt) {
+function mintPermissionModeToken(chatId, workspaceId, grantId, confirmedAt, mode = 'full-auto') {
     prunePermissionModeTokens();
     const random = typeof crypto?.randomUUID === 'function'
         ? crypto.randomUUID().replace(/-/g, '')
         : (Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10));
     permissionModeTokens.set(random, {
         chatId, workspaceId: workspaceId == null ? null : String(workspaceId),
-        grantId, confirmedAt, expiresAt: Date.now() + PERMISSION_MODE_TOKEN_TTL_MS
+        grantId, confirmedAt, mode: mode === 'danger-full-access' ? 'danger-full-access' : 'full-auto',
+        expiresAt: Date.now() + PERMISSION_MODE_TOKEN_TTL_MS
     });
     return random;
 }
@@ -109,7 +132,7 @@ function consumePermissionModeToken(chatId, token) {
     if (!entry) return { ok: false, code: 'confirm_token_invalid', error: '授权确认凭据无效或已使用，请重新确认' };
     if (entry.chatId !== chatId) return { ok: false, code: 'confirm_token_chat_mismatch', error: '授权确认凭据与当前对话不匹配' };
     permissionModeTokens.delete(token);
-    return { ok: true, grantId: entry.grantId, confirmedAt: entry.confirmedAt, workspaceId: entry.workspaceId || null };
+    return { ok: true, grantId: entry.grantId, confirmedAt: entry.confirmedAt, workspaceId: entry.workspaceId || null, mode: entry.mode || 'full-auto' };
 }
 
 function removePermissionModeTokensForChats(chatIds) {
@@ -233,6 +256,9 @@ function setupIpcHandlers() {
             try { settings.mcpServers = require('./mcp/schema').publicMcpServerList(settings.mcpServers); }
             catch (_) { settings.mcpServers = []; }
         }
+        // v2.3 M2: MCP credentials live in their own main-process owned store
+        // key; never return them through settings even if a stale copy exists.
+        if (settings) delete settings.mcpCredentials;
         // Only maxSteps is renderer-editable; security/limit settings stay in main.
         if (settings && settings.agent && typeof settings.agent === 'object') {
             settings.agent = {
@@ -347,6 +373,7 @@ function setupIpcHandlers() {
         const storedMcpServers = Array.isArray(oldSettings?.mcpServers) ? oldSettings.mcpServers : [];
         delete newSettings.mcpServers;
         newSettings.mcpServers = storedMcpServers;
+        delete newSettings.mcpCredentials;
         // v2.2 M1: externalEngines is main-process owned too — the renderer's
         // value (if any) is discarded and the stored section is restored.
         delete newSettings.externalEngines;
@@ -712,21 +739,40 @@ function setupIpcHandlers() {
     const confirmMcpLocalCommand = async (event, server, action) => {
         if (!dialog || typeof dialog.showMessageBox !== 'function') return false;
         const win = event?.sender?.getOwnerBrowserWindow?.() || null;
-        const argsText = Array.isArray(server.args) && server.args.length
-            ? server.args.map(arg => JSON.stringify(String(arg))).join(' ') : '（无参数）';
-        const detail = [
-            '服务器：' + String(server.name || server.serverName || server.id || '').replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, ' '),
-            'serverName：' + String(server.serverName || ''),
-            '命令：' + JSON.stringify(String(server.command || '')),
-            '参数：' + argsText,
-            '工作目录：' + (server.cwd ? String(server.cwd).replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, ' ') : '（默认）'),
-            '',
-            '本地命令将以你的用户权限运行，不经沙箱。',
-            '确认后才会' + (action || '保存') + '该 MCP 服务器。'
-        ].join('\n');
+        const clean = value => String(value == null ? '' : value).replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, ' ');
+        const isHttp = server.transport === 'streamable-http';
+        // v2.3 M2: the confirmation shows the full command+args+cwd for stdio,
+        // or the URL + header/env reference names for Streamable HTTP. Secret
+        // values are never printed — only `${credential:NAME}` references.
+        const lines = [
+            '服务器：' + clean(server.name || server.serverName || server.id || ''),
+            'serverName：' + clean(server.serverName || ''),
+            '传输：' + (isHttp ? 'Streamable HTTP' : '本地命令（stdio）')
+        ];
+        if (isHttp) {
+            lines.push('URL：' + clean(server.url || ''));
+            const headerKeys = server.headers && typeof server.headers === 'object' ? Object.keys(server.headers) : [];
+            lines.push('请求头：' + (headerKeys.length ? headerKeys.map(key => clean(key) + ': ' + clean(server.headers[key])).join('; ') : '（无）'));
+            lines.push('环境变量：' + (server.env && typeof server.env === 'object' && Object.keys(server.env).length
+                ? Object.keys(server.env).map(key => clean(key)).join(', ') : '（无）'));
+            lines.push('');
+            lines.push('远程 MCP 服务器会收到本客户端发出的请求（含上面列出的请求头引用解析结果）。');
+        } else {
+            const argsText = Array.isArray(server.args) && server.args.length
+                ? server.args.map(arg => JSON.stringify(clean(arg))).join(' ') : '（无参数）';
+            lines.push('命令：' + JSON.stringify(clean(server.command || '')));
+            lines.push('参数：' + argsText);
+            lines.push('工作目录：' + (server.cwd ? clean(server.cwd) : '（默认）'));
+            const envKeys = server.env && typeof server.env === 'object' ? Object.keys(server.env) : [];
+            if (envKeys.length) lines.push('环境变量引用：' + envKeys.map(key => clean(key)).join(', '));
+            lines.push('');
+            lines.push('本地命令将以你的用户权限运行，不经沙箱。');
+        }
+        lines.push('确认后才会' + (action || '保存') + '该 MCP 服务器。');
+        const detail = lines.join('\n');
         const answer = await dialog.showMessageBox(win, {
             type: 'warning',
-            title: '确认 MCP 本地命令',
+            title: isHttp ? '确认 MCP 远程连接' : '确认 MCP 本地命令',
             message: '确认' + (action || '保存') + ' MCP 服务器「' + (server.name || server.serverName || '') + '」？',
             detail,
             buttons: ['确认', '取消'],
@@ -746,6 +792,7 @@ function setupIpcHandlers() {
         try {
             const schema = require('./mcp/schema');
             const manager = require('./mcp/manager');
+            const credentials = require('./mcp/credentials');
             const store = getStore();
             const current = schema.normalizeMcpServers(store?.get('settings')?.mcpServers || []);
             const isEdit = typeof payload?.id === 'string' && payload.id.trim() !== '';
@@ -753,11 +800,27 @@ function setupIpcHandlers() {
             if (isEdit && !existing) return { ok: false, code: 'not_found', error: 'MCP 服务器不存在' };
             const validated = schema.validateMcpServerInput(payload, existing, current);
             if (!validated.ok) return validated;
+            // v2.3 M2: credentials are write-only; validate before the native
+            // confirmation, store encrypted after the user confirms.
+            const incomingCredentials = payload && typeof payload.credentials === 'object' && !Array.isArray(payload.credentials)
+                ? payload.credentials : null;
+            if (incomingCredentials && Object.keys(incomingCredentials).length) {
+                const checkedCredentials = credentials.validateCredentialsMap(incomingCredentials);
+                if (!checkedCredentials.ok) return checkedCredentials;
+            }
             const confirmed = await confirmMcpLocalCommand(event, validated.server, isEdit ? '保存修改' : '保存');
             if (!confirmed) return { ok: false, code: 'confirm_cancelled', error: '已取消保存 MCP 服务器' };
             const saved = manager.saveMcpServer(payload);
-            if (saved.ok) manager.setMcpServerStatus(saved.server.id, { status: 'unverified' });
-            return saved;
+            if (!saved.ok) return saved;
+            if (incomingCredentials && Object.keys(incomingCredentials).length) {
+                const storedCredentials = credentials.saveCredentials(incomingCredentials);
+                if (!storedCredentials.ok) return storedCredentials;
+            }
+            manager.setMcpServerStatus(saved.server.id, { status: 'unverified' });
+            // Recompute the public projection after credentials were stored so
+            // `credentialRefs[].hasValue` reflects the just-saved secrets.
+            const record = manager.getServerRecord(saved.server.id);
+            return { ...saved, server: record ? schema.toPublicMcpServer(record) : saved.server };
         } catch (error) {
             return { ok: false, code: 'error', error: error?.message || '保存 MCP 服务器失败' };
         }
@@ -783,7 +846,7 @@ function setupIpcHandlers() {
             if (!current) return { ok: false, code: 'not_found', error: 'MCP 服务器不存在' };
             let result = manager.setMcpServerEnabled(id, enabled);
             if (result && result.requiresConfirm) {
-                const confirmed = await confirmMcpLocalCommand(event, result.server, '启用');
+                const confirmed = await confirmMcpLocalCommand(event, manager.getServerRecord(id) || result.server, '启用');
                 if (!confirmed) return { ok: false, code: 'confirm_cancelled', error: '已取消启用 MCP 服务器' };
                 result = manager.setMcpServerEnabled(id, enabled, { confirmed: true });
             }
@@ -797,7 +860,8 @@ function setupIpcHandlers() {
         try {
             const schema = require('./mcp/schema');
             const manager = require('./mcp/manager');
-            const DRAFT_FIELDS = ['name', 'serverName', 'transport', 'command', 'args', 'cwd', 'enabled'];
+            const DRAFT_FIELDS = ['name', 'serverName', 'transport', 'command', 'args', 'cwd', 'enabled',
+                'env', 'url', 'headers', 'timeoutMs', 'startupTimeoutMs', 'closeTimeoutMs', 'toolLoading'];
             const hasDraftFields = !!payload && typeof payload === 'object'
                 && DRAFT_FIELDS.some(key => Object.prototype.hasOwnProperty.call(payload, key));
             const hasId = typeof payload?.id === 'string' && payload.id.trim() !== '';
@@ -832,11 +896,33 @@ function setupIpcHandlers() {
             // safest); cancelled probes never call probeMcpServer/spawn.
             const confirmed = await confirmMcpLocalCommand(event, server, '测试连接');
             if (!confirmed) return { ok: false, code: 'confirm_cancelled', error: '已取消测试 MCP 服务器' };
-            const result = await require('./mcpClient').probeMcpServer(server, { timeoutMs: 12000, closeTimeoutMs: 5000 });
+            // v2.3 M2: draft credentials typed in the form are memory-only for
+            // this probe (never stored); stored credentials are the fallback.
+            let credentialResolver;
+            const draftCredentials = payload && typeof payload.credentials === 'object' && !Array.isArray(payload.credentials)
+                ? payload.credentials : null;
+            if (draftCredentials && Object.keys(draftCredentials).length) {
+                const credentialStore = require('./mcp/credentials');
+                const checkedCredentials = credentialStore.validateCredentialsMap(draftCredentials);
+                if (!checkedCredentials.ok) return checkedCredentials;
+                const overrides = checkedCredentials.credentials;
+                credentialResolver = name => (Object.prototype.hasOwnProperty.call(overrides, name)
+                    ? overrides[name] : credentialStore.resolveCredential(name));
+            }
+            const isHttpServer = server.transport === 'streamable-http';
+            const probeTimeoutMs = isHttpServer
+                ? Math.min(30000, Number(server.startupTimeoutMs) > 0 ? Number(server.startupTimeoutMs) : 12000)
+                : 12000;
+            const result = await require('./mcpClient').probeMcpServer(server, {
+                timeoutMs: probeTimeoutMs,
+                closeTimeoutMs: Number(server.closeTimeoutMs) > 0 ? Number(server.closeTimeoutMs) : 5000,
+                ...(credentialResolver ? { credentialResolver } : {})
+            });
             if (server.id && savedRecordProbe) {
                 manager.setMcpServerStatus(server.id, {
-                    status: result.ok ? 'available' : 'unavailable',
+                    status: result.ok ? 'available' : (result.code === 'MCP_CREDENTIALS_UNAVAILABLE' ? 'waiting-credentials' : 'unavailable'),
                     lastError: result.ok ? '' : (result.error || ''),
+                    errorCode: result.ok ? '' : (result.code || ''),
                     toolCount: result.toolCount,
                     latencyMs: result.latencyMs
                 });
@@ -848,6 +934,43 @@ function setupIpcHandlers() {
     };
     handleTrusted('probe-mcp-server', probeMcpServerHandler);
     handleTrusted('test-mcp-server', probeMcpServerHandler);
+
+    // v2.3 M2: MCP credentials are write-only from the renderer's point of
+    // view. list returns reference names + configured flags; save/clear accept
+    // new values only. No channel ever returns a stored value.
+    handleTrusted('list-mcp-credentials', () => {
+        try { return { ok: true, credentials: require('./mcp/manager').listMcpCredentials() }; }
+        catch (error) { return { ok: false, code: 'error', error: error?.message || '读取 MCP 凭据失败', credentials: [] }; }
+    });
+
+    handleTrusted('save-mcp-credentials', (event, payload = {}) => {
+        try {
+            const manager = require('./mcp/manager');
+            if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+                return { ok: false, code: 'invalid_credential', error: '凭据格式无效' };
+            }
+            let map = null;
+            if (payload.credentials && typeof payload.credentials === 'object' && !Array.isArray(payload.credentials)) {
+                map = payload.credentials;
+            } else if (typeof payload.name === 'string' && typeof payload.value === 'string') {
+                map = { [payload.name]: payload.value };
+            }
+            if (!map) return { ok: false, code: 'invalid_credential', error: '凭据格式无效' };
+            return manager.saveMcpCredentials(map);
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '保存 MCP 凭据失败' };
+        }
+    });
+
+    handleTrusted('clear-mcp-credential', (event, payload = {}) => {
+        try {
+            const name = typeof payload?.name === 'string' ? payload.name : '';
+            if (!name) return { ok: false, code: 'invalid_credential_name', error: '凭据名无效' };
+            return require('./mcp/manager').clearMcpCredential(name);
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '清除 MCP 凭据失败' };
+        }
+    });
 
     handleTrusted('get-agent-run', (event, payload = {}) => {
         try {
@@ -882,7 +1005,8 @@ function setupIpcHandlers() {
         try {
             const chatId = typeof payload?.chatId === 'string' ? payload.chatId : '';
             const mode = payload?.mode;
-            if (!chatId || mode !== 'full-auto') {
+            const isDanger = mode === 'danger-full-access';
+            if (!chatId || (mode !== 'full-auto' && !isDanger)) {
                 return { ok: false, code: 'invalid_request', error: '仅全自动权限需要确认' };
             }
             const permissionState = require('./agent/permissionState');
@@ -918,19 +1042,20 @@ function setupIpcHandlers() {
             }
             const epochAtStart = permissionLifecycleEpoch;
             if (!skipPermissionModeConfirmation()) {
+                const facts = isDanger ? DANGER_FULL_ACCESS_CONFIRMATION_FACTS : FULL_AUTO_CONFIRMATION_FACTS;
                 const detail = [
                     `对话：${chat?.title || chatId}`,
                     `工作区：${resolved.workspace.path}`,
                     '',
-                    ...FULL_AUTO_CONFIRMATION_FACTS
+                    ...facts
                 ].join('\n');
                 const win = sender?.getOwnerBrowserWindow?.() || null;
                 const answer = await dialog.showMessageBox(win, {
                     type: 'warning',
-                    title: '确认开启全自动权限',
-                    message: '确认开启全自动权限？',
+                    title: isDanger ? '确认开启无沙箱全自动权限（danger-full-access）' : '确认开启全自动权限',
+                    message: isDanger ? '确认开启无沙箱全自动权限？' : '确认开启全自动权限？',
                     detail,
-                    buttons: ['确认开启', '取消'],
+                    buttons: isDanger ? ['确认开启无沙箱', '取消'] : ['确认开启', '取消'],
                     defaultId: 1,
                     cancelId: 1,
                     noLink: true
@@ -951,7 +1076,7 @@ function setupIpcHandlers() {
             // consumed by set-agent-permission-mode.
             const grantId = 'pm-grant-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
             const confirmedAt = Date.now();
-            const confirmationToken = mintPermissionModeToken(chatId, workspaceId, grantId, confirmedAt);
+            const confirmationToken = mintPermissionModeToken(chatId, workspaceId, grantId, confirmedAt, mode);
             return {
                 ok: true, mode, workspaceId, grantId, confirmedAt,
                 confirmationToken, requiresApply: true
@@ -965,7 +1090,8 @@ function setupIpcHandlers() {
         try {
             const chatId = typeof payload?.chatId === 'string' ? payload.chatId : '';
             const mode = payload?.mode;
-            if (!chatId || (mode !== 'readonly' && mode !== 'standard' && mode !== 'full-auto')) {
+            const isDanger = mode === 'danger-full-access';
+            if (!chatId || (mode !== 'readonly' && mode !== 'standard' && mode !== 'full-auto' && !isDanger)) {
                 return { ok: false, code: 'invalid_request', error: '参数不完整' };
             }
             const permissionState = require('./agent/permissionState');
@@ -973,7 +1099,7 @@ function setupIpcHandlers() {
             let grantId = null;
             let confirmedAt = null;
             let workspaceId = null;
-            if (mode === 'full-auto') {
+            if (mode === 'full-auto' || isDanger) {
                 // R12: reject before consuming the token when the chat is external.
                 try {
                     const chats = Array.isArray(getStore()?.get('chats')) ? getStore().get('chats') : [];
@@ -984,6 +1110,9 @@ function setupIpcHandlers() {
                 } catch (_) { /* fall through to token check */ }
                 const consumed = consumePermissionModeToken(chatId, payload?.confirmationToken);
                 if (!consumed.ok) return { ok: false, code: consumed.code, error: consumed.error };
+                if ((consumed.mode || 'full-auto') !== mode) {
+                    return { ok: false, code: 'confirm_token_invalid', error: '授权确认凭据类型不匹配，请重新确认' };
+                }
                 const workspaces = require('./agent/workspaces');
                 const resolved = workspaces.resolveWorkspace(consumed.workspaceId);
                 if (!resolved || !resolved.workspace) {
@@ -992,7 +1121,8 @@ function setupIpcHandlers() {
                 grantId = consumed.grantId;
                 confirmedAt = consumed.confirmedAt;
                 workspaceId = resolved.workspace.id;
-                permissionState.grantFullAuto(chatId, { grantId, confirmedAt, workspaceId });
+                if (isDanger) permissionState.grantDangerFullAccess(chatId, { grantId, confirmedAt, workspaceId });
+                else permissionState.grantFullAuto(chatId, { grantId, confirmedAt, workspaceId });
             } else {
                 permissionState.setPermissionState(chatId, mode, {
                     grantId: null, confirmedAt: null, confirmedBy: null, workspaceId: null
@@ -1001,14 +1131,15 @@ function setupIpcHandlers() {
             }
             const state = permissionState.getPermissionState(chatId);
             require('./agent/loop').notePermissionModeChange(chatId, {
-                mode,
-                action: mode === 'full-auto' ? 'grant' : 'set',
+                mode: isDanger ? 'full-auto' : mode,
+                action: (mode === 'full-auto' || isDanger) ? 'grant' : 'set',
                 grantId: state.grantId || null, confirmedAt: state.confirmedAt || null,
-                workspaceId: mode === 'full-auto' ? (state.workspaceId || workspaceId || null) : null
+                workspaceId: (mode === 'full-auto' || isDanger) ? (state.workspaceId || workspaceId || null) : null
             });
             return {
                 ok: true, mode: state.mode,
                 previousMode: before.mode,
+                ...(state.dangerFullAccess ? { dangerFullAccess: true } : {}),
                 ...(state.grantId ? { grantId: state.grantId } : {}),
                 ...(state.confirmedAt ? { confirmedAt: state.confirmedAt } : {}),
                 ...(state.workspaceId ? { workspaceId: state.workspaceId } : {})

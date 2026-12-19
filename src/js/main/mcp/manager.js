@@ -5,6 +5,7 @@
 
 const { getStore } = require('../store');
 const schema = require('./schema');
+const credentials = require('./credentials');
 
 const runtimeStatus = new Map();
 
@@ -26,10 +27,18 @@ function listMcpServers() {
     return readServers().map(server => {
         const pub = schema.toPublicMcpServer(server);
         const st = runtimeStatus.get(server.id) || null;
+        const missingCredentials = credentials.missingRefs(server);
+        let status = st ? st.status : 'unverified';
+        // AC-17 / AC-21: missing credential references show as waiting-credentials
+        // (server is skipped at connect time; other servers keep working).
+        if (missingCredentials.length) status = 'waiting-credentials';
+        else if (status === 'waiting-credentials') status = 'unverified';
         return {
             ...pub,
-            status: st ? st.status : 'unverified',
+            status,
+            ...(missingCredentials.length ? { missingCredentials } : {}),
             ...(st && st.lastError ? { lastError: st.lastError } : {}),
+            ...(st && st.errorCode ? { errorCode: st.errorCode } : {}),
             ...(st && Number.isFinite(st.toolCount) ? { toolCount: st.toolCount } : {}),
             ...(st && Number.isFinite(st.latencyMs) ? { latencyMs: st.latencyMs } : {})
         };
@@ -57,9 +66,19 @@ function deleteMcpServer(id) {
     const list = readServers();
     const target = list.find(server => server.id === id);
     if (!target) return { ok: false, code: 'not_found', error: 'MCP 服务器不存在' };
-    writeServers(list.filter(server => server.id !== id));
+    const remaining = list.filter(server => server.id !== id);
+    writeServers(remaining);
     clearChatReferences(id);
     runtimeStatus.delete(id);
+    // v2.3 M2: drop credentials that no other server references any more.
+    // Shared credentials stay until the last referencing server is gone.
+    const stillUsed = new Set();
+    for (const server of remaining) {
+        for (const name of credentials.collectCredentialRefs(server)) stillUsed.add(name);
+    }
+    for (const name of credentials.collectCredentialRefs(target)) {
+        if (!stillUsed.has(name)) credentials.clearCredential(name);
+    }
     return { ok: true, servers: listMcpServers() };
 }
 
@@ -101,6 +120,42 @@ function getMcpServerStatus(id) {
 
 function resetMcpServerStatusForTests() { runtimeStatus.clear(); }
 
+// ---------------- v2.3 M2: credential references (write-only) ----------------
+
+// Names + configured flag only; values never leave the main process.
+function listMcpCredentials() {
+    return credentials.listCredentialNames().sort().map(name => ({ name, hasValue: true }));
+}
+
+function saveMcpCredentials(map) {
+    const result = credentials.saveCredentials(map);
+    if (!result.ok) return result;
+    return { ok: true, names: result.names, credentials: listMcpCredentials() };
+}
+
+function clearMcpCredential(name) {
+    const result = credentials.clearCredential(name);
+    if (!result.ok) return result;
+    return { ok: true, removed: !!result.removed, credentials: listMcpCredentials() };
+}
+
+function hasMcpCredential(name) {
+    return credentials.hasCredential(name);
+}
+
+// Credential status for one saved server (used by the settings UI): which
+// references it uses and whether each is configured.
+function describeServerCredentials(id) {
+    const server = getServerRecord(id);
+    if (!server) return { ok: false, code: 'not_found', error: 'MCP 服务器不存在' };
+    const names = credentials.collectCredentialRefs(server);
+    return {
+        ok: true,
+        credentialRefs: names.map(name => ({ name, hasValue: credentials.hasCredential(name) })),
+        missing: names.filter(name => !credentials.hasCredential(name))
+    };
+}
+
 module.exports = {
     listMcpServers,
     getServerRecord,
@@ -110,5 +165,10 @@ module.exports = {
     clearChatReferences,
     setMcpServerStatus,
     getMcpServerStatus,
-    resetMcpServerStatusForTests
+    resetMcpServerStatusForTests,
+    listMcpCredentials,
+    saveMcpCredentials,
+    clearMcpCredential,
+    hasMcpCredential,
+    describeServerCredentials
 };

@@ -586,9 +586,35 @@
                                 <h4 id="mcp-server-form-title">添加 MCP 服务器</h4>
                                 <div class="form-group"><label for="mcp-server-form-name">名称</label><input type="text" id="mcp-server-form-name" maxlength="80" placeholder="例如：GitHub"></div>
                                 <div class="form-group"><label for="mcp-server-form-serverName">serverName（工具命名空间，1–32 位字母数字_-，留空自动生成）</label><input type="text" id="mcp-server-form-serverName" maxlength="32" placeholder="github"></div>
-                                <div class="form-group"><label for="mcp-server-form-command">命令</label><input type="text" id="mcp-server-form-command" placeholder="例如：node"></div>
-                                <div class="form-group"><label for="mcp-server-form-args">参数（每行一个）</label><textarea id="mcp-server-form-args" rows="4" placeholder="server.js"></textarea></div>
-                                <div class="form-group"><label for="mcp-server-form-cwd">工作目录（可选）</label><input type="text" id="mcp-server-form-cwd"></div>
+                                <div class="form-group"><label for="mcp-server-form-transport">传输类型</label>
+                                    <select id="mcp-server-form-transport">
+                                        <option value="stdio">本地命令（stdio）</option>
+                                        <option value="streamable-http">远程（Streamable HTTP）</option>
+                                    </select>
+                                </div>
+                                <div id="mcp-server-form-stdio-fields">
+                                    <div class="form-group"><label for="mcp-server-form-command">命令</label><input type="text" id="mcp-server-form-command" placeholder="例如：node"></div>
+                                    <div class="form-group"><label for="mcp-server-form-args">参数（每行一个）</label><textarea id="mcp-server-form-args" rows="4" placeholder="server.js"></textarea></div>
+                                    <div class="form-group"><label for="mcp-server-form-cwd">工作目录（可选）</label><input type="text" id="mcp-server-form-cwd"></div>
+                                    <div class="form-group"><label for="mcp-server-form-env">环境变量引用（每行一个 KEY=${credential:名称}，仅 stdio）</label><textarea id="mcp-server-form-env" rows="3" placeholder="GITHUB_TOKEN=${credential:GITHUB_TOKEN}"></textarea></div>
+                                </div>
+                                <div id="mcp-server-form-http-fields" hidden>
+                                    <div class="form-group"><label for="mcp-server-form-url">URL（仅 Streamable HTTP，需 http/https）</label><input type="text" id="mcp-server-form-url" placeholder="https://mcp.example.com/mcp"></div>
+                                    <div class="form-group"><label for="mcp-server-form-headers">请求头引用（每行一个 Name: Bearer ${credential:名称}，仅 Streamable HTTP）</label><textarea id="mcp-server-form-headers" rows="3" placeholder="Authorization: Bearer ${credential:MCP_TOKEN}"></textarea></div>
+                                </div>
+                                <div class="form-group">
+                                    <label for="mcp-server-form-credentials">凭据值（每行一个 名称=值；只写不读，保存后不可查看，只能更换或清除）</label>
+                                    <textarea id="mcp-server-form-credentials" rows="3" autocomplete="off" spellcheck="false" placeholder="GITHUB_TOKEN=ghp_xxx"></textarea>
+                                </div>
+                                <div id="mcp-server-form-credential-status" class="mcp-server-credential-status"></div>
+                                <details class="mcp-server-form-advanced">
+                                    <summary>超时设置（毫秒）</summary>
+                                    <div class="form-row">
+                                        <div class="form-group"><label for="mcp-server-form-timeoutMs">工具调用超时</label><input type="number" id="mcp-server-form-timeoutMs" min="50" max="300000" placeholder="60000"></div>
+                                        <div class="form-group"><label for="mcp-server-form-startupTimeoutMs">启动超时</label><input type="number" id="mcp-server-form-startupTimeoutMs" min="50" max="300000" placeholder="30000"></div>
+                                        <div class="form-group"><label for="mcp-server-form-closeTimeoutMs">关闭超时</label><input type="number" id="mcp-server-form-closeTimeoutMs" min="50" max="60000" placeholder="5000"></div>
+                                    </div>
+                                </details>
                                 <label class="mcp-server-form-enabled"><input type="checkbox" id="mcp-server-form-enabled" checked> 启用（保存后如启用会再次确认）</label>
                                 <div class="mcp-server-form-actions">
                                     <button type="button" id="mcp-server-form-save" class="btn btn-primary btn-sm">保存</button>

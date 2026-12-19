@@ -15,7 +15,12 @@ function normalizePermissionMode(mode) {
 }
 
 function defaultState() {
-    return { mode: 'standard', grantId: null, confirmedAt: null, confirmedBy: null, workspaceId: null };
+    return {
+        mode: 'standard', grantId: null, confirmedAt: null, confirmedBy: null, workspaceId: null,
+        // v2.3 M4: danger-full-access is an explicit, separately confirmed
+        // grant on top of full-auto (no sandbox; never implied by full-auto).
+        dangerFullAccess: false, dangerGrantId: null, dangerConfirmedAt: null
+    };
 }
 
 function chatKey(chatId) {
@@ -54,7 +59,10 @@ function setPermissionState(chatId, mode, meta = {}) {
         grantId: meta.grantId || null,
         confirmedAt: Number(meta.confirmedAt) || null,
         confirmedBy: meta.confirmedBy || null,
-        workspaceId: meta.workspaceId == null ? null : String(meta.workspaceId)
+        workspaceId: meta.workspaceId == null ? null : String(meta.workspaceId),
+        dangerFullAccess: false,
+        dangerGrantId: null,
+        dangerConfirmedAt: null
     };
     permissionStates.set(key, state);
     return getPermissionState(chatId);
@@ -67,6 +75,24 @@ function grantFullAuto(chatId, meta = {}) {
         confirmedBy: 'user',
         workspaceId: meta.workspaceId == null ? null : String(meta.workspaceId)
     });
+}
+
+// v2.3 M4: explicit danger-full-access grant (no sandbox). Requires the
+// full-auto grant context and is bound to the same (chatId, workspaceId).
+function grantDangerFullAccess(chatId, meta = {}) {
+    const state = setPermissionState(chatId, 'full-auto', {
+        grantId: meta.grantId || ('pm-grant-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)),
+        confirmedAt: Number(meta.confirmedAt) || Date.now(),
+        confirmedBy: 'user',
+        workspaceId: meta.workspaceId == null ? null : String(meta.workspaceId)
+    });
+    const entry = permissionStates.get(chatKey(chatId));
+    if (entry) {
+        entry.dangerFullAccess = true;
+        entry.dangerGrantId = meta.dangerGrantId || state.grantId || null;
+        entry.dangerConfirmedAt = Number(meta.dangerConfirmedAt) || Number(meta.confirmedAt) || Date.now();
+    }
+    return getPermissionState(chatId);
 }
 
 function clearPermissionState(chatId) {
@@ -85,7 +111,11 @@ function hasFullAutoGrant(chatId, grantId) {
 
 function getPermissionSnapshot(chatId) {
     const state = getPermissionState(chatId);
-    return { mode: state.mode, grantId: state.grantId, confirmedAt: state.confirmedAt, confirmedBy: state.confirmedBy, workspaceId: state.workspaceId };
+    return {
+        mode: state.mode, grantId: state.grantId, confirmedAt: state.confirmedAt, confirmedBy: state.confirmedBy,
+        workspaceId: state.workspaceId, dangerFullAccess: state.dangerFullAccess === true,
+        dangerGrantId: state.dangerGrantId || null, dangerConfirmedAt: state.dangerConfirmedAt || null
+    };
 }
 
 // v2 Phase B (PB-B1): a full-auto grant is scoped to the exact chat AND the
@@ -97,7 +127,7 @@ function getEffectiveAuthoritativeState(chatId, workspaceId) {
     const grantWorkspaceId = state.workspaceId || null;
     const targetWorkspaceId = workspaceId == null ? null : String(workspaceId);
     if (!targetWorkspaceId || !grantWorkspaceId || grantWorkspaceId !== targetWorkspaceId) {
-        return { ...state, mode: 'standard', grantId: null, confirmedAt: null, mismatch: true };
+        return { ...state, mode: 'standard', grantId: null, confirmedAt: null, mismatch: true, dangerFullAccess: false, dangerGrantId: null, dangerConfirmedAt: null };
     }
     return { ...state, mismatch: false };
 }
@@ -110,6 +140,7 @@ module.exports = {
     getEffectiveAuthoritativeState,
     setPermissionState,
     grantFullAuto,
+    grantDangerFullAccess,
     clearPermissionState,
     clearAllPermissionStates,
     hasFullAutoGrant,

@@ -4,6 +4,7 @@
 // run: all steps reuse it, and the loop closes it in finally.
 const crypto = require('node:crypto');
 const { getMcpTools, closeMcpSession } = require('../../mcpClient');
+const { MCP_ERROR_CODES, classifyMcpError, redactMcpSecrets, sanitizeMcpMessage } = require('../../mcp/errors');
 
 const MCP_TOOL_NAME_MAX = 64;
 const DEFAULT_MCP_TOOL_TIMEOUT_MS = 60 * 1000;
@@ -121,9 +122,13 @@ function boundMcpStructuredContent(value) {
     }
 }
 
+// v2.3 M2: per-server timeoutMs is authoritative; the env var stays as a
+// test-only override so existing timeout regression tests keep working.
 function timeoutFrom(options = {}) {
     const env = Number(process.env.CHAT_IN_ONE_MCP_TOOL_TIMEOUT_MS);
-    let value = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : (Number.isFinite(env) && env > 0 ? env : DEFAULT_MCP_TOOL_TIMEOUT_MS);
+    let value = Number.isFinite(env) && env > 0
+        ? env
+        : (Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : DEFAULT_MCP_TOOL_TIMEOUT_MS);
     value = Math.floor(value);
     if (!Number.isFinite(value) || value <= 0) value = DEFAULT_MCP_TOOL_TIMEOUT_MS;
     return Math.min(MAX_MCP_TOOL_TIMEOUT_MS, Math.max(50, value));
@@ -200,7 +205,7 @@ function makeAbortError() {
 function makeTimeoutError(timeoutMs) {
     const error = new Error('MCP 工具调用超时（' + timeoutMs + 'ms）');
     error.name = 'McpTimeoutError';
-    error.code = 'timeout';
+    error.code = MCP_ERROR_CODES.TIMEOUT;
     return error;
 }
 
@@ -260,7 +265,6 @@ function uniqueMcpToolName(candidate, serverId, originalName, taken) {
 function buildMcpToolDefinitions(tools, options = {}) {
     const session = options.session || null;
     const servers = Array.isArray(options.servers) ? options.servers : [];
-    const timeoutMs = timeoutFrom(options);
     const serverById = new Map(servers.map(server => [String(server.id), server]));
     const definitions = [];
     const takenNames = new Set();
@@ -268,6 +272,9 @@ function buildMcpToolDefinitions(tools, options = {}) {
         if (!tool || typeof tool.name !== 'string' || !tool.name) continue;
         const serverId = String(tool.serverId || '');
         const server = serverById.get(serverId) || {};
+        const timeoutMs = timeoutFrom({
+            timeoutMs: Number(server.timeoutMs) > 0 ? Number(server.timeoutMs) : options.timeoutMs
+        });
         const serverName = String(server.serverName || server.name || serverId || 'mcp');
         const originalName = tool.name;
         const name = uniqueMcpToolName(makeMcpToolName(serverName, originalName), serverId, originalName, takenNames);
@@ -297,23 +304,63 @@ function buildMcpToolDefinitions(tools, options = {}) {
                 const entry = session && Array.isArray(session.clients)
                     ? session.clients.find(item => item && item.id === serverId) : null;
                 const client = entry && entry.client;
+                const secrets = entry && Array.isArray(entry.secrets) ? entry.secrets : [];
                 if (!client || typeof client.callTool !== 'function') {
-                    return { ok: false, error: { code: 'mcp_server_unavailable', message: 'MCP 服务器不可用：' + serverName } };
+                    return {
+                        ok: false,
+                        error: {
+                            code: MCP_ERROR_CODES.SERVER_UNAVAILABLE,
+                            message: sanitizeMcpMessage('MCP 服务器不可用：' + serverName, secrets)
+                        }
+                    };
                 }
                 try {
                     const result = await callToolWithLimits(client, originalName, args || {}, ctx.signal, timeoutMs);
-                    const text = mcpToolResultToText(result);
+                    if (!result || typeof result !== 'object') {
+                        return {
+                            ok: false,
+                            error: { code: MCP_ERROR_CODES.INVALID_RESULT, message: 'MCP 工具返回了无效结果' }
+                        };
+                    }
+                    if (result.content !== undefined && !Array.isArray(result.content)) {
+                        return {
+                            ok: false,
+                            error: { code: MCP_ERROR_CODES.INVALID_RESULT, message: 'MCP 工具返回的 content 不是数组' }
+                        };
+                    }
+                    // Successful tool results keep their full text (bounded by the
+                    // 2MB output limit / model truncation); only resolved credential
+                    // values are redacted. Error messages are also length-bounded.
+                    const text = redactMcpSecrets(mcpToolResultToText(result), secrets);
                     if (result && result.isError) {
-                        return { ok: false, error: { code: 'mcp_tool_error', message: text || 'MCP 工具返回错误' }, text };
+                        return {
+                            ok: false,
+                            error: { code: MCP_ERROR_CODES.TOOL_ERROR, message: sanitizeMcpMessage(text || 'MCP 工具返回错误', secrets) },
+                            text
+                        };
                     }
                     const structured = result ? boundMcpStructuredContent(result.structuredContent) : null;
                     return { ok: true, text, content: text, ...(structured ? { structuredContent: structured } : {}) };
                 } catch (error) {
                     if (error && error.name === 'AbortError') throw error;
-                    if (error && (error.name === 'McpTimeoutError' || error.code === 'timeout')) {
-                        return { ok: false, status: 'timeout', error: { code: 'timeout', message: error.message || 'MCP 工具调用超时' } };
+                    const classified = classifyMcpError(error, { fallbackCode: MCP_ERROR_CODES.REQUEST_FAILED });
+                    if (classified.code === MCP_ERROR_CODES.TIMEOUT) {
+                        return {
+                            ok: false,
+                            status: 'timeout',
+                            error: {
+                                code: MCP_ERROR_CODES.TIMEOUT,
+                                message: sanitizeMcpMessage(error?.message || 'MCP 工具调用超时', secrets)
+                            }
+                        };
                     }
-                    return { ok: false, error: { code: 'mcp_tool_error', message: String(error && error.message || error) } };
+                    return {
+                        ok: false,
+                        error: {
+                            code: classified.code,
+                            message: sanitizeMcpMessage(String(error && error.message || error), secrets)
+                        }
+                    };
                 }
             }
         };
@@ -328,7 +375,11 @@ async function createMcpBridge(servers, options = {}) {
     if (!Array.isArray(servers) || !servers.length) {
         return { session: null, tools: [], definitions: [], close: async () => {} };
     }
-    const result = await getMcpTools(servers, options.signal);
+    const result = await getMcpTools(servers, options.signal, {
+        fetch: options.fetch,
+        credentialResolver: options.credentialResolver,
+        closeTimeoutMs: options.closeTimeoutMs
+    });
     const definitions = buildMcpToolDefinitions(result.tools, { session: result.session, servers, timeoutMs: options.timeoutMs });
     return {
         session: result.session,
