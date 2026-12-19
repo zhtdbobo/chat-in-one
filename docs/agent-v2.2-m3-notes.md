@@ -71,3 +71,16 @@
   - 原因：`shell.js` 的写入重定向判断写成 `/(?:^|[^0-9])>>?\s*\S/.test(part) && !/2>&1/.test(part)`，整个命令段只要出现 `2>&1` 就把重定向判定压掉，`echo hi > out.txt 2>&1` 返回 `[]`、`npm test > log.txt 2>&1` 丢掉「写入文件」。
   - 修法：先剥离 fd 复制标记（`part.replace(/[0-9]*>&[0-9]+/g, ' ')`），再判断文件重定向；`tee` 判定不变。`2>&1` 单独出现（无文件重定向）仍不产生写入动作。
   - 测试：`test/unit/agent-todo.test.js` 新增「2>&1 does not suppress the write action; fd duplication alone is not a write」；`test/unit/agent-v2.2-m3-acceptance.test.js` 的 D5 缺陷探针改为修复后断言（`echo hi > out.txt 2>&1` → 写入文件；`npm test > log.txt 2>&1` → 写入文件+运行测试；`echo hi 2>&1` → `[]`）。
+
+## 7. M3 安全评审应修项修复（W118，2026-12-19）
+
+依据 `docs/reviews/security-review-v2.2-m3.md` §3（M3-S1、M3-S2，均低危、不改变执行结果）。
+
+- **M3-S1（已修）**：`deny` feedback 未剥离控制字符/换行，`feedbackPreview` 原样下发。
+  - 修法：`approvals.js` 新增 `sanitizeFeedback(value)`：去掉 C0 控制字符（`\u0000-\u001f`）、`\u007f`、`\u2028/\u2029` 与双向控制符（`\u202a-\u202e`、`\u2066-\u2069`），并把连续空白折叠为单个空格、`trim()`。`resolve()` 在 `trim` 前先用它清洗再判 `>500`；`_finish()` 的 `feedbackPreview` 也走同一清洗函数（≤200 截断）；导出 `sanitizeFeedback`。因此 `opened.getFeedback()`、`agent-approval-resolved.feedbackPreview`、`permission_denied.message` 里的「用户说明：…」与 run JSONL 的 `approval-decision.feedback` 都只含单行干净文本（纯控制字符的 feedback 清洗后为空，不再发 `feedbackPreview`）。
+  - 测试：`test/unit/agent-v2.2-m2-fixes.test.js` 新增 3 项（`sanitizeFeedback` 去控制/双向/换行并折叠空白；`resolve` 存清洗后的 feedback 且 `feedbackPreview` 干净；纯控制字符 feedback → 空、无 `feedbackPreview`）。
+- **M3-S2（已修）**：工作区外路径的 `impact` 仍写「工作区内/工作区文件」。
+  - 修法：`approvalBridge.buildFileChangeView` 按 `location.outside` 把 `impact` 改为「将修改工作区外的文件「<绝对路径>」…」；`agentUi.collectApprovalView` 的 write 分支按 `pathOutsideWorkspace` 切换为「将在工作区外新建文件 / 将覆盖工作区外文件 / 将修改工作区外文件…」并使用绝对路径；工作区内路径的原有文案保持不变。字段区（「工作区外路径」）与 `cwdOutside`（「工作区外：…」）维持 M2-S1 的显示。
+  - 测试：`test/unit/agent-v2.2-m2-fixes.test.js` 新增 1 项（外部 `fileChange` 工作区外路径 `impact` 含「工作区外」且不含「工作区内/工作区文件」，工作区内仍为「将修改工作区文件」）；`test/unit/agent-todo.test.js` 的 outside-workspace 用例补充 `impact` 断言（外部 `fileChange` 视图含「工作区外」不含「工作区内」；工作区内 `write_file` 仍含「工作区内」不含「工作区外」）。
+
+测试结果（清 `ELECTRON_RUN_AS_NODE`）：`npm test -- --ci --runInBand` **40 套件 / 560 项**全过（基线 40/556，+4 项）。

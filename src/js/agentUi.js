@@ -3374,9 +3374,18 @@ const AgentUi = {
 
         const relativeDisplay = relativePath || absolutePath || '目标文件';
         const statsText = hasDiff ? '（新增 ' + normalizedDiff.additions + ' 行，删除 ' + normalizedDiff.deletions + ' 行）' : '';
+        // M3-S2: an outside-workspace target must never be described as
+        // "工作区内" in the impact sentence either (fields already say 工作区外).
+        const pathOutsideWorkspace = targetOutside || (!!absolutePath && !relativePath);
+        const impactDisplay = pathOutsideWorkspace ? (absolutePath || relativeDisplay) : relativeDisplay;
         let impact = '';
         if (risk === 'write' || tool === 'write_file' || tool === 'edit_file') {
-            if (operation === 'create') impact = '将在工作区内新建文件「' + relativeDisplay + '」，不会修改其他文件。';
+            if (pathOutsideWorkspace) {
+                if (operation === 'create') impact = '将在工作区外新建文件「' + impactDisplay + '」，请特别确认。';
+                else if (operation === 'overwrite') impact = '将覆盖工作区外文件「' + impactDisplay + '」的现有内容' + statsText + '。此操作无法自动撤销。';
+                else if (operation === 'edit') impact = '将修改工作区外文件「' + impactDisplay + '」中的指定内容' + statsText + '，其余内容保持不变。';
+                else impact = '将修改工作区外的文件「' + impactDisplay + '」，请特别确认。';
+            } else if (operation === 'create') impact = '将在工作区内新建文件「' + relativeDisplay + '」，不会修改其他文件。';
             else if (operation === 'overwrite') impact = '将覆盖文件「' + relativeDisplay + '」的现有内容' + statsText + '。此操作无法自动撤销。';
             else if (operation === 'edit') {
                 if (args.replace_all === true) impact = '将替换文件「' + relativeDisplay + '」中所有匹配的文本' + statsText + '，其余内容保持不变。';
@@ -3408,8 +3417,6 @@ const AgentUi = {
         const reasonText = typeof approval.reason === 'string' && approval.reason.trim()
             ? approval.reason.trim().slice(0, 300)
             : (purpose ? purpose + '（根据工具与目标推断）' : '');
-        const pathOutsideWorkspace = targetOutside || (!!absolutePath && !relativePath);
-
         return {
             approvalId: String(approval.approvalId || ''),
             callId: String(approval.callId || ''),

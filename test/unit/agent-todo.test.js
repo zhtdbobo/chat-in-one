@@ -422,6 +422,17 @@ describe('M3 agentUi: approval card fields', () => {
             { approvalId: 'ap-5', tool: 'codex:fileChange', source: 'external', risk: 'write',
               target: { absolutePath: 'C:\\Windows\\evil.txt', relativePath: '', outsideWorkspace: true, operation: 'edit' } });
         expect(fileView.pathOutsideWorkspace).toBe(true);
+        // M3-S2: the impact sentence must also say 工作区外, never 工作区内.
+        expect(fileView.impact).toContain('工作区外');
+        expect(fileView.impact).not.toContain('工作区内');
+        expect(fileView.impact).toContain('C:\\Windows\\evil.txt');
+        // Inside path keeps the original "工作区内" wording.
+        const insideView = AgentUi.collectApprovalView({ requestId: 'req-1' }, { workspace: { path: 'C:\\ws' } },
+            { approvalId: 'ap-6', tool: 'write_file', risk: 'write',
+              target: { absolutePath: 'C:\\ws\\a.txt', relativePath: 'a.txt', operation: 'create' },
+              args: { path: 'a.txt', content: 'hello' } });
+        expect(insideView.impact).toContain('工作区内');
+        expect(insideView.impact).not.toContain('工作区外');
     });
 
     test('external approval shows the engine badge and the sandbox-difference note; builtin does not', () => {

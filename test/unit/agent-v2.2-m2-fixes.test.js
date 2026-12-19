@@ -74,6 +74,20 @@ describe('M2-S1: approval card fields are cleaned and bounded; outside-workspace
         expect(view.target.absolutePath).toBe(outside);
     });
 
+    // M3-S2: the impact sentence must say "工作区外" for an outside path too.
+    test('fileChange impact says 工作区外 (never 工作区内/工作区文件) for an outside path', () => {
+        const { bridge } = bridgeWith();
+        const outside = path.join(path.dirname(WS), 'elsewhere', 'evil.txt');
+        const view = bridge.buildFileChangeView({ itemId: 'fc1' }, { changes: [{ path: outside, kind: { type: 'update' }, diff: '+x' }] });
+        expect(view.impact).toContain('工作区外');
+        expect(view.impact).not.toContain('工作区内');
+        expect(view.impact).not.toContain('工作区文件');
+        expect(view.impact).toContain(outside);
+        // Inside path keeps the original wording.
+        const inside = bridge.buildFileChangeView({ itemId: 'fc2' }, { changes: [{ path: path.join(WS, 'a.txt'), kind: { type: 'update' }, diff: '+x' }] });
+        expect(inside.impact).toContain('将修改工作区文件');
+    });
+
     test('eventMap command target marks an outside cwd instead of claiming the workspace root', () => {
         const { em, events } = makeEventMap();
         em.handleNotification('item/started', { item: { id: 'c1', type: 'commandExecution', command: 'x', cwd: 'C:\\Windows\\System32' } });
@@ -166,5 +180,45 @@ describe('D4: AC-15 placeholders/copy', () => {
         const fs = require('node:fs');
         const source = fs.readFileSync(path.join(__dirname, '../../src/js/chat.js'), 'utf8');
         expect(source).toContain('parts.push(`${tokens} tokens`)');
+    });
+});
+
+// M3-S1: deny feedback is free text; control chars / bidi controls must never
+// reach feedbackPreview or the permission_denied error line.
+describe('M3-S1: deny feedback is sanitized (control chars, newlines, bidi controls)', () => {
+    test('sanitizeFeedback strips C0 controls, newlines, U+2028/2029 and bidi controls, collapsing whitespace', () => {
+        const { sanitizeFeedback } = require('../../src/js/main/agent/approvals');
+        const dirty = 'a\u0000b\nc\u202ed\u2066e\u2028f\tg';
+        const clean = sanitizeFeedback(dirty);
+        expect(clean).toBe('a b c d e f g');
+        expect(clean).not.toMatch(/[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]/);
+    });
+
+    test('resolve() stores the sanitized feedback and emits a clean feedbackPreview', async () => {
+        const events = [];
+        const broker = new ApprovalBroker({ makeId: () => 'a1' });
+        const opened = broker.open({ requestId: 'req-1', callId: 'c1', emit: (channel, data) => events.push({ channel, data }) });
+        const result = broker.resolve({
+            requestId: 'req-1', approvalId: 'a1', decision: 'deny',
+            feedback: '  第一行\n第二行\u202e反向\u0000  '
+        });
+        expect(result).toEqual({ ok: true });
+        expect(opened.getFeedback()).toBe('第一行 第二行 反向');
+        expect(opened.getFeedback()).not.toMatch(/[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]/);
+        await opened.promise;
+        const resolved = events.find(e => e.channel === 'agent-approval-resolved').data;
+        expect(resolved.feedbackPreview).toBe('第一行 第二行 反向');
+        expect(resolved.feedbackPreview).not.toMatch(/[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]/);
+    });
+
+    test('feedback with only control characters becomes empty (no feedbackPreview emitted)', async () => {
+        const events = [];
+        const broker = new ApprovalBroker({ makeId: () => 'a2' });
+        const opened = broker.open({ requestId: 'req-1', callId: 'c1', emit: (channel, data) => events.push({ channel, data }) });
+        expect(broker.resolve({ requestId: 'req-1', approvalId: 'a2', decision: 'deny', feedback: '\u0000\n\u202e' })).toEqual({ ok: true });
+        await opened.promise;
+        expect(opened.getFeedback()).toBe('');
+        const resolved = events.find(e => e.channel === 'agent-approval-resolved').data;
+        expect(resolved).not.toHaveProperty('feedbackPreview');
     });
 });

@@ -197,6 +197,11 @@ function createApprovalBridge(options = {}) {
         if (changes.length > 1) target.additionalPaths = changes.slice(1).map(c => cleanText(c && c.path, MAX_PATH));
         const diff = buildDiffSummary(changes);
         const reason = cleanText(params.reason, MAX_REASON);
+        // M3-S2: never call an outside-workspace path a workspace file in the
+        // impact sentence (the fields already say "工作区外路径").
+        const impactPath = location.outside
+            ? '将修改工作区外的文件「' + absolutePath + '」'
+            : '将修改工作区文件「' + (target.relativePath || absolutePath) + '」';
         return {
             itemId, callId: makeCallId(itemId), tool: 'codex:fileChange', risk: 'write', title: '修改文件',
             operation, target,
@@ -206,7 +211,7 @@ function createApprovalBridge(options = {}) {
             reason,
             commandActions: [],
             purpose: reason || ('修改文件：' + (target.relativePath || absolutePath)),
-            impact: '将修改工作区文件「' + (target.relativePath || absolutePath) + '」' + (diff ? '（新增 ' + diff.additions + ' 行，删除 ' + diff.deletions + ' 行）' : '') + '；请仔细确认。',
+            impact: impactPath + (diff ? '（新增 ' + diff.additions + ' 行，删除 ' + diff.deletions + ' 行）' : '') + '；请仔细确认。',
             threadId: cleanText(params.threadId, MAX_ID),
             turnId: cleanText(params.turnId, MAX_ID)
         };

@@ -8,6 +8,17 @@ const crypto = require('node:crypto');
 const VALID_DECISIONS = new Set(['allow_once', 'deny']);
 const ALL_DECISIONS = new Set(['allow_once', 'deny', 'cancelled']);
 
+// M3-S1: feedback is free text from the user and ends up in a UI error line,
+// the approval-resolved event and the model's tool error. Strip control chars,
+// line/paragraph separators and bidi control characters (they can reorder the
+// displayed text) so every downstream surface sees one clean line.
+function sanitizeFeedback(value) {
+    return String(value == null ? '' : value)
+        .replace(/[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
 function abortError() {
     const error = new Error('已停止生成');
     error.name = 'AbortError';
@@ -55,7 +66,7 @@ class ApprovalBroker {
         let feedback = '';
         if (decision === 'deny' && payload.feedback != null) {
             if (typeof payload.feedback !== 'string') return { ok: false, code: 'invalid_feedback', error: '拒绝说明必须是文字' };
-            feedback = payload.feedback.trim();
+            feedback = sanitizeFeedback(payload.feedback);
             if (feedback.length > 500) return { ok: false, code: 'invalid_feedback', error: '拒绝说明不能超过 500 字' };
         }
         const entry = this.pending.get(approvalId);
@@ -92,10 +103,11 @@ class ApprovalBroker {
 
     _finish(entry, decision, by, feedback = '') {
         try {
+            const previewSource = sanitizeFeedback(feedback);
             entry.emit?.('agent-approval-resolved', {
                 runId: entry.runId, step: entry.step, approvalId: entry.approvalId,
                 callId: entry.callId, decision, by,
-                ...(feedback ? { feedbackPreview: feedback.length > 200 ? feedback.slice(0, 200) + '…' : feedback } : {})
+                ...(previewSource ? { feedbackPreview: previewSource.length > 200 ? previewSource.slice(0, 200) + '…' : previewSource } : {})
             });
         } catch (error) {
             console.error('Failed to emit approval resolution:', error?.message || error);
@@ -127,6 +139,7 @@ module.exports = {
     ApprovalBroker,
     VALID_DECISIONS,
     ALL_DECISIONS,
+    sanitizeFeedback,
     getApprovalBroker,
     resolveApproval,
     cancelRunApprovals,
