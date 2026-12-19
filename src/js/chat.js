@@ -840,7 +840,8 @@ function renderMessageItem(role, content, fullMsgObj = null) {
                 const agentSummary = fullMsgObj.agent && typeof fullMsgObj.agent === 'object' ? fullMsgObj.agent : null;
                 if (agentSummary && agentSummary.backend && agentSummary.backend !== 'builtin') {
                     const external = agentSummary.external && typeof agentSummary.external === 'object' ? agentSummary.external : {};
-                    const engineParts = ['由 Codex 执行'];
+                    const engineLabel = typeof externalBackendName === 'function' ? externalBackendName(agentSummary.backend) : 'Codex';
+                    const engineParts = [(engineLabel === 'Codex CLI' ? '由 Codex 执行' : '由 ' + engineLabel + ' 执行')];
                     if (external.threadId) engineParts.push('thread ' + String(external.threadId).slice(0, 8));
                     if (external.model) engineParts.push('模型 ' + String(external.model).slice(0, 80));
                     const engineEl = document.createElement('div');
@@ -1012,10 +1013,10 @@ function sendMessage() {
         ? Agent.getChatBackend(chat) : 'builtin';
     let request;
     try {
-        if (chatBackend === 'codex-cli') {
+        if (chatBackend !== 'builtin') {
             request = {
                 requestId: generateId(), chatId: chat.id,
-                backend: 'codex-cli',
+                backend: chatBackend,
                 providerId: providerId || '', modelName: modelName || '',
                 messages: [{ role: 'user', content: messageContent }],
                 workspaceId: workspace ? workspace.id : (chat.workspaceId || null),

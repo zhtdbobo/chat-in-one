@@ -18,7 +18,7 @@ const SANDBOX_MODE_NONE = 'none';
 const ENFORCEMENT_NONE = 'none';
 const RECORD_TYPES = new Set([
     'step-start', 'assistant', 'tool-call', 'tool-start', 'approval-request', 'approval-decision',
-    'tool-result', 'step-end', 'notice', 'permission-mode', 'run-end', 'todo-updated'
+    'tool-result', 'step-end', 'notice', 'permission-mode', 'run-end', 'todo-updated', 'retry'
 ]);
 const RECOVERABLE_TERMINAL_STATUSES = new Set([
     'completed', 'max_steps', 'cancelled', 'error', 'degraded', 'needs_user', 'interrupted'
@@ -670,6 +670,7 @@ class RunStore {
             status: String(result.status || 'completed'),
             ...(result.usageTotal ? { usageTotal: result.usageTotal } : {}),
             ...(result.usageAbsolute ? { usageAbsolute: result.usageAbsolute } : {}),
+            ...(result.diagnostics ? { diagnostics: result.diagnostics } : {}),
             ...(result.error ? { error: String(result.error) } : {}),
             ...(finalText ? { finalText } : {}),
             endedAt: Number(result.endedAt) || Date.now(),

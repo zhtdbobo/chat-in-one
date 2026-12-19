@@ -459,7 +459,9 @@ const AgentUi = {
             waiting = true;
             phaseCore = '等待服务端继续回复（' + Math.floor(idle / 1000) + 's 未收到新片段，可停止）';
         }
-        const phaseText = isExternal ? ('Codex · ' + (phaseCore || '正在执行')) : ('步骤 ' + step + '/' + maxSteps + ' · ' + phaseCore);
+        const externalLabel = (typeof externalBackendName === 'function' && request.agentState && request.agentState.backend)
+            ? externalBackendName(request.agentState.backend) : 'Codex';
+        const phaseText = isExternal ? (externalLabel + ' · ' + (phaseCore || '正在执行')) : ('步骤 ' + step + '/' + maxSteps + ' · ' + phaseCore);
         const received = (request.content && request.content.length ? request.content.length : 0) +
             (request.reasoning && request.reasoning.length ? request.reasoning.length : 0);
         const metricsText = ' · ' + first + ' · 总耗时 ' + (elapsed / 1000).toFixed(1) + 's · 已接收 ' +
@@ -626,7 +628,7 @@ const AgentUi = {
         }
         // v2.2 M1: external engines never run full-auto and (until the M2
         // approval bridge is verified) only expose readonly; clamp the view.
-        const externalBackend = !!(chat && chat.backend === 'codex-cli');
+        const externalBackend = !!(chat && typeof isExternalBackendId === 'function' && isExternalBackendId(chat.backend));
         if (externalBackend && mode !== 'readonly') {
             // R11: explain the automatic downgrade (once per chat) instead of
             // silently changing the grade. Clear the authoritative grant first
@@ -1055,9 +1057,12 @@ const AgentUi = {
         shell.details.dataset.state = state;
         shell.stateEl.dataset.state = state;
         shell.stateIcon.className = 'ph ' + meta.icon + ' agent-process-state-icon' + (state === 'running' ? ' agent-spin' : '');
-        // AC-15: external runs show "Codex · 已完成/已中断/失败".
+        // AC-15: external runs show "<engine> · 已完成/已中断/失败".
         let label = meta.label;
-        if (external) label = 'Codex · ' + (state === 'error' ? '失败' : label);
+        if (external) {
+            const engineName = (typeof externalBackendName === 'function' && external.backend) ? externalBackendName(external.backend) : 'Codex';
+            label = engineName + ' · ' + (state === 'error' ? '失败' : label);
+        }
         agentUiSetText(shell.stateText, label);
     },
 
@@ -1700,7 +1705,7 @@ const AgentUi = {
                 stateEl: ui.processState,
                 stateIcon: ui.processStateIcon,
                 stateText: ui.processStateText
-            }, state, !!(agent.backend && agent.backend !== 'builtin'));
+            }, state, !!(agent.backend && agent.backend !== 'builtin') ? { backend: agent.backend } : false);
             this.applyProcessPermission({
                 permBadge: ui.processPermission
             }, agent.permissionMode || this.getChatPermissionMode(this.currentChat()));
@@ -1713,9 +1718,10 @@ const AgentUi = {
         let liveText = '';
         if (agent.backend && agent.backend !== 'builtin') {
             // AC-15: no "步骤 N/20" for external runs.
-            if (agent.paused) liveText = 'Codex · 等待你的决定';
-            else if (agent.approvals && Object.keys(agent.approvals).length) liveText = 'Codex · 等待确认';
-            else liveText = 'Codex · 正在执行';
+            const engineName = (typeof externalBackendName === 'function' && agent.backend) ? externalBackendName(agent.backend) : 'Codex';
+            if (agent.paused) liveText = engineName + ' · 等待你的决定';
+            else if (agent.approvals && Object.keys(agent.approvals).length) liveText = engineName + ' · 等待确认';
+            else liveText = engineName + ' · 正在执行';
         } else if (agent.paused) liveText = '任务已暂停，等待你的决定。';
         else if (agent.approvals && Object.keys(agent.approvals).length) liveText = '等待你的确认。';
         else {
@@ -2218,7 +2224,7 @@ const AgentUi = {
                 shell.body.appendChild(stepNode.section);
             }
             shell.details.dataset.state = runStatus;
-            this.applyProcessState(shell, runStatus, !!(agent.backend && agent.backend !== 'builtin'));
+            this.applyProcessState(shell, runStatus, !!(agent.backend && agent.backend !== 'builtin') ? { backend: agent.backend } : false);
             this.applyProcessPermission(shell, agent.permissionMode || this.getChatPermissionMode(this.currentChat()));
             scroll.appendChild(details);
         }
@@ -3426,7 +3432,9 @@ const AgentUi = {
             source,
             isExternal: !!external,
             external,
-            backend: source === 'external' ? 'codex-cli' : 'builtin',
+            backend: source === 'external'
+                ? ((approval && approval.backend) || (request && request.agentState && request.agentState.backend) || 'codex-cli')
+                : 'builtin',
             permissionMode: approval.permissionMode || '',
             reason: reasonText,
             commandActions: Array.isArray(approval.commandActions) ? approval.commandActions : [],
@@ -3497,10 +3505,11 @@ const AgentUi = {
         summaryEl.dataset.field = 'summary';
         item.appendChild(summaryEl);
         if (view.isExternal) {
-            const engineBadge = agentUiEl('span', 'agent-approval-engine-badge', 'Codex');
+            const engineLabel = typeof externalBackendName === 'function' ? externalBackendName(view.backend) : 'Codex';
+            const engineBadge = agentUiEl('span', 'agent-approval-engine-badge', engineLabel);
             engineBadge.dataset.field = 'engineBadge';
             item.appendChild(engineBadge);
-            const externalNote = agentUiEl('p', 'agent-approval-external-note', '外部引擎（Codex）审批：仅本次有效；其沙箱策略与自带 Agent 不同，部分操作可能不弹卡；不保证读取范围。');
+            const externalNote = agentUiEl('p', 'agent-approval-external-note', '外部引擎（' + engineLabel + '）审批：仅本次有效；其沙箱策略与自带 Agent 不同，部分操作可能不弹卡；不保证读取范围。');
             externalNote.dataset.field = 'externalNote';
             item.appendChild(externalNote);
         }

@@ -198,9 +198,11 @@ describe('v2.2 M1 静态门禁与配置边界', () => {
             }
         }
         const backends = externalRegistry.listBackends();
-        expect(backends).toHaveLength(1);
+        expect(backends.map(b => b.id)).toEqual(['codex-cli', 'dsh-acp']);
         expect(backends[0]).toMatchObject({ id: 'codex-cli', level: 'l2', capabilities: { structuredEvents: true, approvalBridge: true } });
         expect(backends[0].permissionModes).toEqual(['readonly']);
+        expect(backends[1]).toMatchObject({ id: 'dsh-acp', level: 'l1', protocol: 'acp' });
+        expect(backends[1].permissionModes).toEqual(['readonly']);
         const runSource = fs.readFileSync(path.join(repoRoot, 'src/js/main/agent/external/run.js'), 'utf8');
         expect(runSource).not.toContain("emit('agent-step-start'");
         expect(runSource).not.toContain("emit('agent-tool-call'");
@@ -211,7 +213,11 @@ describe('v2.2 M1 静态门禁与配置边界', () => {
     test('externalEngines 路径只主进程：get-settings 只回投影、save-settings 丢弃渲染层值', async () => {
         seedEngine('C:\\secret-dir\\codex.cmd', true);
         const visible = handler('get-settings')(trustedEvent());
-        expect(visible.externalEngines).toEqual({ version: 1, codexCli: { configured: true, enabled: true } });
+        expect(visible.externalEngines).toEqual({
+            version: 1,
+            codexCli: { configured: true, enabled: true },
+            dshAcp: { configured: false, enabled: false }
+        });
         expect(JSON.stringify(visible)).not.toContain('secret-dir');
         expect(JSON.stringify(visible)).not.toContain('executablePath');
 
@@ -221,7 +227,9 @@ describe('v2.2 M1 静态门禁与配置边界', () => {
         });
         expect(saved).toBe(true);
         expect(JSON.parse(JSON.stringify(store.get('settings'))).externalEngines).toEqual({
-            version: 1, codexCli: { executablePath: 'C:\\secret-dir\\codex.cmd', enabled: true, selectedAt: 1 }
+            version: 1,
+            codexCli: { executablePath: 'C:\\secret-dir\\codex.cmd', enabled: true, selectedAt: 1 },
+            dshAcp: { executablePath: '', enabled: false, selectedAt: 0 }
         });
 
         // 渲染层不能通过 probe IPC 回读路径

@@ -5,10 +5,14 @@
 'use strict';
 
 const CODEX_CLI = 'codex-cli';
+const DSH_ACP = 'dsh-acp';
 const BUILTIN = 'builtin';
 const MIN_CODEX_VERSION = '0.147.0';
+const MIN_DSH_VERSION = '0.3.0-rc.2';
 // Fixed protocol args (no user input, no analytics opt-in).
 const CODEX_APP_SERVER_ARGS = Object.freeze(['app-server', '--listen', 'stdio://']);
+// dsh --profile acp serves ACP over stdio (automation-only profile).
+const DSH_ACP_ARGS = Object.freeze(['--profile', 'acp']);
 
 const BACKENDS = Object.freeze({
     [CODEX_CLI]: {
@@ -31,6 +35,30 @@ const BACKENDS = Object.freeze({
         // works, but M1 (L1) has no approval bridge — every approval request is
         // fail-closed. Opening `standard` would silently auto-decline writes
         // and commands, so only `readonly` is exposed until M2 lands the bridge.
+        permissionModes: Object.freeze(['readonly'])
+    },
+    // v2.3 M5: generic ACP backend. DSH's `--profile acp` is the first adapter.
+    // ACP sends committed message blocks only (no token deltas) -> text output
+    // is streamed at block granularity; tool calls/approvals/usage are mapped.
+    [DSH_ACP]: {
+        id: DSH_ACP,
+        name: 'DSH (ACP)',
+        protocol: 'acp',
+        transport: 'stdio-jsonrpc',
+        minVersion: MIN_DSH_VERSION,
+        args: DSH_ACP_ARGS,
+        // L1 text (no token delta); tool cards / approvals are mapped on top.
+        level: 'l1',
+        capabilities: {
+            structuredEvents: true,
+            approvalBridge: true,
+            reasoningStream: false,
+            threadResume: true,
+            tools: true,
+            tokenDelta: false
+        },
+        // v2.3 M5: same starting point as codex-cli; standard waits for a real
+        // DSH smoke (arch §6.2 / §11 Q3).
         permissionModes: Object.freeze(['readonly'])
     }
 });
@@ -113,6 +141,31 @@ function isVersionUnverified(version) {
     return parts[0] !== base[0] || parts[1] !== base[1];
 }
 
+// v2.3 M5: version support is per-backend. The legacy codex-based helpers
+// (`isVersionSupported` / `isVersionUnverified`) stay codex-only for backward
+// compatibility with existing tests; probe uses the backend-aware versions.
+function minVersionFor(backendId) {
+    const backend = getBackend(backendId);
+    return backend ? backend.minVersion : MIN_CODEX_VERSION;
+}
+
+function isVersionSupportedFor(backendId, version) {
+    if (!version) return false;
+    return compareVersions(version, minVersionFor(backendId)) >= 0;
+}
+
+function isVersionUnverifiedFor(backendId, version) {
+    if (!version) return false;
+    const base = String(minVersionFor(backendId)).split('.');
+    const parts = String(version).split('.');
+    return parts[0] !== base[0] || parts[1] !== base[1];
+}
+
+function acpArgsFor(backendId) {
+    const backend = getBackend(backendId);
+    return backend && Array.isArray(backend.args) ? backend.args.slice() : [];
+}
+
 // Selection validation used by run.js before any process is spawned.
 function validateSelection({ backendId, enabled, configured, workspaceId }) {
     const backend = getBackend(backendId);
@@ -127,9 +180,12 @@ function validateSelection({ backendId, enabled, configured, workspaceId }) {
 
 module.exports = {
     CODEX_CLI,
+    DSH_ACP,
     BUILTIN,
     MIN_CODEX_VERSION,
+    MIN_DSH_VERSION,
     CODEX_APP_SERVER_ARGS,
+    DSH_ACP_ARGS,
     listBackends,
     getBackend,
     normalizeBackendId,
@@ -139,5 +195,9 @@ module.exports = {
     compareVersions,
     isVersionSupported,
     isVersionUnverified,
+    minVersionFor,
+    isVersionSupportedFor,
+    isVersionUnverifiedFor,
+    acpArgsFor,
     validateSelection
 };

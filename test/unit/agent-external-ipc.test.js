@@ -143,10 +143,14 @@ beforeEach(() => {
 });
 
 describe('settings.externalEngines is main-process owned', () => {
-    test('get-settings projects only configured/enabled — never the path', () => {
+    test('get-settings projects only configured/enabled 鈥?never the path', () => {
         mockState.settings.externalEngines.codexCli = { executablePath: 'C:\\secret\\codex.cmd', enabled: true, selectedAt: 1 };
         const visible = handler('get-settings')(trustedEvent());
-        expect(visible.externalEngines).toEqual({ version: 1, codexCli: { configured: true, enabled: true } });
+        expect(visible.externalEngines).toEqual({
+            version: 1,
+            codexCli: { configured: true, enabled: true },
+            dshAcp: { configured: false, enabled: false }
+        });
         expect(JSON.stringify(visible)).not.toContain('secret');
         expect(JSON.stringify(visible)).not.toContain('executablePath');
     });
@@ -168,7 +172,11 @@ describe('settings.externalEngines is main-process owned', () => {
         expect(storeModule.setExternalEngineEnabled('codexCli', true, fakeStore)).toMatchObject({ ok: false, code: 'not_configured' });
         expect(storeModule.setExternalEnginePath('codexCli', exe, fakeStore)).toMatchObject({ ok: true, configured: true });
         expect(storeModule.setExternalEngineEnabled('codexCli', true, fakeStore)).toMatchObject({ ok: true, enabled: true });
-        expect(storeModule.publicExternalEngines(fakeStore)).toEqual({ version: 1, codexCli: { configured: true, enabled: true } });
+        expect(storeModule.publicExternalEngines(fakeStore)).toEqual({
+            version: 1,
+            codexCli: { configured: true, enabled: true },
+            dshAcp: { configured: false, enabled: false }
+        });
         expect(storeModule.clearExternalEnginePath('codexCli', fakeStore)).toMatchObject({ ok: true, configured: false, enabled: false });
         expect(storeModule.getExternalEngines(fakeStore).codexCli.executablePath).toBe('');
     });
@@ -180,7 +188,8 @@ describe('external backend IPC', () => {
         mockState.settings.externalEngines.codexCli = { executablePath: exe, enabled: true, selectedAt: 1 };
         const result = await handler('list-external-backends')(trustedEvent());
         expect(result.ok).toBe(true);
-        expect(result.backends).toHaveLength(1);
+        expect(result.backends).toHaveLength(2);
+        expect(result.backends[1]).toMatchObject({ id: 'dsh-acp', name: 'DSH (ACP)', configured: false, enabled: false, available: false, protocol: 'acp', reason: 'not_configured' });
         expect(result.backends[0]).toMatchObject({
             id: 'codex-cli', name: 'Codex CLI', configured: true, enabled: true,
             available: true, version: '0.147.0', minVersion: '0.147.0', protocol: 'codex-app-server', reason: null
@@ -401,7 +410,7 @@ describe('v2.2 M1 security-review fixes (R1/R2/R3/R4/R5/R6/R7/R12/R13 + L5)', ()
         const notices = [];
         const ev = { ...trustedEvent(), reply: (channel, data) => notices.push({ channel, data }) };
         try {
-            // store says builtin; renderer asks codex-cli → builtin wins + notice
+            // store says builtin; renderer asks codex-cli 鈫?builtin wins + notice
             mockState.chats = [{ id: 'chat-r2-builtin', backend: 'builtin', messages: [] }];
             const before = loop.handleAgentRequest.mock.calls.length;
             electron.__test.onHandlers.get('send-message-stream')(ev, { requestId: 'r2-a', chatId: 'chat-r2-builtin', backend: 'codex-cli', messages: [] });
@@ -409,7 +418,7 @@ describe('v2.2 M1 security-review fixes (R1/R2/R3/R4/R5/R6/R7/R12/R13 + L5)', ()
             expect(spy).not.toHaveBeenCalled();
             expect(notices.some(n => n.data && n.data.type === 'agent-notice' && n.data.code === 'external_backend_mismatch')).toBe(true);
 
-            // store says codex-cli; renderer asks builtin → external wins
+            // store says codex-cli; renderer asks builtin 鈫?external wins
             mockState.chats = [{ id: 'chat-r2-ext', backend: 'codex-cli', messages: [] }];
             electron.__test.onHandlers.get('send-message-stream')(ev, { requestId: 'r2-b', chatId: 'chat-r2-ext', backend: 'builtin', messages: [] });
             expect(spy).toHaveBeenCalledTimes(1);
@@ -557,7 +566,7 @@ describe('v2.2 M2 approval bridge through run.js', () => {
     const terminalOfRun = events => events.find(item => item.channel === 'stream-end' || item.channel === 'stream-error');
     const readLog = p => fs.readFileSync(p, 'utf8').split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
 
-    test('command approval allow_once → agent-approval-request → Codex receives {decision:"accept"} → tool result ok', async () => {
+    test('command approval allow_once 鈫?agent-approval-request 鈫?Codex receives {decision:"accept"} 鈫?tool result ok', async () => {
         const logPath = path.join(tmpRoot, 'approval-run-allow.log.jsonl');
         const exe = makeFakeExecutable('codex-approval-allow', { scenario: 'approval-command', logFile: logPath });
         mockState.settings.externalEngines.codexCli = { executablePath: exe, enabled: true, selectedAt: 1 };
@@ -588,7 +597,7 @@ describe('v2.2 M2 approval bridge through run.js', () => {
         } finally { spy.mockRestore(); }
     });
 
-    test('command approval deny → Codex receives {decision:"decline"} and item denied', async () => {
+    test('command approval deny 鈫?Codex receives {decision:"decline"} and item denied', async () => {
         const logPath = path.join(tmpRoot, 'approval-run-deny.log.jsonl');
         const exe = makeFakeExecutable('codex-approval-deny', { scenario: 'approval-command', logFile: logPath });
         mockState.settings.externalEngines.codexCli = { executablePath: exe, enabled: true, selectedAt: 1 };
@@ -675,5 +684,196 @@ describe('v2.2 M2 approval bridge through run.js', () => {
             expect(replies[0].channel).toBe('stream-error');
             expect(replies[0].payload.code).toBe('invalid_request');
         } finally { spy.mockRestore(); }
+    });
+});
+
+describe('v2.3 M5 ACP (dsh-acp) run dispatch', () => {
+    const fakeAcpScript = path.resolve(__dirname, '../fixtures/fake-acp-agent.cjs');
+    const waitFor = async (predicate, timeout = 15000) => {
+        const deadline = Date.now() + timeout;
+        while (Date.now() < deadline) { if (predicate()) return true; await new Promise(resolve => setTimeout(resolve, 20)); }
+        return false;
+    };
+    const makeRunEvent = () => { const events = []; return { events, reply: (channel, payload) => events.push({ channel, data: payload }) }; };
+    const terminalOfRun = events => events.find(item => item.channel === 'stream-end' || item.channel === 'stream-error');
+    const noticesOfRun = events => events.filter(item => item.channel === 'agent-event' && item.data.type === 'agent-notice').map(item => item.data);
+    const readLog = p => fs.readFileSync(p, 'utf8').split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+
+    function makeFakeAcpExecutable(name, scenario = 'happy', logFile = '') {
+        if (process.platform === 'win32') {
+            const file = path.join(tmpRoot, name + '.cmd');
+            const setLine = (scenario ? 'set FAKE_ACP_SCENARIO=' + scenario + '\r\n' : '')
+                + (logFile ? 'set "FAKE_ACP_LOG=' + logFile + '"\r\n' : '');
+            fs.writeFileSync(file, '@echo off\r\n' + setLine + 'node "' + fakeAcpScript + '" %*\r\n', 'utf8');
+            return file;
+        }
+        const file = path.join(tmpRoot, name);
+        const exportLine = (scenario ? 'export FAKE_ACP_SCENARIO=' + scenario + '\n' : '')
+            + (logFile ? 'export FAKE_ACP_LOG="' + logFile + '"\n' : '');
+        fs.writeFileSync(file, '#!/bin/sh\n' + exportLine + 'exec node "' + fakeAcpScript + '" "$@"\n', 'utf8');
+        fs.chmodSync(file, 0o755);
+        return file;
+    }
+
+    test('dsh-acp is not spawned when unconfigured or no workspace', async () => {
+        mockState.settings.externalEngines.dshAcp = { executablePath: '', enabled: false, selectedAt: 0 };
+        mockState.workspaces = [{ id: 'ws-1', name: 'ws1', path: tmpRoot }];
+        const event1 = makeRunEvent();
+        await externalRun.handleExternalAgentRequest(event1, {
+            requestId: 'dsh-unconfigured', chatId: 'dsh-unconfigured-chat', backend: 'dsh-acp', workspaceId: 'ws-1',
+            messages: [{ role: 'user', content: 'hi' }]
+        });
+        expect(terminalOfRun(event1.events).data.code).toBe('external_not_configured');
+        const exe = makeFakeAcpExecutable('fake-acp-nows', 'happy');
+        mockState.settings.externalEngines.dshAcp = { executablePath: exe, enabled: true, selectedAt: 1 };
+        const event2 = makeRunEvent();
+        await externalRun.handleExternalAgentRequest(event2, {
+            requestId: 'dsh-nows', chatId: 'dsh-nows-chat', backend: 'dsh-acp', workspaceId: '',
+            messages: [{ role: 'user', content: 'hi' }]
+        });
+        expect(terminalOfRun(event2.events).data.code).toBe('external_workspace_required');
+    });
+
+    test('dsh-acp happy path: ACP session/new + prompt, L1 text + tool cards + usage, run header backend dsh-acp', async () => {
+        const logPath = path.join(tmpRoot, 'acp-happy.log.jsonl');
+        const exe = makeFakeAcpExecutable('fake-acp-happy', 'happy', logPath);
+        mockState.settings.externalEngines.dshAcp = { executablePath: exe, enabled: true, selectedAt: 1 };
+        mockState.workspaces = [{ id: 'ws-1', name: 'ws1', path: tmpRoot }];
+        const event = makeRunEvent();
+        await externalRun.handleExternalAgentRequest(event, {
+            requestId: 'dsh-happy-' + Date.now(), chatId: 'dsh-happy-chat-' + Date.now(), backend: 'dsh-acp', workspaceId: 'ws-1',
+            permissionMode: 'readonly', messages: [{ role: 'user', content: 'hello acp' }]
+        });
+        const terminal = terminalOfRun(event.events);
+        expect(terminal.channel).toBe('stream-end');
+        expect(terminal.data.backend).toBe('dsh-acp');
+        expect(terminal.data.agentStatus).toBe('completed');
+        expect(terminal.data.finalText).toBe('ACP hello');
+        const text = event.events.filter(i => i.channel === 'stream-chunk').map(i => i.data.content || '').join('');
+        expect(text).toBe('ACP hello');
+        const agentEvents = event.events.filter(i => i.channel === 'agent-event').map(i => i.data);
+        expect(agentEvents.some(i => i.type === 'agent-run-start' && i.backend === 'dsh-acp' && i.maxSteps === null)).toBe(true);
+        expect(agentEvents.some(i => i.type === 'agent-tool-call' && i.tool === 'acp:tool')).toBe(true);
+        expect(agentEvents.some(i => i.type === 'agent-tool-result' && i.status === 'ok')).toBe(true);
+        expect(agentEvents.some(i => i.type === 'agent-step-end')).toBe(true);
+        expect(noticesOfRun(event.events).some(n => n.code === 'external_no_token_delta')).toBe(true);
+        expect(agentEvents.some(i => i.type === 'agent-approval-request')).toBe(false);
+        const runId = terminal.data.agentRunId;
+        const info = require('../../src/js/main/agent/session').getDefaultRunStore().getRunInfo(runId);
+        expect(info.header).toMatchObject({ backend: 'dsh-acp' });
+        expect(info.header.external).toMatchObject({ backend: 'dsh-acp', protocol: 'acp', level: 'l1' });
+        expect(info.header.external.threadId).toBeTruthy();
+        expect(info.status).toBe('completed');
+        const log = readLog(logPath);
+        expect(log.some(e => e.kind === 'received' && e.message.method === 'initialize')).toBe(true);
+        const realTmpRoot = fs.realpathSync.native(tmpRoot);
+        expect(log.some(e => e.kind === 'received' && e.message.method === 'session/new' && e.message.params.cwd === realTmpRoot)).toBe(true);
+        expect(log.some(e => e.kind === 'received' && e.message.method === 'session/prompt')).toBe(true);
+        const envEntry = log.find(e => e.kind === 'env');
+        expect(envEntry.keys).not.toContain('OPENAI_API_KEY');
+        expect(envEntry.keys).not.toContain('CODEX_API_KEY');
+    });
+
+    test('dsh-acp readonly auto-rejects session/request_permission and never opens an approval card', async () => {
+        const logPath = path.join(tmpRoot, 'acp-perm-ro.log.jsonl');
+        const exe = makeFakeAcpExecutable('fake-acp-perm-ro', 'permission', logPath);
+        mockState.settings.externalEngines.dshAcp = { executablePath: exe, enabled: true, selectedAt: 1 };
+        mockState.workspaces = [{ id: 'ws-1', name: 'ws1', path: tmpRoot }];
+        const event = makeRunEvent();
+        await externalRun.handleExternalAgentRequest(event, {
+            requestId: 'dsh-perm-ro-' + Date.now(), chatId: 'dsh-perm-ro-chat', backend: 'dsh-acp', workspaceId: 'ws-1',
+            permissionMode: 'readonly', messages: [{ role: 'user', content: 'run a tool' }]
+        });
+        const agentEvents = event.events.filter(i => i.channel === 'agent-event').map(i => i.data);
+        expect(agentEvents.some(i => i.type === 'agent-approval-request')).toBe(false);
+        expect(noticesOfRun(event.events).some(n => n.code === 'external_approval_readonly_denied')).toBe(true);
+        const log = readLog(logPath);
+        const permissionResponse = log.find(e => e.kind === 'permission-response');
+        expect(permissionResponse.response.outcome).toEqual({ outcome: 'selected', optionId: 'reject-once' });
+        expect(terminalOfRun(event.events).channel).toBe('stream-end');
+    });
+
+    test('dsh-acp standard (mocked registry) maps allow_once to ACP option and deny to reject_once', async () => {
+        const reg = require('../../src/js/main/agent/external/backendRegistry');
+        const spy = jest.spyOn(reg, 'mapPermissionMode').mockReturnValue({ mode: 'standard', downgraded: false, unsupportedFullAuto: false });
+        try {
+            const logPath = path.join(tmpRoot, 'acp-perm-allow.log.jsonl');
+            const exe = makeFakeAcpExecutable('fake-acp-perm-allow', 'permission', logPath);
+            mockState.settings.externalEngines.dshAcp = { executablePath: exe, enabled: true, selectedAt: 1 };
+            mockState.workspaces = [{ id: 'ws-1', name: 'ws1', path: tmpRoot }];
+            const event = makeRunEvent();
+            const requestId = 'dsh-perm-allow-' + Date.now();
+            const pending = externalRun.handleExternalAgentRequest(event, {
+                requestId, chatId: requestId + '-chat', backend: 'dsh-acp', workspaceId: 'ws-1',
+                permissionMode: 'standard', messages: [{ role: 'user', content: 'run a tool' }]
+            });
+            await waitFor(() => event.events.some(i => i.channel === 'agent-event' && i.data.type === 'agent-approval-request'));
+            const request = event.events.find(i => i.channel === 'agent-event' && i.data.type === 'agent-approval-request').data;
+            expect(request).toMatchObject({ tool: 'acp:tool', source: 'external', risk: 'command' });
+            expect(request.external).toMatchObject({ itemId: 'tool_1' });
+            const approvals = require('../../src/js/main/agent/approvals');
+            expect(approvals.resolveApproval({ requestId, approvalId: request.approvalId, decision: 'allow_once' })).toEqual({ ok: true });
+            await pending;
+            const log = readLog(logPath);
+            expect(log.find(e => e.kind === 'permission-response').response.outcome).toEqual({ outcome: 'selected', optionId: 'allow-once' });
+            expect(terminalOfRun(event.events).channel).toBe('stream-end');
+
+            const logPath2 = path.join(tmpRoot, 'acp-perm-deny.log.jsonl');
+            const exe2 = makeFakeAcpExecutable('fake-acp-perm-deny', 'permission', logPath2);
+            mockState.settings.externalEngines.dshAcp = { executablePath: exe2, enabled: true, selectedAt: 1 };
+            const event2 = makeRunEvent();
+            const requestId2 = 'dsh-perm-deny-' + Date.now();
+            const pending2 = externalRun.handleExternalAgentRequest(event2, {
+                requestId: requestId2, chatId: requestId2 + '-chat', backend: 'dsh-acp', workspaceId: 'ws-1',
+                permissionMode: 'standard', messages: [{ role: 'user', content: 'run a tool' }]
+            });
+            await waitFor(() => event2.events.some(i => i.channel === 'agent-event' && i.data.type === 'agent-approval-request'));
+            const request2 = event2.events.find(i => i.channel === 'agent-event' && i.data.type === 'agent-approval-request').data;
+            expect(approvals.resolveApproval({ requestId: requestId2, approvalId: request2.approvalId, decision: 'deny' })).toEqual({ ok: true });
+            await pending2;
+            const log2 = readLog(logPath2);
+            expect(log2.find(e => e.kind === 'permission-response').response.outcome).toEqual({ outcome: 'selected', optionId: 'reject-once' });
+        } finally { spy.mockRestore(); }
+    });
+
+    test('dsh-acp crash mid-prompt ends with stream-error and records the failure', async () => {
+        const exe = makeFakeAcpExecutable('fake-acp-crash', 'crash');
+        mockState.settings.externalEngines.dshAcp = { executablePath: exe, enabled: true, selectedAt: 1 };
+        mockState.workspaces = [{ id: 'ws-1', name: 'ws1', path: tmpRoot }];
+        const event = makeRunEvent();
+        await externalRun.handleExternalAgentRequest(event, {
+            requestId: 'dsh-crash-' + Date.now(), chatId: 'dsh-crash-chat', backend: 'dsh-acp', workspaceId: 'ws-1',
+            permissionMode: 'readonly', messages: [{ role: 'user', content: 'crash' }]
+        });
+        const terminal = terminalOfRun(event.events);
+        expect(terminal.channel).toBe('stream-error');
+        expect(['external_process_exited', 'external_turn_failed', 'external_error', 'external_protocol_error']).toContain(terminal.data.code);
+    });
+
+    test('dsh-acp full-auto is downgraded to readonly with a notice', async () => {
+        const exe = makeFakeAcpExecutable('fake-acp-fa', 'happy');
+        mockState.settings.externalEngines.dshAcp = { executablePath: exe, enabled: true, selectedAt: 1 };
+        mockState.workspaces = [{ id: 'ws-1', name: 'ws1', path: tmpRoot }];
+        const event = makeRunEvent();
+        await externalRun.handleExternalAgentRequest(event, {
+            requestId: 'dsh-fa-' + Date.now(), chatId: 'dsh-fa-chat', backend: 'dsh-acp', workspaceId: 'ws-1',
+            permissionMode: 'full-auto', messages: [{ role: 'user', content: 'hi' }]
+        });
+        expect(noticesOfRun(event.events).some(n => n.code === 'external_full_auto_unsupported')).toBe(true);
+        const start = event.events.find(i => i.channel === 'agent-event' && i.data.type === 'agent-run-start').data;
+        expect(start.permissionMode).toBe('readonly');
+    });
+
+    test('dsh-acp stored chat backend mismatch fails closed', async () => {
+        mockState.chats = [{ id: 'dsh-mismatch-chat', backend: 'codex-cli' }];
+        const exe = makeFakeAcpExecutable('fake-acp-mismatch', 'happy');
+        mockState.settings.externalEngines.dshAcp = { executablePath: exe, enabled: true, selectedAt: 1 };
+        mockState.workspaces = [{ id: 'ws-1', name: 'ws1', path: tmpRoot }];
+        const event = makeRunEvent();
+        await externalRun.handleExternalAgentRequest(event, {
+            requestId: 'dsh-mismatch', chatId: 'dsh-mismatch-chat', backend: 'dsh-acp', workspaceId: 'ws-1',
+            messages: [{ role: 'user', content: 'hi' }]
+        });
+        expect(terminalOfRun(event.events).data.code).toBe('external_backend_mismatch');
     });
 });

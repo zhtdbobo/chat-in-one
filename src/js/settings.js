@@ -457,8 +457,13 @@ function openSettings() {
 
     if (systemPromptEl) systemPromptEl.value = state.settings.systemPrompt || '';
     if (enableThinkingEl) enableThinkingEl.checked = state.settings.enableThinking !== false;
-    const agentMaxStepsEl = document.getElementById('agent-max-steps');
-    if (agentMaxStepsEl) agentMaxStepsEl.value = String((state.settings.agent && state.settings.agent.maxSteps) || 20);
+        const agentMaxStepsEl = document.getElementById('agent-max-steps');
+        if (agentMaxStepsEl) agentMaxStepsEl.value = String((state.settings.agent && state.settings.agent.maxSteps) || 20);
+        const agentLlmRetryEl = document.getElementById('agent-llm-retry-max');
+        if (agentLlmRetryEl) {
+            const retryMax = state.settings.agent && state.settings.agent.llmRetryMax;
+            agentLlmRetryEl.value = String(Number.isFinite(Number(retryMax)) ? Number(retryMax) : 2);
+        }
     if (typeof initMCPSettings === 'function') {
         initMCPSettings();
     }
@@ -669,6 +674,169 @@ function renderProviderDetail() {
             const details = document.createElement('div');
             details.className = 'model-directory-row-details';
             if (typeof createModelCapabilityCard === 'function') details.append(createModelCapabilityCard(model));
+
+            // v2.3 M1: model metadata edit entry (main-process facts).
+            // Rendered lazily so the default details view stays read-only and
+            // existing DOM expectations hold until the user opens the editor.
+            const metaEditBtn = document.createElement('button');
+            metaEditBtn.type = 'button';
+            metaEditBtn.className = 'btn btn-ghost btn-sm model-meta-edit-toggle';
+            metaEditBtn.textContent = '编辑元数据';
+            metaEditBtn.setAttribute('aria-expanded', 'false');
+            const metaEditHost = document.createElement('div');
+            metaEditHost.className = 'model-meta-edit';
+            metaEditHost.hidden = true;
+            let metaEditBuilt = false;
+            const buildMetaEdit = () => {
+                if (metaEditBuilt) return;
+                metaEditBuilt = true;
+                const form = document.createElement('div');
+                form.className = 'model-meta-edit-form';
+                const numberField = (labelText, key, placeholder) => {
+                    const item = document.createElement('label');
+                    item.className = 'model-meta-field';
+                    const label = document.createElement('span');
+                    label.textContent = labelText;
+                    const input = document.createElement('input');
+                    input.type = 'number';
+                    input.min = '1';
+                    input.step = '1';
+                    input.className = 'model-meta-input model-meta-' + key;
+                    input.placeholder = placeholder;
+                    input.value = model[key] != null ? String(model[key]) : '';
+                    input.addEventListener('change', () => {
+                        const raw = input.value.trim();
+                        if (!raw) { delete model[key]; saveModelDirectory(models); return; }
+                        const value = Number(raw);
+                        if (!Number.isFinite(value) || value <= 0) {
+                            showNotification('请输入大于 0 的整数', 'error');
+                            input.value = model[key] != null ? String(model[key]) : '';
+                            return;
+                        }
+                        model[key] = Math.floor(value);
+                        saveModelDirectory(models);
+                    });
+                    item.append(label, input);
+                    return item;
+                };
+                form.append(numberField('上下文窗口（Token）', 'contextWindow', '未提供'),
+                    numberField('最大输出上限（Token）', 'maxOutputTokens', '未提供'));
+                const modalItem = document.createElement('div');
+                modalItem.className = 'model-meta-field';
+                const modalLabel = document.createElement('span');
+                modalLabel.textContent = '输入类型';
+                const modalOptions = document.createElement('div');
+                modalOptions.className = 'model-meta-modalities';
+                const currentModalities = Array.isArray(model.inputModalities)
+                    ? model.inputModalities
+                    : (typeof getModelCapabilityInfo === 'function' ? (getModelCapabilityInfo(model).inputTypes || ['text']) : ['text']);
+                for (const [value, labelText] of [['text', '文本'], ['image', '图片']]) {
+                    const label = document.createElement('label');
+                    const check = document.createElement('input');
+                    check.type = 'checkbox';
+                    check.className = 'model-meta-modality';
+                    check.dataset.modality = value;
+                    check.checked = currentModalities.includes(value);
+                    check.addEventListener('change', () => {
+                        const selected = [...modalOptions.querySelectorAll('input[data-modality]')].filter(c => c.checked).map(c => c.dataset.modality);
+                        if (!selected.length) { check.checked = true; showNotification('至少选择一种输入类型', 'error'); return; }
+                        model.inputModalities = selected;
+                        saveModelDirectory(models);
+                    });
+                    label.append(check, document.createTextNode(labelText));
+                    modalOptions.append(label);
+                }
+                modalItem.append(modalLabel, modalOptions);
+                form.append(modalItem);
+                const toolsItem = document.createElement('label');
+                toolsItem.className = 'model-meta-field';
+                const toolsLabel = document.createElement('span');
+                toolsLabel.textContent = '工具支持';
+                const toolsSelect = document.createElement('select');
+                toolsSelect.className = 'model-meta-tools';
+                for (const [value, labelText] of [['', '未声明'], ['true', '支持'], ['false', '不支持']]) {
+                    const option = document.createElement('option');
+                    option.value = value;
+                    option.textContent = labelText;
+                    toolsSelect.append(option);
+                }
+                const toolsDeclared = model.capabilities && typeof model.capabilities.tools === 'boolean' ? model.capabilities.tools : undefined;
+                toolsSelect.value = toolsDeclared === undefined ? '' : String(toolsDeclared);
+                toolsSelect.addEventListener('change', () => {
+                    model.capabilities = { ...(model.capabilities && typeof model.capabilities === 'object' ? model.capabilities : {}) };
+                    if (toolsSelect.value === '') delete model.capabilities.tools;
+                    else model.capabilities.tools = toolsSelect.value === 'true';
+                    if (!Object.keys(model.capabilities).length) delete model.capabilities;
+                    saveModelDirectory(models);
+                });
+                toolsItem.append(toolsLabel, toolsSelect);
+                form.append(toolsItem);
+                const effortsItem = document.createElement('label');
+                effortsItem.className = 'model-meta-field';
+                const effortsLabel = document.createElement('span');
+                effortsLabel.textContent = '推理等级（档位=发送值，每行一个）';
+                const effortsInput = document.createElement('textarea');
+                effortsInput.className = 'model-meta-efforts';
+                effortsInput.rows = 3;
+                effortsInput.placeholder = 'off=\nlow=low\nhigh=high';
+                const efforts = model.reasoningEfforts && typeof model.reasoningEfforts === 'object' ? model.reasoningEfforts : {};
+                effortsInput.value = Object.entries(efforts).map(([key, value]) => key + '=' + value).join('\n');
+                effortsInput.addEventListener('change', () => {
+                    const parsed = {};
+                    for (const line of effortsInput.value.split(/\r?\n/)) {
+                        const trimmed = line.trim();
+                        if (!trimmed) continue;
+                        const at = trimmed.indexOf('=');
+                        if (at <= 0) { showNotification('推理等级格式应为 档位=发送值', 'error'); return; }
+                        const key = trimmed.slice(0, at).trim();
+                        const value = trimmed.slice(at + 1).trim();
+                        if (!/^[a-z0-9_-]{1,32}$/i.test(key)) { showNotification('推理等级名称无效', 'error'); return; }
+                        parsed[key] = value;
+                    }
+                    if (Object.keys(parsed).length) model.reasoningEfforts = parsed;
+                    else delete model.reasoningEfforts;
+                    saveModelDirectory(models);
+                });
+                effortsItem.append(effortsLabel, effortsInput);
+                form.append(effortsItem);
+                const defaultItem = document.createElement('label');
+                defaultItem.className = 'model-meta-field';
+                const defaultLabel = document.createElement('span');
+                defaultLabel.textContent = '默认等级';
+                const defaultSelect = document.createElement('select');
+                defaultSelect.className = 'model-meta-default-effort';
+                const refreshDefaultOptions = () => {
+                    const current = model.defaultEffort || '';
+                    defaultSelect.textContent = '';
+                    const none = document.createElement('option');
+                    none.value = '';
+                    none.textContent = '（不指定）';
+                    defaultSelect.append(none);
+                    for (const key of Object.keys(model.reasoningEfforts || {})) {
+                        const option = document.createElement('option');
+                        option.value = key;
+                        option.textContent = key;
+                        defaultSelect.append(option);
+                    }
+                    defaultSelect.value = Object.prototype.hasOwnProperty.call(model.reasoningEfforts || {}, current) ? current : '';
+                };
+                refreshDefaultOptions();
+                defaultSelect.addEventListener('change', () => {
+                    if (defaultSelect.value) model.defaultEffort = defaultSelect.value;
+                    else delete model.defaultEffort;
+                    saveModelDirectory(models);
+                });
+                defaultItem.append(defaultLabel, defaultSelect);
+                form.append(defaultItem);
+                metaEditHost.append(form);
+            };
+            metaEditBtn.addEventListener('click', () => {
+                buildMetaEdit();
+                const expanded = metaEditHost.hidden;
+                metaEditHost.hidden = !expanded;
+                metaEditBtn.setAttribute('aria-expanded', String(expanded));
+            });
+            details.append(metaEditBtn, metaEditHost);
 
             toggle.addEventListener('click', () => {
                 const expanded = details.classList.toggle('expanded');
@@ -1060,9 +1228,24 @@ async function handleSettingsSave(e) {
         }
         agentMaxSteps = parsed;
     }
+    const agentLlmRetryEl = document.getElementById('agent-llm-retry-max');
+    let agentLlmRetryMax = null;
+    if (agentLlmRetryEl) {
+        const rawRetry = String(agentLlmRetryEl.value || '').trim();
+        const parsedRetry = Number(rawRetry);
+        if (!rawRetry || !Number.isInteger(parsedRetry) || parsedRetry < 0 || parsedRetry > 5) {
+            showNotification('模型请求重试次数必须是 0 到 5 的整数。', 'error');
+            return;
+        }
+        agentLlmRetryMax = parsedRetry;
+    }
     if (agentMaxSteps != null) {
         const currentAgent = state.settings.agent && typeof state.settings.agent === 'object' ? state.settings.agent : {};
         newSettings.agent = { ...currentAgent, maxSteps: agentMaxSteps };
+    }
+    if (agentLlmRetryMax != null) {
+        const currentAgent = newSettings.agent && typeof newSettings.agent === 'object' ? newSettings.agent : {};
+        newSettings.agent = { ...currentAgent, llmRetryMax: agentLlmRetryMax };
     }
 
     const saveResult = await window.api.saveSettings(newSettings);

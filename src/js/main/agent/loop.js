@@ -20,6 +20,9 @@ const textBudget = require('../../textBudget');
 const permissionState = require('./permissionState');
 const mcpSchema = require('../mcp/schema');
 const providerSchema = require('../llm/providerSchema');
+const llmCapabilities = require('../llm/capabilities');
+const llmErrors = require('../llm/errors');
+const llmRetry = require('../llm/retry');
 
 const MAX_TOOL_CALLS_PER_RUN = 200;
 const MAX_STEPS_LIMIT = 50;
@@ -324,9 +327,25 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
     const continueFromRunId = typeof data.continueFromRunId === 'string' && data.continueFromRunId
         ? data.continueFromRunId
         : (typeof data.continuationOf === 'string' && data.continuationOf ? data.continuationOf : null);
-    const contextLimitValue = Number(contextWindowTokens);
+    // v2.3 M1: the main-process model metadata is authoritative. Renderer
+    // modelCapabilities/contextWindowTokens are hints only; a missing main
+    // metadata entry emits model_metadata_missing and the renderer hint is
+    // used as a fallback so existing behaviour is preserved.
+    const resolvedModelInfo = llmCapabilities.resolveModelInfo(providerId, modelName);
+    const modelMetaMissing = !resolvedModelInfo.found;
+    const rendererContextHint = Number(contextWindowTokens);
+    const hintContextWindow = Number.isFinite(rendererContextHint) && rendererContextHint > 0 && rendererContextHint <= 100000000
+        ? Math.floor(rendererContextHint) : null;
+    const contextLimitValue = resolvedModelInfo.contextWindow != null ? resolvedModelInfo.contextWindow : hintContextWindow;
     const validContextWindow = Number.isFinite(contextLimitValue) && contextLimitValue > 0 && contextLimitValue <= 100000000
         ? Math.floor(contextLimitValue) : null;
+    // Capability hint: the renderer's tools:false warning stays advisory; the
+    // main-process declaration wins when present.
+    const mainCapabilities = resolvedModelInfo.capabilities || {};
+    const effectiveCapabilities = {
+        ...(modelCapabilities && typeof modelCapabilities === 'object' ? modelCapabilities : {}),
+        ...mainCapabilities
+    };
     const explicitMaxTokens = Number(max_tokens) > 0 ? Math.floor(Number(max_tokens)) : null;
     const reply = (channel, payload = {}) => event.reply(channel, { chatId, requestId, providerId, modelName, ...payload });
     const emitter = createAgentEmitter(reply, { chatId, requestId, providerId, modelName });
@@ -348,6 +367,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
 
     const runStore = getDefaultRunStore();
     const settings = getAgentSettings();
+    const retryMax = llmRetry.clampRetryMax(settings.llmRetryMax);
     const maxSteps = clampMaxSteps(data.agent?.maxSteps, settings.maxSteps);
     const maxToolCallsPerStep = Number.isInteger(settings.maxToolCallsPerStep) && settings.maxToolCallsPerStep > 0
         ? settings.maxToolCallsPerStep : 16;
@@ -364,6 +384,9 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
     let mcpBridgeDefinitions = [];
     let terminalStatus = null;
     let terminalError = null;
+    let terminalDiagnostics = null;
+    let lastAttemptsUsed = 0;
+    let endpointForDiagnostics = '';
     let resolvedApiKeyForRedaction = '';
     let runFinished = false;
     let endEmitted = false;
@@ -382,6 +405,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
     const failureStreak = new Map();
     const usageTotal = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
     const stepSummaries = [];
+    const retryNoticeSent = new Set();
 
     const buildEndPayload = () => {
         const bounded = boundStepSummaries(stepSummaries);
@@ -414,6 +438,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         const credentials = resolveStoredProvider(providerId);
         if (credentials.error) throw new Error(credentials.error);
         const { endpoint, apiKey: resolvedApiKey } = credentials;
+        endpointForDiagnostics = endpoint;
         resolvedApiKeyForRedaction = resolvedApiKey;
 
         if (typeof chatId === 'string' && chatId && activeChatControllers.has(chatId)) {
@@ -543,6 +568,16 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         // M4 capability pre-check + agentModelSupport memory. The renderer
         // capability hint is advisory only (warn, still try once); only a
         // provider-confirmed memory for this endpoint skips tools directly.
+        // v2.3 M1: when the main process has no metadata entry for the model,
+        // emit model_metadata_missing once (renderer hints stay advisory).
+        if (modelMetaMissing) {
+            const missingNotice = {
+                level: 'warn', code: 'model_metadata_missing',
+                message: '主进程没有该模型的元数据，已按未知能力尝试（工具/上下文窗口以实际响应为准）。'
+            };
+            emitter.emit('agent-notice', missingNotice);
+            runStore.appendRecord(run.runId, { type: 'notice', ...missingNotice });
+        }
         let modelSupportStore = null;
         try { modelSupportStore = typeof getStore === 'function' ? getStore() : null; } catch (_) { modelSupportStore = null; }
         if (modelSupportStore && providersCompat.isModelToolsUnsupported(modelSupportStore, { providerId, modelName, endpoint })) {
@@ -552,7 +587,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             const remembered = { level: 'warn', code: 'model_degraded', message: '该模型此前已记录为不支持工具调用，本次直接按普通回答处理。' };
             emitter.emit('agent-notice', remembered);
             runStore.appendRecord(run.runId, { type: 'notice', ...remembered });
-        } else if (modelCapabilities && modelCapabilities.tools === false) {
+        } else if (effectiveCapabilities.tools === false) {
             const precheck = { level: 'warn', code: 'model_tools_maybe_unsupported', message: '当前模型可能不支持工具调用，Agent 可能会自动降级为普通回答。' };
             emitter.emit('agent-notice', precheck);
             runStore.appendRecord(run.runId, { type: 'notice', ...precheck });
@@ -837,11 +872,16 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             // flatten the transcript into plain text -> stream-error.
             // Retry only when nothing visible was streamed and no tool call
             // was received for this attempt.
+            // v2.3 M1: transient model errors are retried (bounded, only before
+            // any visible output) before the degradation ladder; both share the
+            // same per-step attempt budget (MAX_STEP_ATTEMPTS = 5).
             let attemptState = { dropThinking: false, dropToolChoice: false, dropTools: degraded };
             let stepResult = null;
             let attemptsUsed = 0;
+            let retriesUsed = 0;
             for (;;) {
                 attemptsUsed++;
+                lastAttemptsUsed = attemptsUsed;
                 const attemptMessages = attemptState.dropTools
                     ? providersCompat.flattenTranscriptForPlainChat(requestMessages)
                     : requestMessages;
@@ -863,12 +903,62 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                     const response = await fetchRoundWithFallback(endpoint, resolvedApiKey, body, controller);
                     stepResult = await consumeResponse(response, attemptEmit, controller,
                         attemptState.dropThinking ? false : enableThinking, modelName, startedAt, { agent: true });
+                    // v2.3 M1: an empty completion (no text, no reasoning, no
+                    // tool calls) is a retryable EMPTY_RESPONSE, never a silent
+                    // success.
+                    if (!(stepResult.toolCalls || []).length
+                        && !String(stepResult.content || '').trim() && !String(stepResult.reasoning || '').trim()) {
+                        const emptyError = new llmErrors.LlmError('模型返回了空响应（没有文本或工具调用）', 'EMPTY_RESPONSE', {});
+                        if (llmRetry.shouldRetry({ error: emptyError, attempt: retriesUsed + 1, retryMax, visibleOutput: attemptVisible, signal: controller.signal, attemptsUsed }).retry) {
+                            retriesUsed++;
+                            const delayMs = llmRetry.computeRetryDelay(retriesUsed, emptyError);
+                            runStore.appendRecord(run.runId, {
+                                type: 'retry', step, attempt: attemptsUsed, code: 'EMPTY_RESPONSE',
+                                delayMs, providerRetryAfterMs: null
+                            });
+                            if (!retryNoticeSent.has('EMPTY_RESPONSE')) {
+                                retryNoticeSent.add('EMPTY_RESPONSE');
+                                const notice = { level: 'warn', code: 'provider_retry', message: '模型返回空响应，正在重试（第 ' + attemptsUsed + ' 次尝试）。' };
+                                emitter.emit('agent-notice', notice);
+                                runStore.appendRecord(run.runId, { type: 'notice', ...notice });
+                            }
+                            await llmRetry.sleepWithSignal(delayMs, controller.signal);
+                            continue;
+                        }
+                        throw emptyError;
+                    }
                     break;
                 } catch (error) {
                     if (error?.name === 'AbortError' || controller.signal.aborted) throw error;
                     const sawOutput = attemptVisible || !!(error && (error.partialContent || error.partialReasoning || error.partialToolCalls));
+                    const llmError = llmErrors.toLlmError(error, { apiKey: resolvedApiKeyForRedaction });
+                    // v2.3 M1: retry transient model errors before the ladder.
+                    const retryDecision = llmRetry.shouldRetry({
+                        error: llmError, attempt: retriesUsed + 1, retryMax, visibleOutput: sawOutput,
+                        signal: controller.signal, attemptsUsed
+                    });
+                    if (retryDecision.retry) {
+                        retriesUsed++;
+                        const delayMs = llmRetry.computeRetryDelay(retriesUsed, llmError);
+                        runStore.appendRecord(run.runId, {
+                            type: 'retry', step, attempt: attemptsUsed, code: llmError.code,
+                            delayMs, providerRetryAfterMs: llmError.failure && llmError.failure.providerRetryAfterMs != null
+                                ? llmError.failure.providerRetryAfterMs : null
+                        });
+                        if (!retryNoticeSent.has(llmError.code)) {
+                            retryNoticeSent.add(llmError.code);
+                            const notice = {
+                                level: 'warn', code: 'provider_retry',
+                                message: '模型请求失败（' + llmError.code + '），正在重试（第 ' + attemptsUsed + ' 次尝试）。'
+                            };
+                            emitter.emit('agent-notice', notice);
+                            runStore.appendRecord(run.runId, { type: 'notice', ...notice });
+                        }
+                        await llmRetry.sleepWithSignal(delayMs, controller.signal);
+                        continue;
+                    }
                     const classified = sawOutput ? { kind: 'other', toolRelated: false } : providersCompat.classifyProviderError(error);
-                    if (!classified.toolRelated) throw error;
+                    if (!classified.toolRelated) throw llmError;
                     const hasThinking = !!body && body.thinking != null;
                     const hasToolChoice = !!body && Object.prototype.hasOwnProperty.call(body, 'tool_choice');
                     const hasTools = !!body && Array.isArray(body.tools) && body.tools.length > 0;
@@ -882,7 +972,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                     } else if (hasToolChoice) {
                         next = { ...attemptState, dropToolChoice: true };
                     }
-                    if (!next || attemptsUsed >= 3) throw error;
+                    if (!next || attemptsUsed >= llmRetry.MAX_STEP_ATTEMPTS) throw llmError;
                     if (next.dropTools && !attemptState.dropTools) {
                         try {
                             providersCompat.recordModelToolsUnsupported(modelSupportStore, {
@@ -1397,9 +1487,30 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             // V211-A4: redact the resolved provider key before the error is
             // emitted via stream-error or written to the run JSONL.
             terminalError = providerSchema.redactSecrets(rawError, [resolvedApiKeyForRedaction]);
+            // v2.3 M1: unified diagnostics on stream-error (redacted).
+            let diagnostics = null;
+            try {
+                diagnostics = llmErrors.diagnosticsOf(
+                    timedOut ? new llmErrors.LlmError(rawError, 'TIMEOUT', {}) : error,
+                    {
+                        apiKey: resolvedApiKeyForRedaction, providerId, modelName, endpoint: endpointForDiagnostics,
+                        attempts: lastAttemptsUsed,
+                        retryable: llmRetry.isRetryableError(error)
+                    }
+                );
+            } catch (_) { diagnostics = null; }
+            terminalDiagnostics = diagnostics;
+            // The provider's x-request-id must not clobber the chat requestId
+            // carried by every stream-error payload; expose it separately.
+            const providerRequestId = diagnostics && diagnostics.requestId ? diagnostics.requestId : '';
+            const diagnosticsForEvent = diagnostics ? { ...diagnostics } : {};
+            delete diagnosticsForEvent.requestId;
+            if (providerRequestId) diagnosticsForEvent.providerRequestId = providerRequestId;
+            if (diagnostics) diagnosticsForEvent.diagnostics = diagnostics;
             endEmitted = true;
             emitter.emit('stream-error', {
                 error: terminalError, totalDurationMs: Date.now() - startedAt,
+                ...diagnosticsForEvent,
                 ...(run ? {
                     agentRunId: run.runId, agentStatus: 'error',
                     steps: boundStepSummaries(stepSummaries).steps, usageTotal: { ...usageTotal },
@@ -1417,6 +1528,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                 runStore.finishRun(run.runId, {
                     status: terminalStatus || 'error', usageTotal,
                     ...(terminalError ? { error: terminalError } : {}),
+                    ...(terminalDiagnostics ? { diagnostics: terminalDiagnostics } : {}),
                     ...(typeof finalText === 'string' ? { finalText } : {})
                 });
             } catch (error) { console.error('Failed to finish agent run:', error?.message || error); }

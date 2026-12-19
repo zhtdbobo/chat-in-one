@@ -302,9 +302,12 @@ function setupEvents() {
         }
         if (target.closest('#agent-backend-badge')) {
             event.preventDefault();
-            // Toggle between builtin and codex-cli for the current chat.
+            // Toggle between builtin and an external engine for the current chat.
             if (typeof selectChatBackend === 'function') {
-                selectChatBackend(currentChatBackend() === 'codex-cli' ? 'builtin' : 'codex-cli');
+                const current = currentChatBackend();
+                const external = typeof isExternalBackendId === 'function' && isExternalBackendId(current);
+                const target = external ? 'builtin' : (typeof preferredExternalBackend === 'function' ? preferredExternalBackend() : 'codex-cli');
+                selectChatBackend(target);
             }
             return;
         }

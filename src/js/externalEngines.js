@@ -3,6 +3,19 @@
 let externalBackends = [];
 let externalBound = false;
 let externalBackendsLoaded = false;
+// v2.3 M5: known external backend ids (registry-backed; static fallback for
+// code paths that run before the first list-external-backends response).
+const KNOWN_EXTERNAL_BACKENDS = ['codex-cli', 'dsh-acp'];
+function isExternalBackendId(backendId) {
+    if (!backendId || backendId === 'builtin') return false;
+    if (externalBackends.some(item => item && item.id === backendId)) return true;
+    return KNOWN_EXTERNAL_BACKENDS.includes(backendId);
+}
+function externalBackendName(backendId) {
+    const found = externalBackends.find(item => item && item.id === backendId);
+    if (found && found.name) return found.name;
+    return backendId === 'dsh-acp' ? 'DSH (ACP)' : (backendId === 'codex-cli' ? 'Codex CLI' : '外部引擎');
+}
 
 // Readiness of the codex-cli engine as last seen by the main-process probe.
 // Returns { known, ready, reason } — `known` is false until the first list
@@ -40,8 +53,7 @@ function externalBackendStatusText(backend) {
 }
 
 function externalEngineLabel(backendId) {
-    const found = externalBackends.find(item => item.id === backendId);
-    return found ? found.name : '外部引擎';
+    return externalBackendName(backendId);
 }
 
 async function refreshExternalBackends() {
@@ -83,9 +95,10 @@ function renderExternalEngineSettings() {
 
         const hint = document.createElement('p');
         hint.className = 'external-engine-hint';
+        const backendLabel = backend.name || backend.id || '外部引擎';
         hint.textContent = backend.configured
             ? '已选择可执行文件（路径只在主进程保存）。版本基线 ' + (backend.minVersion || '') + '。'
-            : '尚未选择 Codex CLI 可执行文件；选择后需测试连接并启用。';
+            : '尚未选择 ' + backendLabel + ' 可执行文件；选择后需测试连接并启用。';
 
         const actions = document.createElement('div');
         actions.className = 'external-engine-actions';
@@ -204,7 +217,17 @@ async function testExternalEngine(backendId, item) {
 
 function currentChatBackend() {
     const chat = (state.chats || []).find(item => item && item.id === state.currentChatId);
-    return chat && chat.backend === 'codex-cli' ? 'codex-cli' : 'builtin';
+    return chat && isExternalBackendId(chat.backend) ? chat.backend : 'builtin';
+}
+
+// v2.3 M5: pick the backend to switch to when toggling from builtin: prefer an
+// external engine that is ready (codex-cli first, then dsh-acp).
+function preferredExternalBackend() {
+    for (const id of KNOWN_EXTERNAL_BACKENDS) {
+        const readiness = externalBackendReadiness(id);
+        if (!readiness.known || readiness.ready) return id;
+    }
+    return KNOWN_EXTERNAL_BACKENDS[0];
 }
 
 // Switch the current chat backend. Empty chats switch immediately; chats with
@@ -216,7 +239,7 @@ function selectChatBackend(backendId, options = {}) {
         if (typeof showNotification === 'function') showNotification('旧对比记录为只读，不能切换引擎。', 'info', 4000);
         return false;
     }
-    const target = backendId === 'codex-cli' ? 'codex-cli' : 'builtin';
+    const target = isExternalBackendId(backendId) ? backendId : 'builtin';
     if ((chat.backend || 'builtin') === target) return true;
     if (typeof isChatBusy === 'function' && isChatBusy()) {
         if (typeof showNotification === 'function') showNotification('任务运行中，结束后才能切换引擎。', 'warning', 4000);
@@ -224,7 +247,7 @@ function selectChatBackend(backendId, options = {}) {
     }
     // AC-1/AC-7/AC-17: do not switch to an external engine that is not ready.
     // A2/AC-19: an already-external chat may still be switched back to builtin.
-    if (target === 'codex-cli') {
+    if (isExternalBackendId(target)) {
         const workspace = (typeof Agent !== 'undefined' && typeof Agent.getWorkspace === 'function')
             ? Agent.getWorkspace(chat.workspaceId) : null;
         const cachePopulated = Array.isArray(state.agentWorkspaces) && state.agentWorkspaces.length > 0;
@@ -233,7 +256,7 @@ function selectChatBackend(backendId, options = {}) {
             if (typeof showNotification === 'function') showNotification('外部引擎需要工作区：请先为当前对话选择工作区。', 'warning', 6000);
             return false;
         }
-        const readiness = externalBackendReadiness('codex-cli');
+        const readiness = externalBackendReadiness(target);
         if (readiness.known && !readiness.ready) {
             if (typeof showNotification === 'function') showNotification(readiness.reason, 'warning', 6000);
             return false;
@@ -241,7 +264,7 @@ function selectChatBackend(backendId, options = {}) {
     }
     const apply = () => {
         let downgradedFrom = null;
-        if (target === 'codex-cli') {
+        if (isExternalBackendId(target)) {
             // R11: external engines only expose readonly; downgrade with a reason.
             const currentMode = typeof Agent !== 'undefined' && typeof Agent.getPermissionMode === 'function'
                 ? Agent.getPermissionMode(chat) : (chat.permissionMode || 'standard');
@@ -264,18 +287,18 @@ function selectChatBackend(backendId, options = {}) {
         if (typeof syncMcpSelector === 'function') { try { syncMcpSelector(); } catch (_) {} }
         if (typeof renderChatList === 'function') renderChatList();
         if (typeof showNotification === 'function') {
-            if (target === 'codex-cli' && downgradedFrom) {
-                showNotification('已切换到外部引擎（Codex）；外部引擎仅开放只读权限，权限档已自动降为只读。', 'warning', 5000);
+            if (isExternalBackendId(target) && downgradedFrom) {
+                showNotification('已切换到外部引擎（' + externalBackendName(target) + '）；外部引擎仅开放只读权限，权限档已自动降为只读。', 'warning', 5000);
             } else {
-                showNotification(target === 'codex-cli' ? '本对话已切换到外部引擎（Codex）' : '本对话已切换到内置 Agent', 'info', 3000);
+                showNotification(isExternalBackendId(target) ? '本对话已切换到外部引擎（' + externalBackendName(target) + '）' : '本对话已切换到内置 Agent', 'info', 3000);
             }
         }
         return true;
     };
     const hasMessages = Array.isArray(chat.messages) && chat.messages.length > 0;
     if (!hasMessages || options.confirmed === true) return apply();
-    const message = target === 'codex-cli'
-        ? '切换到外部引擎（Codex）？\n\n历史步骤保留可见；外部引擎从新会话开始，Codex 不继承本对话之前的上下文，也不接收本客户端的工具配置，也不会使用本客户端的 API Key。'
+    const message = isExternalBackendId(target)
+        ? '切换到外部引擎（' + externalBackendName(target) + '）？\n\n历史步骤保留可见；外部引擎从新会话开始，不继承本对话之前的上下文，也不接收本客户端的工具配置，也不会使用本客户端的 API Key。'
         : '切换回内置 Agent？\n\n已有消息会保留为历史；后续消息由内置 Agent 处理。';
     if (typeof showConfirmDialog === 'function') {
         showConfirmDialog(message, () => { void selectChatBackend(target, { confirmed: true }); }, null, { confirmText: '切换' });
@@ -332,8 +355,8 @@ function syncExternalFallback() {
     // shows history and can switch back to the builtin Agent.
     const unavailableBanner = document.getElementById('agent-external-unavailable');
     if (!unavailableBanner) return;
-    const isExternal = !!(chat && chat.backend === 'codex-cli' && !chat.legacyComparison);
-    const readiness = externalBackendReadiness('codex-cli');
+    const isExternal = !!(chat && isExternalBackendId(chat.backend) && !chat.legacyComparison);
+    const readiness = externalBackendReadiness(isExternal ? chat.backend : 'codex-cli');
     const unavailable = isExternal && readiness.known && !readiness.ready;
     unavailableBanner.hidden = !unavailable;
     if (unavailable) {

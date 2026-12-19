@@ -2583,6 +2583,21 @@ async function runMainPhase() {
             fs.writeFileSync(indexFile, JSON.stringify(budgetIndex, null, 2));
 
             const budgetReq = 'req-m3-budget';
+            // v2.3 M1: the main-process model metadata is authoritative, so the
+            // scenario's 1024-token window is declared in the store instead of
+            // relying on the renderer's contextWindowTokens hint alone.
+            const budgetSettingsBefore = JSON.parse(JSON.stringify(store.get('settings')));
+            const budgetSettings = JSON.parse(JSON.stringify(budgetSettingsBefore));
+            for (const provider of budgetSettings.providers || []) {
+                try {
+                    const models = JSON.parse(provider.allModels || '[]');
+                    if (Array.isArray(models)) {
+                        for (const model of models) if (model && model.id === 'agent-model') model.contextWindow = 1024;
+                        provider.allModels = JSON.stringify(models);
+                    }
+                } catch (_) { /* leave the provider as-is */ }
+            }
+            store.set('settings', budgetSettings);
             await sendPayload(makePayload({
                 scenario: 'm3-budget', requestId: budgetReq, chatId: budgetChatId, workspaceId,
                 extra: {
@@ -2596,6 +2611,7 @@ async function runMainPhase() {
                 }
             }));
             const raw = await waitTerminal(budgetReq, 20000);
+            store.set('settings', budgetSettingsBefore);
             const terminal = terminalOf(raw);
             assert.ok(terminal && terminal.channel === 'stream-end' && terminal.data.agentStatus === 'completed', '预算裁剪后 run 应完成');
             assert.equal(terminal.data.finalText, 'M3-BUDGET-DONE', '预算裁剪场景最终回答不符');

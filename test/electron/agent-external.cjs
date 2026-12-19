@@ -209,7 +209,11 @@ async function main() {
         // ------------------------------------------------------------------
         await runCheck('settings:no-path-leak', async () => {
             const settings = await exec('window.api.getSettings()');
-            assert.deepEqual(settings.externalEngines, { version: 1, codexCli: { configured: true, enabled: true } });
+            assert.deepEqual(settings.externalEngines, {
+                version: 1,
+                codexCli: { configured: true, enabled: true },
+                dshAcp: { configured: false, enabled: false }
+            });
             assert.equal(JSON.stringify(settings).includes('codex-happy'), false, 'getSettings 不得含路径');
             assert.equal(JSON.stringify(settings).includes('executablePath'), false, 'getSettings 不得含 executablePath');
             const list = await exec('window.api.listExternalBackends()');

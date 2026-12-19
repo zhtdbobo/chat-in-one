@@ -312,19 +312,21 @@ const Agent = {
         // external chats.
         const badge = document.getElementById('agent-backend-badge');
         if (badge) {
-            const external = !!(chat && chat.backend === 'codex-cli');
+            const external = !!(chat && typeof isExternalBackendId === 'function' && isExternalBackendId(chat.backend));
             badge.hidden = !chat || !!chat.legacyComparison;
             if (!badge.hidden) {
                 const readiness = (typeof externalBackendReadiness === 'function')
-                    ? externalBackendReadiness('codex-cli') : { known: false, ready: true, reason: '' };
+                    ? externalBackendReadiness(external ? chat.backend : 'codex-cli') : { known: false, ready: true, reason: '' };
                 const engineReady = !readiness.known || readiness.ready;
-                badge.textContent = external ? 'Codex · 实验性 · 仅文本' : '内置 Agent';
-                badge.dataset.backend = external ? 'codex-cli' : 'builtin';
+                const engineLabel = typeof externalBackendName === 'function'
+                    ? externalBackendName(external ? chat.backend : 'codex-cli') : 'Codex CLI';
+                badge.textContent = external ? engineLabel + ' · 实验性' : '内置 Agent';
+                badge.dataset.backend = external ? chat.backend : 'builtin';
                 badge.dataset.engineReady = engineReady ? 'true' : 'false';
                 badge.setAttribute('aria-disabled', external || engineReady ? 'false' : 'true');
                 badge.title = external
-                    ? '本对话由外部引擎（Codex）执行：实验性 · 仅文本输出；外部引擎自行管理工具与权限，本客户端不展示其步骤与审批'
-                    : (engineReady ? '本对话由内置 Agent 执行（点击切换到外部引擎 Codex）' : readiness.reason + '（点击查看）');
+                    ? '本对话由外部引擎（' + engineLabel + '）执行：实验性；外部引擎自行管理工具与权限，沙箱策略由引擎决定'
+                    : (engineReady ? '本对话由内置 Agent 执行（点击切换到外部引擎）' : readiness.reason + '（点击查看）');
             }
         }
     },
@@ -795,8 +797,8 @@ const Agent = {
             .map(String).filter(Boolean).slice(0, 32);
         // v2.2 M1: external backend selection is a whitelisted id only — the
         // renderer never sends paths, args, env or cwd.
-        const backend = chat && chat.backend === 'codex-cli' ? 'codex-cli' : 'builtin';
-        const externalFields = backend === 'codex-cli'
+        const backend = chat && typeof isExternalBackendId === 'function' && isExternalBackendId(chat.backend) ? chat.backend : 'builtin';
+        const externalFields = backend !== 'builtin'
             ? {
                 backend,
                 // External engines get only the current user text; no chat-in-one
@@ -827,7 +829,7 @@ const Agent = {
 
     // v2.2 M1: chat backend id (missing/invalid → builtin).
     getChatBackend(chat) {
-        return chat && chat.backend === 'codex-cli' ? 'codex-cli' : 'builtin';
+        return chat && typeof isExternalBackendId === 'function' && isExternalBackendId(chat.backend) ? chat.backend : 'builtin';
     },
 
     // --- Normalisation helpers (pure) -------------------------------------------
@@ -935,7 +937,8 @@ const Agent = {
         if (agent.backend && agent.backend !== 'builtin') {
             // v2.2 M1: external engines have no model step budget. M2: L2 uses
             // the product-facing "Codex" label; only an L1 downgrade stays L1.
-            parts.push(agent.external && agent.external.level === 'l1' ? '外部引擎 · L1' : 'Codex');
+            const engineLabel = typeof externalBackendName === 'function' ? externalBackendName(agent.backend) : 'Codex';
+            parts.push(engineLabel);
             if (request.phase) parts.push(request.phase);
             return parts.filter(Boolean).join(' · ');
         }
@@ -1456,7 +1459,7 @@ const Agent = {
         const summary = state.agentRuns && state.agentRuns[key];
         // R10: external engine runs cannot be "continued" — re-sending the last
         // user message would replay the task. Ask the user to send a new message.
-        if ((chat.backend === 'codex-cli') || (summary && summary.backend && summary.backend !== 'builtin')) {
+        if ((typeof isExternalBackendId === 'function' && isExternalBackendId(chat.backend)) || (summary && summary.backend && summary.backend !== 'builtin')) {
             return { ok: false, code: 'external_continue_unsupported', error: '外部引擎对话不支持继续执行，请直接发送新消息。' };
         }
         if (summary) {

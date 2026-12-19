@@ -11,6 +11,12 @@ const PROVIDER_FIELD_SET = new Set(PROVIDER_FIELDS);
 const MAX_NAME_LENGTH = 80;
 const MAX_ID_LENGTH = 128;
 
+function capabilitiesModule() {
+    // Lazy require: capabilities.js is independent, but keeping this lazy
+    // avoids any module-load cycle if the whitelist is required very early.
+    return require('./capabilities');
+}
+
 function hasControlChars(value) {
     return /[\u0000-\u001f\u007f\u2028\u2029]/.test(String(value));
 }
@@ -74,9 +80,20 @@ function sanitizeProvider(raw) {
         } else if (Array.isArray(out[field])) {
             if (!isJsonish(out[field])) return { ok: false, code: 'invalid_provider', error: field + ' 无效' };
             if (field === 'visibleModels') out[field] = out[field].map(String).join(', ');
+            // v2.3 M1: allModels may arrive as an array (e.g. a renderer
+            // round-trip); store the canonical JSON string with only the
+            // declared model fields (unknown renderer fields dropped).
+            if (field === 'allModels') out[field] = capabilitiesModule().normalizeAllModels(out[field]);
         } else {
             return { ok: false, code: 'invalid_provider', error: field + ' 无效' };
         }
+    }
+    // v2.3 M1: a string allModels is normalized through the model-entry
+    // whitelist as well (keeps legacy fields, drops unknown ones, canonical
+    // JSON string). Empty strings stay empty.
+    if (typeof out.allModels === 'string' && out.allModels.trim()) {
+        try { out.allModels = capabilitiesModule().normalizeAllModels(out.allModels); }
+        catch (_) { /* keep the raw string when normalization fails */ }
     }
     for (const field of ['compat', 'defaults']) {
         if (out[field] === undefined) continue;

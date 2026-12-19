@@ -1,6 +1,7 @@
 const { app, safeStorage } = require('electron');
 const fs = require('fs');
 const path = require('node:path');
+const llmCapabilities = require('./llm/capabilities');
 
 let store;
 const ENCRYPTED_API_KEY_PREFIX = 'safe:v1:';
@@ -15,7 +16,9 @@ const DEFAULT_AGENT_SETTINGS = Object.freeze({
     fetchTimeoutMs: 20000,
     toolResultMaxChars: 24000,
     toolOutputPreviewChars: 4000,
-    allowPrivateNetworkFetch: false
+    allowPrivateNetworkFetch: false,
+    // v2.3 M1: step-level retry budget for transient model errors (0–5).
+    llmRetryMax: 2
 });
 
 function clampNumber(value, min, max, fallback) {
@@ -35,6 +38,7 @@ function normalizeAgentSettings(raw) {
     merged.toolResultMaxChars = clampNumber(merged.toolResultMaxChars, 1000, 200000, DEFAULT_AGENT_SETTINGS.toolResultMaxChars);
     merged.toolOutputPreviewChars = clampNumber(merged.toolOutputPreviewChars, 200, 20000, DEFAULT_AGENT_SETTINGS.toolOutputPreviewChars);
     merged.allowPrivateNetworkFetch = merged.allowPrivateNetworkFetch === true;
+    merged.llmRetryMax = clampNumber(merged.llmRetryMax, 0, 5, DEFAULT_AGENT_SETTINGS.llmRetryMax);
     // v2.1.1: mcpToolPolicy dead field cleanup (never read; removed from the schema).
     delete merged.mcpToolPolicy;
     return merged;
@@ -48,23 +52,41 @@ function getAgentSettings() {
 // never leaves the main process; the renderer only sees a projection.
 const DEFAULT_EXTERNAL_ENGINES = Object.freeze({
     version: 1,
-    codexCli: Object.freeze({ executablePath: '', enabled: false, selectedAt: 0 })
+    codexCli: Object.freeze({ executablePath: '', enabled: false, selectedAt: 0 }),
+    dshAcp: Object.freeze({ executablePath: '', enabled: false, selectedAt: 0 })
 });
 
+// v2.3 M5: backend id → settings key for external engine entries.
+const EXTERNAL_ENGINE_KEYS = Object.freeze({ 'codex-cli': 'codexCli', 'dsh-acp': 'dshAcp' });
+
+function externalEngineKey(backendId) {
+    if (backendId === 'codexCli' || backendId === 'dshAcp') return backendId;
+    return EXTERNAL_ENGINE_KEYS[backendId] || null;
+}
+
 function defaultExternalEngines() {
-    return { version: 1, codexCli: { executablePath: '', enabled: false, selectedAt: 0 } };
+    return {
+        version: 1,
+        codexCli: { executablePath: '', enabled: false, selectedAt: 0 },
+        dshAcp: { executablePath: '', enabled: false, selectedAt: 0 }
+    };
+}
+
+function normalizeEngineEntry(entry) {
+    const value = entry && typeof entry === 'object' && !Array.isArray(entry) ? entry : {};
+    return {
+        executablePath: typeof value.executablePath === 'string' ? value.executablePath : '',
+        enabled: value.enabled === true,
+        selectedAt: Number(value.selectedAt) || 0
+    };
 }
 
 function normalizeExternalEngines(raw) {
     const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-    const codex = source.codexCli && typeof source.codexCli === 'object' && !Array.isArray(source.codexCli) ? source.codexCli : {};
     return {
         version: 1,
-        codexCli: {
-            executablePath: typeof codex.executablePath === 'string' ? codex.executablePath : '',
-            enabled: codex.enabled === true,
-            selectedAt: Number(codex.selectedAt) || 0
-        }
+        codexCli: normalizeEngineEntry(source.codexCli),
+        dshAcp: normalizeEngineEntry(source.dshAcp)
     };
 }
 
@@ -85,6 +107,10 @@ function publicExternalEngines(storeOverride) {
         codexCli: {
             configured: !!external.codexCli.executablePath,
             enabled: external.codexCli.enabled === true
+        },
+        dshAcp: {
+            configured: !!external.dshAcp.executablePath,
+            enabled: external.dshAcp.enabled === true
         }
     };
 }
@@ -95,43 +121,46 @@ function publicExternalEngines(storeOverride) {
 function setExternalEnginePath(backendKey, executablePath, storeOverride) {
     const store = storeOverride || getStore();
     if (!store) return { ok: false, code: 'store_unavailable' };
+    const key = externalEngineKey(backendKey);
+    if (!key) return { ok: false, code: 'invalid_backend' };
     const settings = JSON.parse(JSON.stringify(store.get('settings') || {}));
     const external = normalizeExternalEngines(settings.externalEngines);
-    if (backendKey === 'codexCli') {
-        external.codexCli.executablePath = typeof executablePath === 'string' ? executablePath : '';
-        external.codexCli.selectedAt = Date.now();
-        if (!external.codexCli.executablePath) external.codexCli.enabled = false;
-    } else {
-        return { ok: false, code: 'invalid_backend' };
-    }
+    const entry = external[key];
+    entry.executablePath = typeof executablePath === 'string' ? executablePath : '';
+    entry.selectedAt = Date.now();
+    if (!entry.executablePath) entry.enabled = false;
     settings.externalEngines = external;
     store.set('settings', settings);
-    return { ok: true, configured: !!external.codexCli.executablePath, enabled: external.codexCli.enabled };
+    return { ok: true, configured: !!entry.executablePath, enabled: entry.enabled };
 }
 
 function setExternalEngineEnabled(backendKey, enabled, storeOverride) {
     const store = storeOverride || getStore();
     if (!store) return { ok: false, code: 'store_unavailable' };
+    const key = externalEngineKey(backendKey);
+    if (!key) return { ok: false, code: 'invalid_backend' };
     const settings = JSON.parse(JSON.stringify(store.get('settings') || {}));
     const external = normalizeExternalEngines(settings.externalEngines);
-    if (backendKey !== 'codexCli') return { ok: false, code: 'invalid_backend' };
-    if (enabled === true && !external.codexCli.executablePath) {
+    const entry = external[key];
+    if (enabled === true && !entry.executablePath) {
         return { ok: false, code: 'not_configured' };
     }
-    external.codexCli.enabled = enabled === true;
+    entry.enabled = enabled === true;
     settings.externalEngines = external;
     store.set('settings', settings);
-    return { ok: true, enabled: external.codexCli.enabled };
+    return { ok: true, enabled: entry.enabled };
 }
 
 function clearExternalEnginePath(backendKey, storeOverride) {
     const store = storeOverride || getStore();
     if (!store) return { ok: false, code: 'store_unavailable' };
+    const key = externalEngineKey(backendKey);
+    if (!key) return { ok: false, code: 'invalid_backend' };
     const settings = JSON.parse(JSON.stringify(store.get('settings') || {}));
     const external = normalizeExternalEngines(settings.externalEngines);
-    if (backendKey !== 'codexCli') return { ok: false, code: 'invalid_backend' };
-    external.codexCli.executablePath = '';
-    external.codexCli.enabled = false;
+    const entry = external[key];
+    entry.executablePath = '';
+    entry.enabled = false;
     settings.externalEngines = external;
     store.set('settings', settings);
     return { ok: true, configured: false, enabled: false };
@@ -326,6 +355,20 @@ async function initStore() {
             settingsChanged = true;
         }
     }
+    // v2.3 M1: normalize model entries (allModels) into a clean JSON string.
+    // Legacy fields stay in place; entries that are not valid JSON arrays or
+    // comma lists are normalized without dropping the provider.
+    for (const provider of currentSettings.providers || []) {
+        if (!provider || typeof provider !== 'object') continue;
+        if (typeof provider.allModels !== 'string' || !provider.allModels.trim().startsWith('[')) continue;
+        try {
+            const normalized = llmCapabilities.normalizeAllModels(provider.allModels);
+            if (normalized !== provider.allModels) {
+                provider.allModels = normalized;
+                settingsChanged = true;
+            }
+        } catch (_) { /* keep the raw value when normalization fails */ }
+    }
 
     // PB-A4: distinguish "never configured" (missing/invalid) from "user
     // cleared the list" ([]): an explicit empty array must stay empty and never
@@ -419,5 +462,6 @@ module.exports = {
     publicExternalEngines,
     setExternalEnginePath,
     setExternalEngineEnabled,
-    clearExternalEnginePath
+    clearExternalEnginePath,
+    externalEngineKey
 };

@@ -11,7 +11,7 @@ function renderSearchableModelSelect() {
     // v2.2 M1 (PRD §2.1/§8): external chats do not use chat-in-one models; the
     // selector is replaced by a read-only label (Codex uses its own login/quota).
     const activeChatForBackend = (state.chats || []).find(c => c.id === state.currentChatId);
-    const externalChat = !!(activeChatForBackend && activeChatForBackend.backend === 'codex-cli');
+    const externalChat = !!(activeChatForBackend && typeof isExternalBackendId === 'function' && isExternalBackendId(activeChatForBackend.backend));
     const existingSelect = document.getElementById('model-searchable-select');
     if (externalChat) {
         if (existingSelect) existingSelect.remove();
@@ -24,8 +24,9 @@ function renderSearchableModelSelect() {
         }
         const external = activeChatForBackend.agent && activeChatForBackend.agent.external;
         const model = (external && external.model) || '当前模型';
-        label.textContent = 'Codex · ' + model;
-        label.title = '由 Codex 执行，使用其自身登录与额度；本客户端不转发自己的模型与服务商配置';
+        const engineLabel = typeof externalBackendName === 'function' ? externalBackendName(activeChatForBackend.backend) : 'Codex';
+        label.textContent = engineLabel + (model ? ' · ' + model : '');
+        label.title = '由 ' + engineLabel + ' 执行，使用其自身登录与额度；本客户端不转发自己的模型与服务商配置';
         return;
     }
     const staleLabel = document.getElementById('external-model-label');

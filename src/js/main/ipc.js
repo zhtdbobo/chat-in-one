@@ -235,13 +235,18 @@ function setupIpcHandlers() {
         }
         // Only maxSteps is renderer-editable; security/limit settings stay in main.
         if (settings && settings.agent && typeof settings.agent === 'object') {
-            settings.agent = { version: 1, maxSteps: settings.agent.maxSteps };
+            settings.agent = {
+                version: 1,
+                maxSteps: settings.agent.maxSteps,
+                // v2.3 M1: step-level retry budget (0–5) is renderer-editable.
+                llmRetryMax: settings.agent.llmRetryMax
+            };
         }
         // v2.2 M1: external engine settings are projected — the executable path
         // must never reach the renderer.
         if (settings) {
             try { settings.externalEngines = require('./store').publicExternalEngines(store); }
-            catch (_) { settings.externalEngines = { version: 1, codexCli: { configured: false, enabled: false } }; }
+            catch (_) { settings.externalEngines = { version: 1, codexCli: { configured: false, enabled: false }, dshAcp: { configured: false, enabled: false } }; }
         }
         return settings;
     });
@@ -327,9 +332,13 @@ function setupIpcHandlers() {
             const requested = newSettings.agent && typeof newSettings.agent === 'object' && !Array.isArray(newSettings.agent)
                 ? newSettings.agent : {};
             const maxStepsValue = Number(requested.maxSteps ?? base.maxSteps ?? 20);
+            // v2.3 M1: llmRetryMax is renderer-editable (0–5, clamped); all
+            // other agent fields stay main-process owned.
+            const retryMaxValue = Number(requested.llmRetryMax ?? base.llmRetryMax ?? 2);
             newSettings.agent = {
                 ...base,
-                maxSteps: Number.isFinite(maxStepsValue) ? Math.min(50, Math.max(1, Math.round(maxStepsValue))) : 20
+                maxSteps: Number.isFinite(maxStepsValue) ? Math.min(50, Math.max(1, Math.round(maxStepsValue))) : 20,
+                llmRetryMax: Number.isFinite(retryMaxValue) ? Math.min(5, Math.max(0, Math.round(retryMaxValue))) : 2
             };
         }
         // PA-B5 / PB-A4: the MCP server list is main-process owned. A renderer
@@ -444,7 +453,7 @@ function setupIpcHandlers() {
                 try {
                     event.reply('agent-event', {
                         type: 'agent-notice', level: 'warn', code: 'external_backend_mismatch',
-                        message: '请求的引擎与对话保存的引擎不一致，已按对话设置（' + (stored.backend === 'codex-cli' ? '外部引擎' : '内置 Agent') + '）执行。',
+                    message: '请求的引擎与对话保存的引擎不一致，已按对话设置（' + (stored.backend !== 'builtin' ? '外部引擎' : '内置 Agent') + '）执行。',
                         chatId: data.chatId, requestId: data.requestId, providerId: data.providerId, modelName: data.modelName
                     });
                 } catch (_) { /* notice is best-effort */ }
@@ -532,7 +541,7 @@ function setupIpcHandlers() {
             if (!stat || !stat.isFile() || !path.isAbsolute(candidate) || !extensionOk) {
                 return { ok: false, code: 'not_executable', error: '所选路径不是可执行文件（支持 .exe / .cmd / .bat）' };
             }
-            const saved = require('./store').setExternalEnginePath('codexCli', candidate, getStore());
+            const saved = require('./store').setExternalEnginePath(backendId, candidate, getStore());
             if (!saved.ok) return saved;
             require('./agent/external/probe').clearProbeCache();
             return { ok: true, configured: saved.configured === true };
@@ -547,7 +556,7 @@ function setupIpcHandlers() {
             if (!externalRegistry.getBackend(payload?.backendId)) {
                 return { ok: false, code: 'external_backend_invalid', error: '未知的外部引擎' };
             }
-            const result = require('./store').clearExternalEnginePath('codexCli', getStore());
+            const result = require('./store').clearExternalEnginePath(payload?.backendId, getStore());
             require('./agent/external/probe').clearProbeCache();
             return result;
         } catch (error) {
@@ -561,7 +570,7 @@ function setupIpcHandlers() {
             if (!externalRegistry.getBackend(payload?.backendId)) {
                 return { ok: false, code: 'external_backend_invalid', error: '未知的外部引擎' };
             }
-            return require('./store').setExternalEngineEnabled('codexCli', payload?.enabled === true, getStore());
+            return require('./store').setExternalEngineEnabled(payload?.backendId, payload?.enabled === true, getStore());
         } catch (error) {
             return { ok: false, code: 'error', error: error?.message || '切换外部引擎状态失败' };
         }
@@ -577,7 +586,7 @@ function setupIpcHandlers() {
         const probeModule = require('./agent/external/probe');
         // R5: never spawn a binary the user has not configured. "Test
         // connection" is only meaningful for a configured engine.
-        if (!probeModule.isConfiguredEngine(externalSettings)) {
+        if (!probeModule.isConfiguredEngine(externalSettings, backendId)) {
             return { ok: false, available: false, version: null, stage: 'probe', code: 'not_configured', message: '尚未选择外部引擎可执行文件' };
         }
         const probeResult = await probeModule.probeExternalBackend(backendId, {
@@ -592,13 +601,22 @@ function setupIpcHandlers() {
         try {
             discovered = probeModule.discoverExecutable(backendId, { settings: externalSettings });
             if (!discovered.path) return { ok: false, available: false, version: probeResult.version || null, stage: 'spawn', code: 'not_found', message: '未找到可执行文件' };
-            const { createCodexAppServer } = require('./agent/external/codexAppServer');
             // S7: never run the handshake in the app's own working directory.
-            const server = createCodexAppServer({
-                executablePath: discovered.path,
-                cwd: require('node:os').tmpdir(),
-                onServerRequest: () => ({ error: { code: -32601, message: 'handshake only' } })
-            });
+            const backend = externalRegistry.getBackend(backendId);
+            const server = backend && backend.protocol === 'acp'
+                ? require('./agent/external/acpClient').createAcpClient({
+                    executablePath: discovered.path,
+                    args: backend.args,
+                    cwd: require('node:os').tmpdir(),
+                    env: require('./agent/external/processHost').buildMinimalEnvironment(),
+                    backendId,
+                    onServerRequest: () => ({ error: { code: -32601, message: 'handshake only' } })
+                })
+                : require('./agent/external/codexAppServer').createCodexAppServer({
+                    executablePath: discovered.path,
+                    cwd: require('node:os').tmpdir(),
+                    onServerRequest: () => ({ error: { code: -32601, message: 'handshake only' } })
+                });
             try {
                 await server.initialize({ name: 'chat-in-one', version: '2.2.0' });
                 return { ok: true, available: true, version: probeResult.version, stage: 'initialize' };
@@ -890,7 +908,7 @@ function setupIpcHandlers() {
                 return { ok: false, code: 'workspace_mismatch', error: '对话当前工作区与授权工作区不一致，请重新选择工作区' };
             }
             // R12: external engine chats never get a full-auto grant.
-            if (chat.backend === 'codex-cli') {
+            if (require('./agent/external/backendRegistry').isExternalBackend(chat.backend)) {
                 return { ok: false, code: 'external_full_auto_unsupported', error: '外部引擎对话不支持全自动权限' };
             }
             const sender = event?.sender || null;
@@ -960,7 +978,7 @@ function setupIpcHandlers() {
                 try {
                     const chats = Array.isArray(getStore()?.get('chats')) ? getStore().get('chats') : [];
                     const chat = chats.find(item => item && item.id === chatId);
-                    if (chat && chat.backend === 'codex-cli') {
+                    if (chat && require('./agent/external/backendRegistry').isExternalBackend(chat.backend)) {
                         return { ok: false, code: 'external_full_auto_unsupported', error: '外部引擎对话不支持全自动权限' };
                     }
                 } catch (_) { /* fall through to token check */ }

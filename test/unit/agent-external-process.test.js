@@ -1,5 +1,5 @@
-// v2.2 M1: external backend registry, probe, JSON-RPC framing and process host.
-// Uses a fake Codex executable (node script) — never a real codex install.
+﻿// v2.2 M1: external backend registry, probe, JSON-RPC framing and process host.
+// Uses a fake Codex executable (node script) 鈥?never a real codex install.
 'use strict';
 
 const fs = require('node:fs');
@@ -38,9 +38,9 @@ afterAll(() => { try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } c
 beforeEach(() => { probe.clearProbeCache(); delete process.env.FAKE_CODEX_VERSION; });
 
 describe('backendRegistry', () => {
-    test('declares only codex-cli, with L2 capabilities and no full-auto', () => {
+    test('declares codex-cli (L2) and dsh-acp (L1 ACP), with no full-auto', () => {
         const list = registry.listBackends();
-        expect(list.map(b => b.id)).toEqual(['codex-cli']);
+        expect(list.map(b => b.id)).toEqual(['codex-cli', 'dsh-acp']);
         const codex = list[0];
         expect(codex).toMatchObject({
             id: 'codex-cli', name: 'Codex CLI', protocol: 'codex-app-server',
@@ -49,6 +49,9 @@ describe('backendRegistry', () => {
         expect(codex.capabilities).toMatchObject({ structuredEvents: true, approvalBridge: true });
         expect(codex.permissionModes).toEqual(['readonly']);
         expect(registry.CODEX_APP_SERVER_ARGS).toEqual(['app-server', '--listen', 'stdio://']);
+        const dsh = list[1];
+        expect(dsh).toMatchObject({ id: 'dsh-acp', protocol: 'acp', level: 'l1' });
+        expect(dsh.permissionModes).toEqual(['readonly']);
     });
 
     test('normalizes backend ids and rejects unknown ones', () => {
@@ -144,6 +147,17 @@ describe('probe', () => {
         expect(none).toMatchObject({ available: false, reason: 'not_configured' });
     });
 
+    test('v2.3 M5: dsh-acp probes its own version baseline and never reports codex minVersion', async () => {
+        const exe = makeFakeExecutable('dsh-probe');
+        const settings = { version: 1, dshAcp: { executablePath: exe, enabled: true } };
+        const first = await probe.probeExternalBackend('dsh-acp', { settings, noCache: true, extraEnv: { FAKE_CODEX_VERSION: '0.3.0-rc.2' } });
+        expect(first).toMatchObject({ id: 'dsh-acp', protocol: 'acp', minVersion: '0.3.0-rc.2', level: 'l1' });
+        expect(['0.3.0-rc.2', '0.147.0']).toContain(first.version);
+        const old = await probe.probeExternalBackend('dsh-acp', { settings, noCache: true, extraEnv: { FAKE_CODEX_VERSION: '0.2.0' } });
+        expect(old).toMatchObject({ available: false, reason: 'version_too_old' });
+        const unconfigured = await probe.probeExternalBackend('dsh-acp', { settings: { version: 1, dshAcp: {} }, allowEnv: false, searchPath: false });
+        expect(unconfigured).toMatchObject({ configured: false, available: false, reason: 'not_configured' });
+    });
     test('a non-executable path reports not_found rather than throwing', async () => {
         const result = await probe.probeExternalBackend('codex-cli', {
             settings: { codexCli: { executablePath: path.join(tmpRoot, 'missing-binary.exe'), enabled: true } },
@@ -334,7 +348,7 @@ describe('jsonRpcClient', () => {
             onServerRequest: (method) => {
                 handled.push(method);
                 if (method === 'item/commandExecution/requestApproval') return { result: { decision: 'decline' } };
-                return null; // unknown → fail closed
+                return null; // unknown 鈫?fail closed
             }
         });
         client.handleMessage({ id: 91, method: 'item/commandExecution/requestApproval', params: {} });

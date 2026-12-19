@@ -313,7 +313,8 @@ describe('Agent M3 独立验收', () => {
         const saveSettings = handleMap.get('save-settings');
         if (typeof getSettings !== 'function' || typeof saveSettings !== 'function') throw new Error('[未实现] get-settings/save-settings 处理器不存在');
         const exposed = getSettings(trustedEvent());
-        expect(exposed.agent).toEqual({ version: 1, maxSteps: 12 });
+        // v2.3 M1: llmRetryMax (0–5) is now renderer-editable alongside maxSteps.
+        expect(exposed.agent).toEqual({ version: 1, maxSteps: 12, llmRetryMax: 2 });
         expect(exposed.agent).not.toHaveProperty('allowPrivateNetworkFetch');
         expect(exposed.agent).not.toHaveProperty('commandTimeoutMs');
         expect(exposed.agent).not.toHaveProperty('toolResultMaxChars');
@@ -350,7 +351,7 @@ describe('Agent M3 独立验收', () => {
         expect(getStore().get('settings').agent.maxSteps).toBe(1);
         expect(getStore().get('settings').agent.allowPrivateNetworkFetch).toBe(false);
         const exposedAgain = getSettings(trustedEvent());
-        expect(exposedAgain.agent).toEqual({ version: 1, maxSteps: 1 });
+        expect(exposedAgain.agent).toEqual({ version: 1, maxSteps: 1, llmRetryMax: 2 });
     });
 
     test('步骤摘要 ≤64KB：真实 loop 20 次大工具结果触发步骤裁剪并返回 stepsTruncated', async () => {

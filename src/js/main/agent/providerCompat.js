@@ -2,17 +2,17 @@
 // tool-call normalisation, provider-error classification and the M4
 // degradation ladder (drop thinking -> drop tool_choice -> drop tools and
 // flatten the transcript -> plain answer), plus agentModelSupport memory.
-const { buildSamplingRequestConfig } = require('../../modelParameters');
+const openaiCompletions = require('../llm/adapters/openaiCompletions');
+const errors = require('../llm/errors');
 
-const MAX_TOOL_CALLS_NORMALIZED = 64;
+const MAX_TOOL_CALLS_NORMALIZED = openaiCompletions.MAX_TOOL_CALLS_NORMALIZED;
 
 // Models that require reasoning_content to be echoed back with tool calls.
 // Kept empty in v1 (default off); M4 enables entries per verified model.
 const ECHO_REASONING_MODELS = new Set();
 
 function outputTokenKeyFor(maxTokenParameter) {
-    return ['max_tokens', 'max_completion_tokens', 'max_output_tokens'].includes(maxTokenParameter)
-        ? maxTokenParameter : 'max_tokens';
+    return openaiCompletions.outputTokenKeyFor(maxTokenParameter);
 }
 
 // Builds one Agent step request. Invariants shared with normal chat:
@@ -23,21 +23,8 @@ function outputTokenKeyFor(maxTokenParameter) {
 // the optional tool_choice field is omitted. `enableThinking:false` is the
 // thinking-conflict rung: buildSamplingRequestConfig will not inject thinking.
 function buildRequestBody(options = {}) {
-    const {
-        modelName, messages, tools, temperature, top_p, enableThinking,
-        max_tokens, maxTokenParameter, includeTools = true, includeToolChoice = true
-    } = options;
-    const body = {
-        model: modelName,
-        messages: Array.isArray(messages) ? messages : [],
-        ...buildSamplingRequestConfig(modelName, { temperature, top_p, enableThinking })
-    };
-    if (max_tokens > 0) body[outputTokenKeyFor(maxTokenParameter)] = max_tokens;
-    if (includeTools && Array.isArray(tools) && tools.length) {
-        body.tools = tools;
-        if (includeToolChoice !== false) body.tool_choice = 'auto';
-    }
-    return body;
+    // v2.3 M1: request-body assembly lives in the openai-completions adapter.
+    return openaiCompletions.buildRequestBody(options);
 }
 
 function safeString(value) {
@@ -54,34 +41,8 @@ function safeString(value) {
 // argument string. Never drops calls (the loop answers every call to keep the
 // chat protocol consistent); an excessive list is capped for safety.
 function normalizeToolCalls(result, step = 1, options = {}) {
-    const maxCalls = Number.isInteger(options.maxCalls) && options.maxCalls > 0
-        ? options.maxCalls : MAX_TOOL_CALLS_NORMALIZED;
-    let rawCalls = Array.isArray(result?.toolCalls) ? result.toolCalls.filter(Boolean) : [];
-    if (!rawCalls.length && result?.function_call) {
-        rawCalls = [{ id: '', name: result.function_call.name, args: result.function_call.arguments }];
-    }
-    const calls = [];
-    const seenIds = new Map();
-    for (let index = 0; index < rawCalls.length && calls.length < maxCalls; index++) {
-        const raw = rawCalls[index] || {};
-        let id = safeString(raw.id).trim();
-        if (!id || /[\u0000-\u001f\s]/.test(id)) {
-            id = `call_${step}_${index}`;
-        }
-        if (id.length > 128) id = id.slice(0, 128);
-        if (seenIds.has(id)) {
-            let suffix = 2;
-            while (seenIds.has(id + '_' + suffix)) suffix++;
-            id = id + '_' + suffix;
-        }
-        seenIds.set(id, true);
-        const name = safeString(raw.name ?? raw.function?.name).trim();
-        let args = raw.args ?? raw.function?.arguments;
-        if (args == null || args === '') args = '{}';
-        else if (typeof args !== 'string') args = safeString(args);
-        calls.push({ id, name, args });
-    }
-    return calls;
+    // v2.3 M1: tool-call normalisation lives in the openai-completions adapter.
+    return openaiCompletions.normalizeToolCalls(result, step, options);
 }
 
 // `options.reasoning` (when shouldEchoReasoning is true for the model) adds
@@ -180,6 +141,10 @@ function errorDetails(error) {
 function classifyProviderError(error) {
     const status = Number(error?.status) || 0;
     const inBand = error?.inBand === true;
+    // v2.3 M1: prefer the unified error code/param when the error is an LlmError
+    // (or was classified by llm/errors); fall back to the legacy text parsing.
+    const llmCode = error && typeof error.code === 'string' && /^[A-Z][A-Z0-9_]*$/.test(error.code) ? error.code : '';
+    if (llmCode === 'CONTEXT_WINDOW_EXCEEDED') return { kind: 'context-length', status, toolRelated: false };
     const details = errorDetails(error);
     const text = details.text;
     const eligibleStatus = [400, 422, 501].includes(status) || inBand;

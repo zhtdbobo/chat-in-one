@@ -55,15 +55,37 @@ function findOnPath(names, sourceEnv = process.env) {
     return null;
 }
 
-function commonInstallCandidates() {
+function commonInstallCandidates(backendId = registry.CODEX_CLI) {
     if (process.platform !== 'win32') return [];
     const out = [];
+    if (backendId === registry.DSH_ACP) {
+        // DSH desktop installs the CLI launcher under its resources runtime.
+        for (const base of [process.env.LOCALAPPDATA, process.env.APPDATA]) {
+            if (!base) continue;
+            out.push(path.win32.join(base, 'Programs', 'DeepSeek Harness', 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd'));
+            out.push(path.win32.join(base, 'DeepSeek Harness', 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd'));
+        }
+        return out;
+    }
     for (const base of [process.env.APPDATA, process.env.LOCALAPPDATA]) {
         if (!base) continue;
         out.push(path.win32.join(base, 'npm', 'codex.cmd'));
         out.push(path.win32.join(base, 'npm', 'codex.exe'));
     }
     return out;
+}
+
+// v2.3 M5: settings key and executable name per backend.
+function settingsKeyFor(backendId) {
+    return backendId === registry.DSH_ACP ? 'dshAcp' : 'codexCli';
+}
+
+function engineNameFor(backendId) {
+    return backendId === registry.DSH_ACP ? 'dsh' : 'codex';
+}
+
+function envOverrideFor(backendId) {
+    return backendId === registry.DSH_ACP ? process.env.CHAT_IN_ONE_DSH_BIN : process.env.CHAT_IN_ONE_CODEX_BIN;
 }
 
 // R4/L7: CHAT_IN_ONE_CODEX_BIN is a dev/test override only. Packaged builds
@@ -85,20 +107,22 @@ function resolveAllowEnv(options = {}) {
 // R5: probing must not spawn a binary the user never configured. Only the
 // explicit configured path is probed unless the caller opts into discovery
 // (`requireConfigured: false`).
-function isConfiguredEngine(settings) {
-    const codex = settings && settings.codexCli && typeof settings.codexCli === 'object' ? settings.codexCli : {};
-    return typeof codex.executablePath === 'string' && !!codex.executablePath;
+function isConfiguredEngine(settings, backendId = registry.CODEX_CLI) {
+    const key = settingsKeyFor(backendId);
+    const entry = settings && settings[key] && typeof settings[key] === 'object' ? settings[key] : {};
+    return typeof entry.executablePath === 'string' && !!entry.executablePath;
 }
 
-// Discovery order: configured path → CHAT_IN_ONE_CODEX_BIN (non-packaged only)
+// Discovery order: configured path → CHAT_IN_ONE_<ENGINE>_BIN (non-packaged only)
 // → PATH → common install locations. Returns { path, source } or { path: null }.
 function discoverExecutable(backendId, options = {}) {
     const settings = options.settings && typeof options.settings === 'object' ? options.settings : {};
-    const codex = settings.codexCli && typeof settings.codexCli === 'object' ? settings.codexCli : {};
-    const envOverride = options.envOverride !== undefined ? options.envOverride : process.env.CHAT_IN_ONE_CODEX_BIN;
+    const settingsKey = settingsKeyFor(backendId);
+    const entry = settings[settingsKey] && typeof settings[settingsKey] === 'object' ? settings[settingsKey] : {};
+    const envOverride = options.envOverride !== undefined ? options.envOverride : envOverrideFor(backendId);
     const allowEnv = resolveAllowEnv(options);
-    if (typeof codex.executablePath === 'string' && codex.executablePath) {
-        if (isFileExecutable(codex.executablePath)) return { path: codex.executablePath, source: 'configured' };
+    if (typeof entry.executablePath === 'string' && entry.executablePath) {
+        if (isFileExecutable(entry.executablePath)) return { path: entry.executablePath, source: 'configured' };
         // An explicitly configured but unusable path is reported as configured
         // (reason not_found) instead of silently falling back to another binary.
         return { path: null, source: 'configured', configuredPathInvalid: true };
@@ -107,9 +131,9 @@ function discoverExecutable(backendId, options = {}) {
         return { path: envOverride, source: 'env' };
     }
     if (options.searchPath !== false) {
-        const fromPath = findOnPath(['codex'], options.env || process.env);
+        const fromPath = findOnPath([engineNameFor(backendId)], options.env || process.env);
         if (fromPath) return { path: fromPath, source: 'path' };
-        for (const candidate of commonInstallCandidates()) {
+        for (const candidate of commonInstallCandidates(backendId)) {
             if (isFileExecutable(candidate)) return { path: candidate, source: 'install' };
         }
     }
@@ -143,9 +167,10 @@ async function probeExternalBackend(backendId, options = {}) {
     const backend = registry.getBackend(backendId);
     if (!backend) return { ok: false, code: 'external_backend_invalid', error: '未知的外部引擎' };
     const settings = options.settings && typeof options.settings === 'object' ? options.settings : {};
-    const codex = settings.codexCli && typeof settings.codexCli === 'object' ? settings.codexCli : {};
-    const configured = typeof codex.executablePath === 'string' && !!codex.executablePath;
-    const enabled = codex.enabled === true;
+    const settingsKey = settingsKeyFor(backendId);
+    const entry = settings[settingsKey] && typeof settings[settingsKey] === 'object' ? settings[settingsKey] : {};
+    const configured = typeof entry.executablePath === 'string' && !!entry.executablePath;
+    const enabled = entry.enabled === true;
     const base = {
         backendId: backend.id, id: backend.id, name: backend.name,
         configured, enabled, protocol: backend.protocol, minVersion: backend.minVersion,
@@ -179,12 +204,12 @@ async function probeExternalBackend(backendId, options = {}) {
     let value;
     if (!versionInfo.ok) {
         value = { available: false, version: null, reason: versionInfo.code, detail: String(versionInfo.error || '').slice(0, 300) };
-    } else if (!registry.isVersionSupported(versionInfo.version)) {
+    } else if (!registry.isVersionSupportedFor(backendId, versionInfo.version)) {
         value = { available: false, version: versionInfo.version, reason: 'version_too_old' };
     } else {
         value = {
             available: true, version: versionInfo.version, reason: null,
-            versionUnverified: registry.isVersionUnverified(versionInfo.version)
+            versionUnverified: registry.isVersionUnverifiedFor(backendId, versionInfo.version)
         };
     }
     cache.set(key, { at: now, value });
