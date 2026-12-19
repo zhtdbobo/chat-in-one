@@ -2,7 +2,18 @@
 
 一个以 Agent 为核心的本地桌面客户端：支持多家大模型服务商、OpenAI 兼容协议、内置本地工具、MCP 工具和技能系统，基于 Electron + 原生 JS 实现。
 
-当前版本：`v2.1.1`（Windows x64）；变更说明见 [docs/release-notes-agent-v2.1.1.md](docs/release-notes-agent-v2.1.1.md)。
+当前版本：`v2.2.0`（Windows x64）；变更说明见 [docs/release-notes-agent-v2.2.0.md](docs/release-notes-agent-v2.2.0.md)。
+
+### v2.2.0 更新
+
+- **可选外部 Agent 后端（Codex CLI，L2，实验性）**：对话头部引擎徽标可在「自带 Agent」与「Codex」间切换（默认自带 Agent，无全局默认开关）；空对话直接切，有消息时二次确认（历史步骤保留可见，Codex 不继承之前上下文）；运行中不可切。外部引擎由主进程解析工作区真实路径作为 cwd，渲染层不传路径；外部子进程用最小环境变量，不继承 API Key/MCP/技能/system prompt；不自动下载/安装引擎。设置页新增「外部引擎」配置区（可用性/版本探测、测试连接）。
+- **外部引擎 L2 结构化事件与审批桥**：Codex 的命令/文件变更/MCP/搜索/动态工具事件映射到现有时间线与 run 记录（工具卡、输出预览、退出码、diff、usage 差分）；Codex 的命令与文件变更审批透传到现有审批弹窗（仍只有「允许一次 / 拒绝」，只回 `accept`/`decline`/`cancel`，无会话级/永久授权）；不支持的服务端请求 fail-closed（`-32601` + notice）；文件变更详情 2 秒内拿不到则不弹卡、自动拒绝并提示；外部失败不静默切回自带 Agent，用户可手动「改用自带 Agent 重试」（不自动重发）；外部 run 不支持恢复/继续执行（`external_continue_unsupported`）。
+- **外部引擎权限：仅开放只读（standard 不开放）**：`permissionModes: ['readonly']`；请求 `standard`/`full-auto` 会被降为只读并发 `external_mode_downgraded`/`external_full_auto_unsupported` 提示，UI 置灰标「待验证」。原因：真实 Codex 0.147.0 冒烟（`docs/agent-v2.2-standard-smoke-report.md`）显示用户 `[windows] sandbox = "elevated"` 配置下普通写命令被沙箱直接拒绝且不弹审批、联网不触发审批，未达「写/命令必弹卡」的开放门槛；冒烟中模型输出由本机桩产生（中转站 403 无额度），真实模型质量未验证。外部引擎的沙箱不是读取隔离，工作区边界对外部引擎不是硬保证（UI 明示）。
+- **todo 只读步骤清单（内置 Agent）**：新增内置工具 `todo_write`（`auto`/`read`/`mutating:false`，1–12 条，每项 ≤200 字，最多 1 条 `in_progress`，`explanation` ≤500 字）；时间线渲染为可折叠清单（完成项划线、>8 条默认折叠），同 run 实时更新、随消息落盘、重载可还原；纯展示，不阻塞、不触发审批、不改变步骤/权限/工具调度；外部引擎 run 不提供该工具。
+- **审批交互打磨**：内置 ask 工具可带可选 `purpose`（≤120 字），审批卡显示「为什么需要这一步」（模型未给时标注「（根据工具与目标推断）」）；命令动作摘要标签（读取/搜索/构建/测试/写入/网络等，纯展示）；拒绝可附 `feedback`（≤500 字，清洗控制字符），进入工具错误文案与审批记录，决定类型仍只有「允许一次 / 拒绝」；「此操作每次都会单独询问、不会记住为会话或永久授权」提示；失败重试说明与 `retry_after_failure` notice；外部审批卡显示引擎徽标与差异说明；历史「收起全部」同时收起 todo 面板。
+- **命令沙箱最小加固（W109）**：新增纯函数 `classifyCommandRisk` 对五类危险命令（递归删除、下载并执行、修改系统、凭据路径、网络工具）做启发式**风险标注**并写入审批卡 `riskTags`/`impact`（命中不拦截、未命中不代表安全，不是沙箱）；`run_command` 审批卡显示超时字段；`AGENT_GUIDANCE` 补充「run_command 不是沙箱」；run header/索引/摘要/事件恒写 `sandboxMode:'none'`、`enforcement:'none'`（旧记录归一为 `none`）；环境变量最小白名单与只读强校验保持。
+- **UI 走查修复**：修复 6 个 UI 缺陷（todo 面板/徽标边框变量未定义、深色主题反馈输入框白底黑字、purpose/reason 重复、折叠 details 焦点环、权限档一句话说明随档位动态更新 + `aria-live`、风险标签样式）；8 个低优先/规格偏差项未改（记录在 `docs/reviews/ui-v2.2-review.md`）。
+- **Gitee 与更新通道**：Gitee 只镜像代码与 tag（`mirror` job 对 push 镜像代码与 tag，3 次重试），release job 只推送 tag，**不创建 Gitee Release、不上传安装包**（Gitee 附件上限 100 MB）；**客户端更新只走 gh-proxy.com 镜像的 GitHub feed 与 GitHub 官方源，不从 Gitee 下载**。
 
 ### v2.1.1 更新
 
@@ -147,7 +158,7 @@ npm run dist
    git commit -m "release: vX.Y.Z"
    ```
 
-   以上命令都必须通过；`v2.1.1` 的完整发布检查清单见 [docs/release-checklist-agent-v2.1.1.md](docs/release-checklist-agent-v2.1.1.md)。
+   以上命令都必须通过；`v2.2.0` 的完整发布检查清单见 [docs/release-checklist-agent-v2.2.0.md](docs/release-checklist-agent-v2.2.0.md)。
 
 3. **打包**
 
@@ -288,7 +299,8 @@ npm run dist
 - **Windows 进程树与终端语义残余**：`taskkill /T /F` 无法保证终止所有 detached/服务化子孙进程；命令引号/变量展开依赖 `cmd.exe`。
 - **过宽工作区**：可选主目录或盘符根作为工作区，只读工具会自动读取该目录（敏感文件规则除外）；建议选择具体项目目录。
 - 网络资源耗尽保护：工具输出/命令输出按上限截断，超时杀进程树；仅支持 OpenAI 兼容 `/chat/completions` 协议，非原生协议服务商按降级阶梯转普通回答。
-- **已知未做（v2.1.1 仍出界）**：todo/Plan 模式、子 Agent、`web_search` 搜索工具、对比 Agent 化、全自动默认/永久白名单、定时任务/后台执行、工作区拖拽排序、工作区图标/颜色、多窗口、侧边栏对话搜索；MCP 的 Streamable HTTP、凭据存储（env/headers）、schema v2 与跨 run manager 留待 v2.2。
+- **已知未做（v2.2.0 仍出界）**：Plan 模式（先计划后确认）、子 Agent、`web_search` 搜索工具、对比 Agent 化、全自动默认/永久白名单、定时任务/后台执行、工作区拖拽排序、工作区图标/颜色、多窗口、侧边栏对话搜索；OS 级沙箱执行器；MCP 的 Streamable HTTP、凭据存储（env/headers）、schema v2 与跨 run manager；模型接入层重构。
+- **外部引擎已知限制**：当前仅开放只读档（standard 待真实冒烟通过）；外部引擎为实验性，协议随 Codex 版本演进可能失败；不支持恢复/继续执行；外部引擎模式下隐藏 MCP 选择器、禁用「标准」「全自动」权限档。
 
 ---
 
@@ -350,11 +362,12 @@ npm run dist
 
 ### 回归测试与资源构建
 
-- `npm test -- --runInBand`：Jest 全量测试（368 项 / 31 套件，v2.1.1 定稿），覆盖主进程、请求状态、上下文压缩、附件格式、模型参数、长文本缓存、回复格式自动识别、Agent 运行时/工具/三档权限/恢复/上下文/兼容降级/MCP 桥、工作区侧边栏与默认工作区、provider 配置契约、MCP 管理与探活、v2/v2.1/v2.1.1 验收与安全/旧数据兼容测试。
+- `npm test -- --runInBand`：Jest 全量测试（560 项 / 40 套件，v2.2.0 定稿），覆盖主进程、请求状态、上下文压缩、附件格式、模型参数、长文本缓存、回复格式自动识别、Agent 运行时/工具/三档权限/恢复/上下文/兼容降级/MCP 桥、工作区侧边栏与默认工作区、provider 配置契约、MCP 管理与探活、外部引擎（registry/probe/processHost/jsonRpc/eventMap/approvalBridge）、todo 只读清单、审批交互打磨、命令沙箱最小加固、v2/v2.1/v2.1.1/v2.2 验收与安全/旧数据兼容测试。
 - `npm run test:electron`：在隐藏的 Electron 窗口中运行页面检查（60 项上报口径 / 63 条断言，B4 定稿），包括 DOM/设置/沙箱、模式开关与对比入口已移除、旧对比只读、Agent 停止等待权威终态等；使用临时用户目录和模拟 IPC，不读取真实设置，也不请求模型服务。
-- `npm run test:agent`：Agent 端到端（真实 preload/IPC 与 loopback 模型服务，main 48 + crash/verify 3，v2.1.1 定稿）：多步循环、审批允许/拒绝/停止、超时与截断、恢复续跑、上下文预算与 AGENTS.md、兼容降级、三档权限、工作区侧边栏/默认工作区、MCP 桥（含同名工具/displayArgs 限长）、无 mode 默认路径等。
+- `npm run test:agent`：Agent 端到端（真实 preload/IPC 与 loopback 模型服务，main 48 + crash/verify 3，v2.2.0 定稿）：多步循环、审批允许/拒绝/停止、超时与截断、恢复续跑、上下文预算与 AGENTS.md、兼容降级、三档权限、工作区侧边栏/默认工作区、MCP 桥（含同名工具/displayArgs 限长）、todo 清单、审批打磨、沙箱风险标注、无 mode 默认路径等。
 - `npm run test:stress`：客户端长文本压力场景（7 项：百万及 500 万字符输入/输出、非流式长回复、服务端完成后保持连接、提前断流、无数据超时、停止）加 1 个 Agent 50 步长任务场景（大工具输出 + 10 万字符最终文本，`npm run test:agent-stress` 可单独运行）；使用真实渲染器、preload、IPC 和本机 HTTP 模拟服务，并校验完整内容、文件保存、重新加载和页面响应。用户数据在隔离临时目录中，不调用真实模型接口；500 万字符是当前测试规模，不代表客户端绝对上限或模型可输出的字数。
 - `npm run test:agent-only`：v2.1.1 独立验收（真实 preload/IPC，27 项：无 mode 默认路径、工作区化侧边栏、默认工作区、组内新对话/折叠、重命名/移除、Ctrl+N、直答退场、continuation_workspace_changed、readonly、full-auto 工作区绑定、旧数据兼容与导出导入，以及 MCP CRUD/确认/探活/选择器、同名工具隔离、provider 契约/导出/脱敏）。
+- `npm run test:external`：外部引擎 Electron 端到端（真实 preload/IPC + 假 Codex app-server 夹具，13 项：引擎配置/选择/列表不泄漏路径、L1 文本流、外部 run header、L2 命令工具卡、命令审批 allow/deny、M3 审批卡打磨、停止中断、崩溃回退条、full-auto 降级提示、no-leaks）。
 - `npm run build:assets`：从已安装的 Highlight.js 生成浏览器脚本和 36 种常用语言。启动与打包前会自动执行；生成文件位于 `src/js/vendor/`。
 
 请求在发送前登记唯一 ID；所有发送都走 Agent 循环（`direct:true` 也被忽略并按 Agent 执行）。等待响应、等待审批或工具执行时都能停止；停止后等待主进程的权威 `stream-end`（2 秒兜底），不再乐观写入已取消状态。错误与停止状态会随对话保存。旧版记录没有服务商标识时，只能按已有模型名兼容匹配。
