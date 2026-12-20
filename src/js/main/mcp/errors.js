@@ -120,7 +120,9 @@ function redactMcpSecrets(text, secrets = []) {
     let out = String(text == null ? '' : text);
     const values = (Array.isArray(secrets) ? secrets : [secrets]).filter(Boolean).map(String);
     if (!values.length || !out) return out;
-    try { out = providerSchema.redactSecrets(out, values); } catch (_) { /* keep original */ }
+    // G4: MCP credentials are real secrets of any length — do not apply the
+    // generic >=4 filter that exists to avoid mangling ordinary words.
+    try { out = providerSchema.redactSecrets(out, values, { minLength: 1 }); } catch (_) { /* keep original */ }
     return out;
 }
 

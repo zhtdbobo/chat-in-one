@@ -232,6 +232,10 @@ function makeAbortError() {
 // Denial signatures (backend-declared facts). Patterns are matched against a
 // latin1 view of the output so localized GBK messages (拒绝访问 / 访问被拒绝)
 // match byte-for-byte regardless of the UTF-8 decoding of the visible text.
+// G2: matching is anchored to the START of a line (optionally after a leading
+// "Error: ") and must end at a token boundary, so a command's own prose that
+// merely mentions "access denied" or "EPERM" mid-sentence is not classified
+// as a sandbox denial. The matching line is kept as `evidence`.
 const GBK_DENIED = Buffer.from([0xbe, 0xdc, 0xbe, 0xf8, 0xb7, 0xc3, 0xce, 0xca]).toString('latin1');
 const GBK_ACCESS_DENIED = Buffer.from([0xb7, 0xc3, 0xce, 0xca, 0xb1, 0xbb, 0xbe, 0xdc, 0xbe, 0xf8]).toString('latin1');
 const WINDOWS_DENIAL_SIGNATURES = Object.freeze([
@@ -320,9 +324,9 @@ async function confine(argv, policy, options = {}) {
 }
 
 // Project the run-level sandbox facts (header / approval card / summary):
-// Windows backend reports partial + unenforced ['network','read']; if the
-// helper cannot be prepared the projection is honest ('none') and run_command
-// fails closed with SANDBOX_UNAVAILABLE when executed.
+// Windows backend reports partial + unenforced ['network','read'] ONLY when a
+// verified helper is prepared right now (G1: csc.exe presence is not proof).
+// Otherwise the projection is honest ('none' + sandboxError).
 function projectRunSandbox(policy) {
     if (!policy || policy.mode === 'danger-full-access') {
         return {
@@ -341,7 +345,7 @@ function projectRunSandbox(policy) {
             error: SANDBOX_ERROR_CODES.UNAVAILABLE
         };
     }
-    if (winAcl.probeHelperAvailable()) {
+    if (winAcl.preparedHelperAvailable()) {
         return {
             sandboxMode: policy.mode,
             enforcement: 'partial',
@@ -355,8 +359,53 @@ function projectRunSandbox(policy) {
         backend: 'none',
         unenforced: DANGER_UNENFORCED.slice(),
         error: SANDBOX_ERROR_CODES.UNAVAILABLE,
-        errorMessage: 'Windows 沙箱 helper 不可用'
+        errorMessage: winAcl.canCompileHelper()
+            ? 'Windows 沙箱 helper 尚未准备（将在首次执行命令时编译）'
+            : 'Windows 沙箱 helper 不可用'
     };
+}
+
+// G1: prepare the helper (compile on first use) BEFORE projecting the run
+// header, so the recorded enforcement is the real value (partial only when
+// the helper actually exists). Failure is reported as 'none' + sandboxError
+// and the run_command still fails closed with SANDBOX_UNAVAILABLE.
+function isSandboxPrepared() {
+    return winAcl.preparedHelperAvailable();
+}
+
+async function prepareRunSandbox(policy) {
+    if (!policy || policy.mode === 'danger-full-access' || process.platform !== 'win32') {
+        return projectRunSandbox(policy);
+    }
+    try {
+        await winAcl.ensureHelper();
+    } catch (error) {
+        return {
+            sandboxMode: policy.mode,
+            enforcement: 'none',
+            backend: 'none',
+            unenforced: DANGER_UNENFORCED.slice(),
+            error: error?.code || SANDBOX_ERROR_CODES.UNAVAILABLE,
+            errorMessage: error?.message || 'Windows 沙箱 helper 不可用'
+        };
+    }
+    return projectRunSandbox(policy);
+}
+
+// G2 helper: match one line against a signature. A line matches when, after
+// stripping a leading "error:" / "error: ", it starts with the pattern and
+// the next character is a boundary (end, whitespace, ':', '.', ',', ';', '(', '[').
+// GBK byte patterns are specific enough to match anywhere in the line.
+function lineMatchesDenial(line, signature) {
+    if (!line || !signature || typeof signature.pattern !== 'string' || !signature.pattern) return false;
+    const needle = signature.pattern.toLowerCase();
+    const raw = String(line).toLowerCase();
+    if (/[^\u0000-\u007f]/.test(needle)) return raw.includes(needle);
+    const stripped = raw.replace(/^\s*(?:error:\s*)?/, '').replace(/^\s+/, '');
+    if (!stripped.startsWith(needle)) return false;
+    const rest = stripped.slice(needle.length);
+    if (!rest) return true;
+    return /^[\s:.,;(\[]/.test(rest);
 }
 
 // Classify a finished command outcome into sandbox_denied / runner_error / null.
@@ -383,20 +432,22 @@ function classifySandboxOutcome(result, confineResult) {
     }
     const signatures = confineResult && Array.isArray(confineResult.denialSignatures)
         ? confineResult.denialSignatures : WINDOWS_DENIAL_SIGNATURES;
-    const haystacks = [stderrLatin1];
-    if (exitCode !== 0) haystacks.push(stdoutLatin1);
-    const lowerHaystacks = haystacks.map(text => text.toLowerCase());
-    for (const signature of signatures) {
-        if (!signature || typeof signature.pattern !== 'string' || !signature.pattern) continue;
-        const needle = signature.pattern.toLowerCase();
-        if (lowerHaystacks.some(text => text.includes(needle))) {
-            return {
-                kind: 'sandbox_denied',
-                code: SANDBOX_ERROR_CODES.SANDBOX_DENIED,
-                denialCode: signature.code || 'EACCES',
-                pattern: signature.label || signature.pattern,
-                message: '沙箱拒绝了该操作：写入被限制在工作区内（' + (signature.code || 'EACCES') + '）'
-            };
+    const streams = [stderrLatin1];
+    if (exitCode !== 0) streams.push(stdoutLatin1);
+    for (const stream of streams) {
+        for (const line of String(stream || '').split(/\r?\n/)) {
+            if (!line.trim()) continue;
+            for (const signature of signatures) {
+                if (!lineMatchesDenial(line, signature)) continue;
+                return {
+                    kind: 'sandbox_denied',
+                    code: SANDBOX_ERROR_CODES.SANDBOX_DENIED,
+                    denialCode: signature.code || 'EACCES',
+                    pattern: signature.label || signature.pattern,
+                    evidence: line.trim().slice(0, 300),
+                    message: '沙箱拒绝了该操作：写入被限制在工作区内（' + (signature.code || 'EACCES') + '）'
+                };
+            }
         }
     }
     return null;
@@ -407,6 +458,11 @@ function classifySandboxOutcome(result, confineResult) {
 async function checkWorkspaceSandbox(workspaceRoot) {
     if (process.platform !== 'win32') {
         return { ok: false, code: SANDBOX_ERROR_CODES.UNAVAILABLE, error: '仅支持 Windows' };
+    }
+    // G1/G3: never compile the helper just to inspect; an unprepared helper
+    // means no grant/label of ours exists to check.
+    if (!winAcl.preparedHelperAvailable()) {
+        return { ok: false, code: SANDBOX_ERROR_CODES.UNAVAILABLE, error: 'Windows 沙箱 helper 尚未准备' };
     }
     let root;
     try { root = canonicalDirectory(workspaceRoot, SANDBOX_ERROR_CODES.INVALID_ROOT, 'workspaceRoot'); }
@@ -434,6 +490,11 @@ async function cleanupWorkspaceSandbox(workspaceRoot, extraRoots = []) {
     if (process.platform !== 'win32') {
         return { ok: false, code: SANDBOX_ERROR_CODES.UNAVAILABLE, error: '仅支持 Windows' };
     }
+    // G1/G3: never compile the helper just to clean; an unprepared helper
+    // means no grant/label of ours exists to revoke.
+    if (!winAcl.preparedHelperAvailable()) {
+        return { ok: false, code: SANDBOX_ERROR_CODES.UNAVAILABLE, error: 'Windows 沙箱 helper 尚未准备' };
+    }
     let root;
     try { root = canonicalDirectory(workspaceRoot, SANDBOX_ERROR_CODES.INVALID_ROOT, 'workspaceRoot'); }
     catch (error) { return { ok: false, code: error.code, error: error.message }; }
@@ -456,6 +517,39 @@ async function cleanupWorkspaceSandbox(workspaceRoot, extraRoots = []) {
     };
 }
 
+// G3: bounded sweep used at app quit / maintenance — health-check every
+// registered workspace and clean up residue only where the check fails (a
+// healthy standing grant + Low label is kept; re-granting is idempotent).
+async function sweepWorkspaceSandboxes(roots) {
+    const list = Array.isArray(roots) ? Array.from(new Set(roots.filter(item => typeof item === 'string' && item))) : [];
+    const summary = { checked: 0, healthy: 0, cleaned: 0, failed: 0, results: [] };
+    // G1: never compile the helper just to sweep; an unprepared helper means
+    // there is no grant/label of ours to inspect or clean.
+    if (!winAcl.preparedHelperAvailable()) {
+        return { ...summary, skipped: true, reason: SANDBOX_ERROR_CODES.UNAVAILABLE };
+    }
+    for (const root of list) {
+        const health = await checkWorkspaceSandbox(root);
+        summary.checked += 1;
+        if (health.ok) {
+            summary.healthy += 1;
+            summary.results.push({ root, ok: true, action: 'none' });
+            continue;
+        }
+        // Only a real directory can be cleaned; skip missing roots.
+        let cleanup = { ok: false };
+        try { cleanup = await cleanupWorkspaceSandbox(root); } catch (_) { cleanup = { ok: false }; }
+        if (cleanup.ok) {
+            summary.cleaned += 1;
+            summary.results.push({ root, ok: true, action: 'cleanup' });
+        } else {
+            summary.failed += 1;
+            summary.results.push({ root, ok: false, action: 'failed', error: cleanup.error || health.error || '' });
+        }
+    }
+    return summary;
+}
+
 module.exports = {
     SANDBOX_MODES,
     SANDBOX_ERROR_CODES,
@@ -476,8 +570,12 @@ module.exports = {
     buildWindowsCommandLine,
     confine,
     projectRunSandbox,
+    isSandboxPrepared,
+    prepareRunSandbox,
     classifySandboxOutcome,
+    lineMatchesDenial,
     isSandboxFatalErrorCode,
     checkWorkspaceSandbox,
-    cleanupWorkspaceSandbox
+    cleanupWorkspaceSandbox,
+    sweepWorkspaceSandboxes
 };

@@ -506,7 +506,13 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         if (workspace) {
             try {
                 runSandboxPolicy = sandbox.resolveSandboxPolicy({ mode: sandboxPreset.sandboxMode, workspaceRoot: workspace.path });
-                runSandbox = sandbox.projectRunSandbox(runSandboxPolicy);
+                // G1: the helper is prepared (compiled on first use) before the
+                // run header is written, so the recorded enforcement is the real
+                // value (partial only when the helper actually exists). The fast
+                // path stays synchronous when a verified helper is prepared.
+                runSandbox = sandbox.isSandboxPrepared()
+                    ? sandbox.projectRunSandbox(runSandboxPolicy)
+                    : await sandbox.prepareRunSandbox(runSandboxPolicy);
             } catch (error) {
                 runSandboxPolicy = null;
                 runSandbox = {

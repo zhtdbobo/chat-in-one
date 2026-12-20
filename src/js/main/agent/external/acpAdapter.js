@@ -181,7 +181,9 @@ function createAcpAdapter(options = {}) {
                 id: toolCallId,
                 toolCallId,
                 kind: update && update.kind ? String(update.kind) : 'other',
-                title: update && typeof update.title === 'string' ? update.title : '',
+                // G5: bound untrusted title at ingest so records/UI never
+                // carry an unbounded ACP string (update.title is re-clipped too).
+                title: update && typeof update.title === 'string' ? clip(update.title, MAX_TITLE) : '',
                 rawInput: update && update.rawInput !== undefined ? update.rawInput : {},
                 status: 'pending',
                 output: '',
@@ -193,7 +195,7 @@ function createAcpAdapter(options = {}) {
             emit('agent-tool-call', toolPayload(entry));
             rec({ type: 'tool-call', step: 1, callId: entry.toolCallId, tool: 'acp:tool', source: 'external', title: entry.title, args: entry.rawInput, status: 'pending' });
         } else if (update) {
-            if (typeof update.title === 'string' && update.title) entry.title = update.title;
+            if (typeof update.title === 'string' && update.title) entry.title = clip(update.title, MAX_TITLE);
             if (update.kind) entry.kind = String(update.kind);
             if (update.rawInput !== undefined && update.rawInput !== null) entry.rawInput = update.rawInput;
         }
@@ -233,7 +235,7 @@ function createAcpAdapter(options = {}) {
                 const id = cleanText(update.toolCallId, MAX_ID);
                 if (!id) return true;
                 const entry = ensureToolEntry(id, update);
-                if (typeof update.title === 'string' && update.title) entry.title = update.title;
+                if (typeof update.title === 'string' && update.title) entry.title = clip(update.title, MAX_TITLE);
                 if (update.rawInput !== undefined && update.rawInput !== null) entry.rawInput = update.rawInput;
                 const rawStatus = String(update.status || '').toLowerCase();
                 if (rawStatus === 'completed' || rawStatus === 'failed') {
@@ -344,7 +346,10 @@ function createAcpAdapter(options = {}) {
             return found && typeof found.optionId === 'string' ? found.optionId : null;
         };
         const allowOptionId = optionFor('allow_once');
-        const rejectOptionId = optionFor('reject_once') || optionFor('reject_always');
+        // G6: only one-shot reject_once may be returned; never fall back to
+        // reject_always (a session-wide policy answer). Without reject_once
+        // the request is answered as cancelled.
+        const rejectOptionId = optionFor('reject_once');
         const cancelled = { outcome: { outcome: 'cancelled' } };
         // Fail-closed: no allow_once option offered -> refuse without prompting.
         if (!allowOptionId) {

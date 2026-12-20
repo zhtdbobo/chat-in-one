@@ -124,10 +124,14 @@ function sanitizeProviders(list) {
 
 // Redact known secret strings from error text/logs. Covers raw, URL-encoded,
 // URLSearchParams (+ for spaces) and JSON-escaped variants; longest first.
-function redactSecrets(text, secrets = []) {
+// Default minimum length 4 avoids mangling ordinary words; callers that hold
+// real credentials (MCP, G4) can pass { minLength: 1 }.
+function redactSecrets(text, secrets = [], options = {}) {
     let out = String(text == null ? '' : text);
+    const requestedMin = Number(options && options.minLength);
+    const minLength = Number.isFinite(requestedMin) && requestedMin >= 0 ? Math.floor(requestedMin) : 4;
     const values = Array.from(new Set((Array.isArray(secrets) ? secrets : [secrets]).filter(Boolean).map(String)))
-        .filter(secret => secret.length >= 4);
+        .filter(secret => secret.length >= Math.max(1, minLength));
     if (!values.length || !out) return out;
     const variants = new Set();
     for (const secret of values) {

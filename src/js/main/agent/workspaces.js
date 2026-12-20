@@ -143,6 +143,18 @@ function removeWorkspace(id, options = {}) {
         try { if (chats && movedChatIds.length) store.set('chats', chats); } catch (_) { /* restore best-effort */ }
         return { ok: false, code: 'store_error', error: '移除工作区失败：' + (error?.message || String(error)) };
     }
+    // G3: the workspace is gone from the registry; clean up its standing
+    // sandbox grant / Low label asynchronously (never blocks or fails the
+    // removal; a missing helper is a no-op). The path is taken from the
+    // removed record, never from renderer input.
+    const removedRecord = stored.find(item => item && item.id === id);
+    if (removedRecord && typeof removedRecord.path === 'string' && removedRecord.path) {
+        try {
+            const sandbox = require('./sandbox');
+            Promise.resolve(sandbox.cleanupWorkspaceSandbox(removedRecord.path))
+                .catch(() => { /* cleanup is best-effort */ });
+        } catch (_) { /* sandbox module unavailable */ }
+    }
     return { ok: true, workspaces: listWorkspaces(), movedChatIds, movedCount: movedChatIds.length };
 }
 

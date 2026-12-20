@@ -103,6 +103,17 @@ app.on('before-quit', (event) => {
         } catch (error) {
             console.error('Error cleaning up MCP clients:', error);
         }
+        try {
+            // G3: S4 sandbox sweep — health-check every registered workspace
+            // and clean residue only where the check fails (bounded; an
+            // unprepared helper is a no-op).
+            const sandbox = require('./src/js/main/agent/sandbox');
+            const workspaces = require('./src/js/main/agent/workspaces');
+            const roots = workspaces.listWorkspaces().map(item => item && item.path).filter(Boolean);
+            if (roots.length) await boundedStep(sandbox.sweepWorkspaceSandboxes(roots), 500);
+        } catch (error) {
+            console.error('Error sweeping sandbox residue:', error);
+        }
     })();
     return cleanup.finally(() => {
         quitCleanupPhase = 'ready';

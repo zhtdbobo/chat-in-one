@@ -215,20 +215,39 @@ function isFresh(exe, source) {
     return verifyHelperIntegrity(exe, source).ok;
 }
 
-// Cheap synchronous availability probe for the run-level projection (no
-// compile, no await): source exists and either a fresh exe or csc is present.
-function probeHelperAvailable() {
-    if (process.platform !== 'win32') return false;
+// G1: separate "prepared" (a verified helper exists right now) from
+// "compilable" (source + csc present, but a compile can still fail). Only
+// "prepared" may be used as a claim of current enforcement.
+function helperAvailability() {
+    if (process.platform !== 'win32') return { prepared: false, compilable: false, overridden: false };
     try {
         const override = resolveOverride();
-        if (override) return fs.existsSync(override);
+        if (override) {
+            // An explicit override is authoritative: no silent fallback to csc.
+            return { prepared: fs.existsSync(override), compilable: false, overridden: true };
+        }
         const source = helperSourcePath();
-        if (!fs.existsSync(source)) return false;
-        if (isFresh(helperExePath(), source)) return true;
-        return !!findCsc();
+        if (!fs.existsSync(source)) return { prepared: false, compilable: false, overridden: false };
+        const prepared = verifyHelperIntegrity(helperExePath(), source).ok;
+        return { prepared, compilable: !!findCsc(), overridden: false };
     } catch (_) {
-        return false;
+        return { prepared: false, compilable: false, overridden: false };
     }
+}
+
+function preparedHelperAvailable() {
+    return helperAvailability().prepared;
+}
+
+function canCompileHelper() {
+    return helperAvailability().compilable;
+}
+
+// Back-compat name: true when a verified helper exists OR one could be
+// compiled (projection only; never a claim of current enforcement).
+function probeHelperAvailable() {
+    const availability = helperAvailability();
+    return availability.prepared || availability.compilable;
 }
 
 // Resolve (and if needed compile) the helper executable. Cached per process.
@@ -273,6 +292,9 @@ module.exports = {
     envOverrideAllowed,
     resolveOverride,
     ensureHelper,
+    helperAvailability,
+    preparedHelperAvailable,
+    canCompileHelper,
     probeHelperAvailable,
     runHelper,
     resetHelperCacheForTests
