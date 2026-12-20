@@ -1382,6 +1382,13 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         const sandboxMode = runSandbox.sandboxMode;
         const sandboxEnforcement = runSandbox.enforcement;
         noTools = data.noTools === true;
+        // v2.4 C: subagent settings are needed before run-start so the parent
+        // status line can show the concurrency denominator. When disabled the
+        // event stays byte-for-byte identical to v2.3.0.
+        const subagentSettings = settings.subagents && typeof settings.subagents === 'object'
+            ? settings.subagents
+            : { enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60 };
+        const subagentsEnabled = subagentSettings.enabled === true;
         run = runStore.createRun({
             chatId, requestId, providerId, modelName,
             workspace: workspace ? { id: workspace.id, name: workspace.name, path: workspace.path } : null,
@@ -1418,6 +1425,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             sandboxUnenforced: runSandbox.unenforced,
             permissionModeGrantId,
             permissionModeConfirmedAt,
+            ...(subagentsEnabled ? { subagents: { maxConcurrent: subagentSettings.maxConcurrent, maxDepth: subagentSettings.maxDepth } } : {}),
             ...(noTools ? { noTools: true } : {}),
             ...(continueFromRunId ? { continuationOf: continueFromRunId } : {})
         });
@@ -1514,10 +1522,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         // v2.4 B (AC-5): delegation tools are injected only when the feature is
         // enabled, the run is a builtin run below the depth limit and tools are
         // offered. Default (disabled) leaves every existing tool list unchanged.
-        const subagentSettings = settings.subagents && typeof settings.subagents === 'object'
-            ? settings.subagents
-            : { enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60 };
-        const delegationAllowed = subagentSettings.enabled === true && !noTools && (data.backend == null || data.backend === '' || data.backend === 'builtin');
+        const delegationAllowed = subagentsEnabled && !noTools && (data.backend == null || data.backend === '' || data.backend === 'builtin');
         // noTools (workspaceSkipped "仅对话") -> no tool schemas and no Agent guidance.
         const systemContent = noTools ? String(systemPrompt ?? '')
             : context.buildSystemContent({ systemPrompt, agentsMd, subagentGuidance: delegationAllowed });
@@ -1642,7 +1647,8 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                     reply, systemPrompt, agentsMd, enableThinking, temperature, top_p,
                     max_tokens, maxTokenParameter, resolvedModelInfo, modelEchoReasoning,
                     reasoningEffort, validContextWindow, explicitMaxTokens, maxResultChars,
-                    modelSupportStore, endpoint, apiKey: resolvedApiKey, mcpBridgeDefinitions
+                    modelSupportStore, endpoint, apiKey: resolvedApiKey, mcpBridgeDefinitions,
+                    rootRequestId: requestId
                 },
                 buildToolSchemas: buildToolSchemasFor,
                 runChildLoop: runAgentLoop

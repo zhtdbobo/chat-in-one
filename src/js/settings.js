@@ -446,6 +446,61 @@ function detectModelCapabilities(modelId, modelObj = {}) {
 let tempProviders = [];
 let currentProviderIndex = -1;
 
+// v2.4 C: subagent settings UI. The five fields map to settings.agent.subagents
+// (A-phase whitelist: enabled / maxConcurrent / maxDepth / subagentMaxSteps /
+// subagentToolCallBudget). Off = disabled number inputs (values kept).
+const DEFAULT_SUBAGENT_SETTINGS_UI = Object.freeze({
+    enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60
+});
+
+function normalizeSubagentSettingsUi(raw) {
+    const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const clamp = (value, min, max, fallback) => {
+        const number = Number(value);
+        if (!Number.isFinite(number)) return fallback;
+        return Math.min(max, Math.max(min, Math.round(number)));
+    };
+    return {
+        enabled: source.enabled === true,
+        maxConcurrent: clamp(source.maxConcurrent, 1, 4, DEFAULT_SUBAGENT_SETTINGS_UI.maxConcurrent),
+        maxDepth: clamp(source.maxDepth, 1, 2, DEFAULT_SUBAGENT_SETTINGS_UI.maxDepth),
+        subagentMaxSteps: clamp(source.subagentMaxSteps, 1, 50, DEFAULT_SUBAGENT_SETTINGS_UI.subagentMaxSteps),
+        subagentToolCallBudget: clamp(source.subagentToolCallBudget, 1, 200, DEFAULT_SUBAGENT_SETTINGS_UI.subagentToolCallBudget)
+    };
+}
+
+function syncSubagentSettingsUi(raw) {
+    bindSubagentSettingsUi();
+    const subagents = normalizeSubagentSettingsUi(raw);
+    const toggle = document.getElementById('agent-subagents-enabled');
+    if (toggle) toggle.checked = subagents.enabled;
+    const fields = [
+        ['agent-subagents-max-concurrent', 'maxConcurrent'],
+        ['agent-subagents-max-depth', 'maxDepth'],
+        ['agent-subagents-max-steps', 'subagentMaxSteps'],
+        ['agent-subagents-tool-budget', 'subagentToolCallBudget']
+    ];
+    for (const [id, key] of fields) {
+        const input = document.getElementById(id);
+        if (!input) continue;
+        input.value = String(subagents[key]);
+        input.disabled = !subagents.enabled;
+    }
+}
+
+function bindSubagentSettingsUi() {
+    const toggle = document.getElementById('agent-subagents-enabled');
+    if (!toggle || toggle.__agentSubagentBound) return;
+    toggle.__agentSubagentBound = true;
+    toggle.addEventListener('change', () => {
+        const fields = ['agent-subagents-max-concurrent', 'agent-subagents-max-depth', 'agent-subagents-max-steps', 'agent-subagents-tool-budget'];
+        for (const id of fields) {
+            const input = document.getElementById(id);
+            if (input) input.disabled = !toggle.checked;
+        }
+    });
+}
+
 function openSettings() {
     if (typeof closeAllModals === 'function') closeAllModals();
 
@@ -464,6 +519,7 @@ function openSettings() {
             const retryMax = state.settings.agent && state.settings.agent.llmRetryMax;
             agentLlmRetryEl.value = String(Number.isFinite(Number(retryMax)) ? Number(retryMax) : 2);
         }
+        syncSubagentSettingsUi(state.settings.agent && state.settings.agent.subagents);
     if (typeof initMCPSettings === 'function') {
         initMCPSettings();
     }
@@ -1349,6 +1405,32 @@ async function handleSettingsSave(e) {
     if (agentLlmRetryMax != null) {
         const currentAgent = newSettings.agent && typeof newSettings.agent === 'object' ? newSettings.agent : {};
         newSettings.agent = { ...currentAgent, llmRetryMax: agentLlmRetryMax };
+    }
+    // v2.4 C: subagent settings (5 whitelisted fields; clamped in main process).
+    const subagentToggle = document.getElementById('agent-subagents-enabled');
+    const subagentInputs = [
+        ['agent-subagents-max-concurrent', 'maxConcurrent', 1, 4, '子 Agent 并发上限必须是 1 到 4 的整数。'],
+        ['agent-subagents-max-depth', 'maxDepth', 1, 2, '子 Agent 深度上限必须是 1 到 2 的整数。'],
+        ['agent-subagents-max-steps', 'subagentMaxSteps', 1, 50, '子 Agent 步数上限必须是 1 到 50 的整数。'],
+        ['agent-subagents-tool-budget', 'subagentToolCallBudget', 1, 200, '子 Agent 工具调用上限必须是 1 到 200 的整数。']
+    ];
+    if (subagentToggle || subagentInputs.some(([id]) => document.getElementById(id))) {
+        const currentSubagents = normalizeSubagentSettingsUi(
+            state.settings.agent && state.settings.agent.subagents);
+        const nextSubagents = { ...currentSubagents, enabled: !!(subagentToggle && subagentToggle.checked) };
+        for (const [id, key, min, max, message] of subagentInputs) {
+            const input = document.getElementById(id);
+            if (!input) continue;
+            const raw = String(input.value || '').trim();
+            const parsed = Number(raw);
+            if (!raw || !Number.isInteger(parsed) || parsed < min || parsed > max) {
+                showNotification(message, 'error');
+                return;
+            }
+            nextSubagents[key] = parsed;
+        }
+        const currentAgent = newSettings.agent && typeof newSettings.agent === 'object' ? newSettings.agent : {};
+        newSettings.agent = { ...currentAgent, subagents: nextSubagents };
     }
 
     const saveResult = await window.api.saveSettings(newSettings);

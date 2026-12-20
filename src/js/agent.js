@@ -921,7 +921,9 @@ const Agent = {
             steps: [], stepEnds: {}, toolCalls: {}, toolOrder: [],
             notices: [], limit: null, agentsMd: null, approvals: {},
             phase: '正在准备', serverSummary: null, seq: 0, todos: null,
-            stepTextBuffers: {}, finalStepText: null, paused: null
+            stepTextBuffers: {}, finalStepText: null, paused: null,
+            // v2.4 C: subagent cards (ordered by first arrival, keyed by subagentId).
+            subagents: [], subagentMaxConcurrent: null
         };
     },
 
@@ -947,6 +949,19 @@ const Agent = {
         }
         if (agent.maxSteps) parts.push('步骤 ' + Math.min(agent.currentStep || 1, agent.maxSteps) + '/' + agent.maxSteps);
         const calls = agent.toolOrder.map(id => agent.toolCalls[id]).filter(Boolean);
+        // v2.4 C: subagent status line (same priority as renderAgentStatus).
+        const subagents = Array.isArray(agent.subagents) ? agent.subagents : [];
+        const awaitingSub = subagents.filter(item => item && item.status === 'awaiting_approval');
+        const activeSub = subagents.filter(item => item && (item.status === 'running' || item.status === 'pending'));
+        let subagentPhase = '';
+        if (awaitingSub.length) {
+            const first = awaitingSub[0];
+            subagentPhase = '等待审批（子 Agent「' + (first.name || '子 Agent') + '」' + (awaitingSub.length > 1 ? ' 等 ' + awaitingSub.length + ' 个' : '') + '）';
+        } else if (activeSub.length) {
+            const limit = Number(agent.subagentMaxConcurrent) > 0 ? Math.floor(Number(agent.subagentMaxConcurrent)) : null;
+            const runningCount = subagents.filter(item => item && ['running', 'pending', 'awaiting_approval'].includes(item.status)).length;
+            subagentPhase = '正在等待子 Agent（' + runningCount + (limit ? '/' + limit : '') + ' 运行中）';
+        }
         if (calls.length) {
             const waiting = calls.filter(call => call.status === 'awaiting_approval').length;
             const running = calls.filter(call => call.status === 'running' || call.status === 'pending').length;
@@ -955,7 +970,10 @@ const Agent = {
             if (waiting) {
                 const call = calls.find(item => item.status === 'awaiting_approval');
                 parts.push('等待确认：' + (call?.title || call?.tool || '工具'));
-            } else if (running) parts.push('正在执行工具 (' + finished + '/' + calls.length + ')');
+            } else if (subagentPhase) parts.push(subagentPhase);
+            else if (running) parts.push('正在执行工具 (' + finished + '/' + calls.length + ')');
+        } else if (subagentPhase) {
+            parts.push(subagentPhase);
         }
         return parts.join(' · ');
     },
@@ -977,6 +995,10 @@ const Agent = {
                 agent.continuationOf = data.continuationOf || null;
                 agent.workspace = data.workspace || null;
                 if (data.permissionMode) agent.permissionMode = data.permissionMode;
+                if (data.subagents && typeof data.subagents === 'object') {
+                    const limit = Number(data.subagents.maxConcurrent);
+                    agent.subagentMaxConcurrent = Number.isInteger(limit) && limit > 0 ? limit : null;
+                }
                 // v2.2 M1: external runs have no model step budget (maxSteps null).
                 if (data.backend && data.backend !== 'builtin') {
                     agent.backend = data.backend;
@@ -1116,7 +1138,108 @@ const Agent = {
             }
             case 'agent-limit':
                 agent.limit = { kind: data.kind || 'max_steps', limit: data.limit ?? null };
+                if (data.scope === 'subagent' && data.subagentId) {
+                    const target = (agent.subagents || []).find(item => item.subagentId === data.subagentId);
+                    if (target) target.limitKind = data.kind || 'max_steps';
+                }
                 break;
+            case 'agent-subagent-start': {
+                // v2.4 C: subagent card state. Untrusted strings are bounded here;
+                // rendering always uses textContent.
+                const subagentId = typeof data.subagentId === 'string' ? data.subagentId.slice(0, 80) : '';
+                if (!subagentId) break;
+                const existing = (agent.subagents || []).find(item => item.subagentId === subagentId);
+                if (existing) break;
+                if (!Array.isArray(agent.subagents)) agent.subagents = [];
+                agent.subagents.push({
+                    subagentId,
+                    name: typeof data.name === 'string' ? data.name.slice(0, 80) : '',
+                    depth: Number.isInteger(Number(data.depth)) ? Math.max(0, Math.min(16, Number(data.depth))) : 1,
+                    task: typeof data.task === 'string' ? data.task.slice(0, 500) : '',
+                    permissionMode: ['readonly', 'standard'].includes(data.permissionMode) ? data.permissionMode : 'standard',
+                    permissionTightened: data.permissionTightened === true,
+                    parentPermissionMode: typeof data.parentPermissionMode === 'string' ? data.parentPermissionMode.slice(0, 20) : '',
+                    maxSteps: Number(data.maxSteps) > 0 ? Math.floor(Number(data.maxSteps)) : null,
+                    workspace: data.workspace && typeof data.workspace === 'object'
+                        ? { name: typeof data.workspace.name === 'string' ? data.workspace.name.slice(0, 80) : '' } : null,
+                    runId: typeof data.runId === 'string' ? data.runId.slice(0, 80) : null,
+                    status: 'pending',
+                    stopReason: '',
+                    step: 0,
+                    phase: '',
+                    lastToolTitle: '',
+                    durationMs: 0,
+                    usage: { total_tokens: 0 },
+                    outputPreview: '',
+                    output: '',
+                    truncated: false,
+                    diagnostic: ''
+                });
+                break;
+            }
+            case 'agent-subagent-update': {
+                const subagentId = typeof data.subagentId === 'string' ? data.subagentId.slice(0, 80) : '';
+                if (!subagentId) break;
+                const target = (agent.subagents || []).find(item => item.subagentId === subagentId);
+                if (!target) break;
+                const allowed = ['pending', 'running', 'awaiting_approval', 'cancelled'];
+                if (allowed.includes(data.status)) target.status = data.status;
+                if (Number(data.step) >= 0) target.step = Math.floor(Number(data.step));
+                if (Number(data.maxSteps) > 0) target.maxSteps = Math.floor(Number(data.maxSteps));
+                if (typeof data.phase === 'string') target.phase = data.phase.slice(0, 60);
+                if (typeof data.lastToolTitle === 'string') target.lastToolTitle = data.lastToolTitle.slice(0, 80);
+                if (data.usage && typeof data.usage === 'object') {
+                    target.usage = {
+                        prompt_tokens: Number(data.usage.prompt_tokens) || 0,
+                        completion_tokens: Number(data.usage.completion_tokens) || 0,
+                        total_tokens: Number(data.usage.total_tokens) || 0
+                    };
+                }
+                if (Number.isFinite(Number(data.durationMs)) && Number(data.durationMs) >= 0) {
+                    target.durationMs = Number(data.durationMs);
+                }
+                break;
+            }
+            case 'agent-subagent-end': {
+                const subagentId = typeof data.subagentId === 'string' ? data.subagentId.slice(0, 80) : '';
+                if (!subagentId) break;
+                let target = (agent.subagents || []).find(item => item.subagentId === subagentId);
+                if (!target) {
+                    // A terminal event without a start (dropped/ordered) still
+                    // shows a bounded card instead of silently disappearing.
+                    if (!Array.isArray(agent.subagents)) agent.subagents = [];
+                    target = {
+                        subagentId,
+                        name: typeof data.name === 'string' ? data.name.slice(0, 80) : '',
+                        depth: Number.isInteger(Number(data.depth)) ? Math.max(0, Math.min(16, Number(data.depth))) : 1,
+                        task: '', permissionMode: 'standard', permissionTightened: false, parentPermissionMode: '',
+                        maxSteps: null, workspace: null, runId: null, step: 0, phase: '', lastToolTitle: '',
+                        usage: { total_tokens: 0 }, outputPreview: '', output: '', truncated: false, diagnostic: ''
+                    };
+                    agent.subagents.push(target);
+                }
+                if (typeof data.runId === 'string' && data.runId) target.runId = data.runId.slice(0, 80);
+                if (typeof data.name === 'string' && data.name) target.name = data.name.slice(0, 80);
+                if (typeof data.stopReason === 'string') target.stopReason = data.stopReason.slice(0, 40);
+                if (typeof data.status === 'string') target.status = data.status.slice(0, 40);
+                if (Number.isFinite(Number(data.durationMs)) && Number(data.durationMs) >= 0) {
+                    target.durationMs = Number(data.durationMs);
+                }
+                if (data.usage && typeof data.usage === 'object') {
+                    target.usage = {
+                        prompt_tokens: Number(data.usage.prompt_tokens) || 0,
+                        completion_tokens: Number(data.usage.completion_tokens) || 0,
+                        total_tokens: Number(data.usage.total_tokens) || 0
+                    };
+                }
+                if (typeof data.outputPreview === 'string') target.outputPreview = data.outputPreview.slice(0, 200);
+                if (typeof data.output === 'string') target.output = data.output.slice(0, 2000);
+                if (typeof data.outputChars === 'number') target.outputChars = data.outputChars;
+                if (data.truncated === true) target.truncated = true;
+                if (typeof data.diagnostic === 'string') target.diagnostic = data.diagnostic.slice(0, 500);
+                if (typeof data.errorCode === 'string') target.errorCode = data.errorCode.slice(0, 60);
+                break;
+            }
             default:
                 return; // forward-compatible: ignore unknown event types
         }
@@ -1723,6 +1846,8 @@ const Agent = {
         const status = data.agentStatus
             || (data.cancelled ? 'cancelled' : (data.error ? 'error' : 'completed'));
         const todos = this.boundTodoSummary(agent.todos);
+        // v2.4 C: message.agent.subagents (bounded to ≤4KB, compact fields).
+        const subagents = this.boundSubagentSummary(agent.subagents);
     const summary = {
         ...(data.agentRunId || agent.runId ? { runId: data.agentRunId || agent.runId } : {}),
         status,
@@ -1730,6 +1855,7 @@ const Agent = {
         toolCallCount,
         ...(data.permissionMode || agent.permissionMode ? { permissionMode: data.permissionMode || agent.permissionMode } : {}),
         ...(todos ? { todos } : {}),
+        ...(subagents ? { subagents } : {}),
         steps
     };
         if (data.usageTotal) summary.usageTotal = data.usageTotal;
@@ -1830,6 +1956,49 @@ const Agent = {
             out.items[0].text = out.items[0].text.slice(0, Math.floor(out.items[0].text.length / 2));
         }
         return out;
+    },
+
+    // v2.4 C: message.agent.subagents is bounded to ≤4KB. The full child run
+    // stays in the child JSONL; this compact copy is what chats/export hold.
+    boundSubagentSummary(subagents) {
+        if (!Array.isArray(subagents)) return null;
+        const items = [];
+        for (const item of subagents) {
+            if (!item || typeof item !== 'object') continue;
+            const subagentId = String(item.subagentId || '').slice(0, 80);
+            if (!subagentId) continue;
+            const usage = item.usage && typeof item.usage === 'object' ? item.usage : {};
+            items.push({
+                subagentId,
+                name: String(item.name || '').slice(0, 80),
+                depth: Number.isInteger(Number(item.depth)) ? Math.max(0, Math.min(16, Number(item.depth))) : 1,
+                status: String(item.status || 'completed').slice(0, 40),
+                ...(item.stopReason ? { stopReason: String(item.stopReason).slice(0, 40) } : {}),
+                task: String(item.task || '').slice(0, 500),
+                durationMs: Number.isFinite(Number(item.durationMs)) ? Math.max(0, Number(item.durationMs)) : 0,
+                usage: { total_tokens: Number(usage.total_tokens) || 0 },
+                outputPreview: String(item.outputPreview || '').slice(0, 200),
+                truncated: item.truncated === true,
+                ...(item.runId ? { runId: String(item.runId).slice(0, 80) } : {}),
+                ...(item.diagnostic ? { diagnostic: String(item.diagnostic).slice(0, 500) } : {}),
+                ...(item.permissionMode ? { permissionMode: String(item.permissionMode).slice(0, 20) } : {}),
+                ...(item.permissionTightened === true ? { permissionTightened: true } : {}),
+                ...(item.parentPermissionMode ? { parentPermissionMode: String(item.parentPermissionMode).slice(0, 20) } : {})
+            });
+        }
+        if (!items.length) return null;
+        while (this.summaryBytes(items) > 4096) {
+            if (items.length > 1) { items.pop(); continue; }
+            const only = items[0];
+            if (only.outputPreview && only.outputPreview.length > 1) {
+                only.outputPreview = only.outputPreview.slice(0, Math.floor(only.outputPreview.length / 2));
+                continue;
+            }
+            if (only.diagnostic) { delete only.diagnostic; continue; }
+            if (only.task && only.task.length > 1) { only.task = only.task.slice(0, Math.floor(only.task.length / 2)); continue; }
+            break;
+        }
+        return items;
     },
 };
 

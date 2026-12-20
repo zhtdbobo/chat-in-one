@@ -540,6 +540,36 @@
                                 <input type="number" id="agent-llm-retry-max" min="0" max="5" step="1" value="2">
                                 <p style="color: var(--text-muted); font-size: 12px; margin-top: 4px;">仅在本次尝试尚未产生可见输出时重试（限流/服务端错误/超时/网络/空响应）；默认 2 次。</p>
                             </div>
+                            <!-- v2.4 C: subagent settings (default off; off = v2.3.0 behaviour) -->
+                            <div class="agent-subagents-settings" id="agent-subagents-settings">
+                                <div class="settings-section-title" style="margin-top: 24px;">子智能体</div>
+                                <div class="form-group">
+                                    <label class="agent-subagents-toggle-label" for="agent-subagents-enabled">
+                                        <input type="checkbox" id="agent-subagents-enabled" aria-describedby="agent-subagents-hint" style="width: 16px; height: 16px; flex-shrink: 0;">
+                                        <span>启用子智能体（子 Agent）</span>
+                                    </label>
+                                    <p id="agent-subagents-hint" class="agent-subagents-hint">开启后模型可把独立子任务委派给子 Agent，会额外消耗 token；默认关闭。关闭时完全等同 v2.3.0，无委派工具与子 Agent 界面。</p>
+                                </div>
+                                <div class="form-group">
+                                    <label for="agent-subagents-max-concurrent">子 Agent 并发上限（1–4）</label>
+                                    <input type="number" id="agent-subagents-max-concurrent" min="1" max="4" step="1" value="2">
+                                    <p class="agent-subagents-hint">同一任务内同时运行的子 Agent 数，默认 2；超限直接拒绝，不排队。</p>
+                                </div>
+                                <div class="form-group">
+                                    <label for="agent-subagents-max-depth">子 Agent 深度上限（1–2）</label>
+                                    <input type="number" id="agent-subagents-max-depth" min="1" max="2" step="1" value="1">
+                                    <p class="agent-subagents-hint">1 = 只允许一层子 Agent；2 = 允许子 Agent 再委派。默认 1。</p>
+                                </div>
+                                <div class="form-group">
+                                    <label for="agent-subagents-max-steps">子 Agent 步数上限（1–50）</label>
+                                    <input type="number" id="agent-subagents-max-steps" min="1" max="50" step="1" value="12">
+                                </div>
+                                <div class="form-group">
+                                    <label for="agent-subagents-tool-budget">子 Agent 工具调用上限（1–200）</label>
+                                    <input type="number" id="agent-subagents-tool-budget" min="1" max="200" step="1" value="60">
+                                </div>
+                                <p class="agent-subagents-hint" id="agent-subagents-token-note">子 Agent 的 token 预算默认取父剩余预算的 50%；子 Agent 用量计入父 run 的用量汇总。</p>
+                            </div>
                         </div>
 
                         <!-- Providers Tab -->
@@ -642,6 +672,7 @@
                             <div id="external-engine-list" class="external-engine-list"></div>
                             <p class="external-engine-note">外部模式暂不支持全自动权限；工具与审批由外部引擎自行管理，本客户端不展示其步骤与审批。</p>
                             <p class="external-engine-note">外部引擎对话不支持「继续执行」（无断点续跑）；中断后请直接发送新消息，由外部引擎在同一会话中继续。外部模式下按对话 MCP 选择器隐藏（外部引擎使用其自身工具配置）。</p>
+                            <p class="external-engine-note">外部引擎使用自身的 multi-agent 能力，本客户端不为其注入子 Agent，也不显示子 Agent 卡片。</p>
                         </div>
 
                     </form>

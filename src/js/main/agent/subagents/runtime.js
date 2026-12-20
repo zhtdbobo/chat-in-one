@@ -24,6 +24,10 @@ const textBudget = require('../../../textBudget');
 const DEFAULT_MAX_SUBAGENTS_PER_ROOT = 4;
 const TASK_EVENT_PREVIEW_CHARS = 500;
 const OUTPUT_PREVIEW_CHARS = 200;
+// v2.4 C: expanded result preview carried by the end event (the bounded summary
+// keeps the ≤200 char outputPreview).
+const OUTPUT_EVENT_PREVIEW_CHARS = 2000;
+const UPDATE_THROTTLE_MS = 200;
 
     function previewText(value, limit) {
     const text = typeof value === 'string' ? value : String(value == null ? '' : value);
@@ -76,12 +80,19 @@ function createDelegationRuntime(host = {}) {
 
     // Child approval events are the only child events that reach the renderer;
     // everything else (text, steps, tool cards) stays in the child run JSONL.
-    function createChildReply(childRequestId, subagentMeta) {
+    const rootRequestId = shared.rootRequestId || host.requestId || '';
+    function createChildReply(childRequestId, subagentMeta, rootRequestId) {
         return (channel, payload = {}) => {
             if (channel !== 'agent-event') return;
             const type = payload && payload.type;
-            if (type !== 'agent-approval-request' && type !== 'agent-approval-resolved') return;
             if (typeof shared.reply !== 'function') return;
+            // v2.4 C: nested delegation events (grandchild start/update/end)
+            // belong to the root timeline; forward them with the root requestId.
+            if (typeof type === 'string' && type.startsWith('agent-subagent-')) {
+                shared.reply('agent-event', { ...payload, requestId: rootRequestId || childRequestId });
+                return;
+            }
+            if (type !== 'agent-approval-request' && type !== 'agent-approval-resolved') return;
             shared.reply('agent-event', {
                 ...payload,
                 requestId: childRequestId,
@@ -240,7 +251,7 @@ function createDelegationRuntime(host = {}) {
             });
         }
         const childEmitter = createAgentEmitter(
-            createChildReply(childRequestId, subagentMeta),
+            createChildReply(childRequestId, subagentMeta, rootRequestId),
             {
                 chatId: host.chatId, requestId: childRequestId, providerId: host.providerId, modelName: host.modelName,
                 subagentId: node.subagentId, parentRunId, depth: childDepth
@@ -248,6 +259,83 @@ function createDelegationRuntime(host = {}) {
         );
         if (childDelegation) childDelegation._setEmitter(childEmitter);
         childCtx.emitter = childEmitter;
+
+        // v2.4 C: parent-timeline progress updates (throttled ≥200ms). Only
+        // bounded summary fields leave the child run; text/tool cards/todos
+        // stay in the child JSONL.
+        let updateEnded = false;
+        let updateTimer = null;
+        let pendingUpdate = null;
+        let lastUpdateAt = 0;
+        let updateStatus = 'running';
+        let updatePhase = '正在准备';
+        let updateStep = 0;
+        let updateLastTool = '';
+        const updateUsage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+        const sendUpdate = payload => {
+            lastUpdateAt = Date.now();
+            try { if (currentEmitter) currentEmitter.emit('agent-subagent-update', payload); } catch (_) { /* display only */ }
+        };
+        const flushUpdate = () => {
+            updateTimer = null;
+            if (!pendingUpdate || updateEnded) return;
+            const payload = pendingUpdate;
+            pendingUpdate = null;
+            sendUpdate(payload);
+        };
+        const queueUpdate = (patch = {}) => {
+            if (updateEnded) return;
+            pendingUpdate = {
+                subagentId: node.subagentId, parentRunId, rootRunId, name: node.name, depth: childDepth,
+                status: updateStatus, step: updateStep, maxSteps: childMaxSteps, phase: updatePhase,
+                ...(updateLastTool ? { lastToolTitle: updateLastTool } : {}),
+                usage: { ...updateUsage },
+                durationMs: Date.now() - startedAt,
+                ...patch
+            };
+            const wait = lastUpdateAt + UPDATE_THROTTLE_MS - Date.now();
+            if (wait <= 0) {
+                if (updateTimer) { clearTimeout(updateTimer); updateTimer = null; }
+                flushUpdate();
+            } else if (!updateTimer) {
+                updateTimer = setTimeout(flushUpdate, wait);
+                if (typeof updateTimer.unref === 'function') updateTimer.unref();
+            }
+        };
+        const rawChildEmit = childEmitter.emit;
+        childEmitter.emit = function wrappedChildEmit(channel, data = {}) {
+            const result = rawChildEmit.call(this, channel, data);
+            try {
+                if (channel === 'agent-step-start') {
+                    updateStep = Number(data.step) || updateStep || 1;
+                    updatePhase = '正在请求模型';
+                    updateStatus = updateStatus === 'awaiting_approval' ? 'awaiting_approval' : 'running';
+                    queueUpdate();
+                } else if (channel === 'agent-tool-call' || channel === 'agent-tool-start') {
+                    updateLastTool = String(data.title || data.tool || '').slice(0, 80);
+                    updatePhase = '正在执行工具';
+                    updateStatus = 'running';
+                    queueUpdate({ step: Number(data.step) || updateStep });
+                } else if (channel === 'agent-approval-request') {
+                    updateStatus = 'awaiting_approval';
+                    updatePhase = '等待审批';
+                    queueUpdate({ step: Number(data.step) || updateStep });
+                } else if (channel === 'agent-approval-resolved') {
+                    updateStatus = 'running';
+                    updatePhase = '正在执行工具';
+                    queueUpdate();
+                } else if (channel === 'agent-step-end') {
+                    if (data.usage && typeof data.usage === 'object') {
+                        updateUsage.prompt_tokens += Number(data.usage.prompt_tokens) || 0;
+                        updateUsage.completion_tokens += Number(data.usage.completion_tokens) || 0;
+                        updateUsage.total_tokens += Number(data.usage.total_tokens) || 0;
+                    }
+                    updatePhase = '正在等待下一步';
+                    queueUpdate({ step: Number(data.step) || updateStep, durationMs: Number(data.durationMs) >= 0 ? Number(data.durationMs) : undefined });
+                }
+            } catch (_) { /* progress updates are display-only */ }
+            return result;
+        };
 
         const childExtraTools = [
             ...(Array.isArray(shared.mcpBridgeDefinitions) ? shared.mcpBridgeDefinitions : []),
@@ -267,6 +355,7 @@ function createDelegationRuntime(host = {}) {
         childCtx.toolSchemas = childSchemas;
         childCtx.toolSchemaTokens = textBudget.estimateToolSchemas(childSchemas);
 
+        queueUpdate({ status: 'running', step: 0, phase: '正在准备' });
         let driverResult = null;
         let caughtError = null;
         try {
@@ -275,6 +364,11 @@ function createDelegationRuntime(host = {}) {
             caughtError = error;
         }
         try { node.controller.signal.removeEventListener('abort', onChildAbort); } catch (_) {}
+        // Stop progress updates before the terminal event: an update must never
+        // arrive after agent-subagent-end.
+        updateEnded = true;
+        if (updateTimer) { clearTimeout(updateTimer); updateTimer = null; }
+        pendingUpdate = null;
 
         const aborted = node.controller.signal.aborted || (caughtError && caughtError.name === 'AbortError');
         const terminalStatus = aborted ? 'cancelled'
@@ -337,6 +431,7 @@ function createDelegationRuntime(host = {}) {
             stopReason: built.stopReason, status: runStatus,
             durationMs: built.durationMs, usage: built.usage,
             outputPreview: previewText(built.output, OUTPUT_PREVIEW_CHARS),
+            output: previewText(built.output, OUTPUT_EVENT_PREVIEW_CHARS),
             outputChars: built.output.length, truncated: built.truncated === true,
             ...(built.diagnostic ? { diagnostic: built.diagnostic } : {}),
             ...(built.error ? { errorCode: built.error.code } : {})

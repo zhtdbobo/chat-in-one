@@ -60,6 +60,25 @@ const AGENT_RUN_META = Object.freeze({
     needs_user: { label: '已暂停', icon: 'ph-hand' }
 });
 
+// v2.4 C: subagent card status matrix (9 states, spec §2.1).
+const AGENT_SUBAGENT_STATUS_META = Object.freeze({
+    pending: { label: '等待启动', icon: 'ph-clock', spin: false },
+    running: { label: '运行中', icon: 'ph-spinner', spin: true },
+    awaiting_approval: { label: '等待审批', icon: 'ph-hand', spin: false },
+    completed: { label: '已完成', icon: 'ph-check-circle', spin: false },
+    error: { label: '执行出错', icon: 'ph-x-circle', spin: false },
+    cancelled: { label: '已停止', icon: 'ph-stop-circle', spin: false },
+    interrupted: { label: '已中断', icon: 'ph-warning', spin: false },
+    max_steps: { label: '已达步数上限', icon: 'ph-warning', spin: false },
+    budget_exceeded: { label: '超出预算', icon: 'ph-warning', spin: false }
+});
+const AGENT_SUBAGENT_STOP_REASON_LABELS = Object.freeze({
+    completed: '已完成', max_steps: '已达步数上限', budget_exceeded: '超出预算',
+    cancelled: '已停止', interrupted: '已中断', error: '执行出错'
+});
+const AGENT_SUBAGENT_TASK_SUMMARY_CHARS = 60;
+const AGENT_SUBAGENT_OUTPUT_PREVIEW_CHARS = 2000;
+
 const AGENT_RISK_META = Object.freeze({
     write: { label: '修改文件', icon: 'ph-pencil-simple' },
     command: { label: '执行命令', icon: 'ph-terminal-window' },
@@ -466,6 +485,10 @@ const AgentUi = {
         const awaiting = calls.filter(call => call.status === 'awaiting_approval');
         const runningCalls = calls.filter(call => call.status === 'running' || call.status === 'pending');
         const finalStatuses = new Set(['ok', 'error', 'denied', 'timeout', 'cancelled', 'skipped', 'unknown', 'interrupted', 'expired']);
+        // v2.4 C: subagent status line (spec §2.4 priority 3/4).
+        const subagents = Array.isArray(agent.subagents) ? agent.subagents : [];
+        const awaitingSubagents = subagents.filter(item => item && item.status === 'awaiting_approval');
+        const activeSubagents = subagents.filter(item => item && (item.status === 'running' || item.status === 'pending'));
         let phaseCore = '';
         if (agent.paused) {
             phaseCore = '任务已暂停，等待你的决定';
@@ -476,6 +499,14 @@ const AgentUi = {
                 (AGENT_TOOL_META[firstAwaiting.tool] && AGENT_TOOL_META[firstAwaiting.tool].title) ||
                 firstAwaiting.title || firstAwaiting.tool || '工具';
             phaseCore = '等待确认：' + toolName + (awaiting.length > 1 ? '（共 ' + awaiting.length + ' 项）' : '');
+        } else if (awaitingSubagents.length) {
+            const firstSub = awaitingSubagents[0];
+            phaseCore = '等待审批（子 Agent「' + (firstSub.name || '子 Agent') + '」' +
+                (awaitingSubagents.length > 1 ? ' 等 ' + awaitingSubagents.length + ' 个' : '') + '）';
+        } else if (activeSubagents.length) {
+            const runningCount = subagents.filter(item => item && ['running', 'pending', 'awaiting_approval'].includes(item.status)).length;
+            const limit = Number(agent.subagentMaxConcurrent) > 0 ? Math.floor(Number(agent.subagentMaxConcurrent)) : null;
+            phaseCore = '正在等待子 Agent（' + runningCount + (limit ? '/' + limit : '') + ' 运行中）';
         } else if (runningCalls.length) {
             const finished = calls.filter(call => finalStatuses.has(call.status)).length;
             phaseCore = '正在执行工具 (' + finished + '/' + calls.length + ')';
@@ -1133,7 +1164,8 @@ const AgentUi = {
             noticeCount: 0, limitShown: false,
             thinkingText: null, thinkingLong: null,
             answerLong: null, answerLongStep: null, answerRenderedText: null,
-            pauseSignature: '', lastLiveText: '', todoPanel: null, todoSignature: ''
+            pauseSignature: '', lastLiveText: '', todoPanel: null, todoSignature: '',
+            subagentNodes: new Map(), subagentSignatures: new Map()
         };
         request.agentUi = ui;
         return ui;
@@ -1162,7 +1194,7 @@ const AgentUi = {
             event.preventDefault();
             event.stopPropagation();
             const scope = details.closest('.agent-timeline, .message-scroll') || details.parentNode || document;
-            for (const node of scope.querySelectorAll('details.agent-process, details.agent-tool-card, details.agent-todo-panel')) {
+            for (const node of scope.querySelectorAll('details.agent-process, details.agent-tool-card, details.agent-todo-panel, details.agent-subagent-card')) {
                 node.open = false;
                 node.dataset.userToggled = 'true';
             }
@@ -1310,6 +1342,320 @@ const AgentUi = {
         else ui.processBody.appendChild(node.section);
         ui.stepNodes.set(stepNumber, node);
         return node;
+    },
+
+    // ------------------------------------------------------- v2.4 C subagents
+    // Normalizes a subagent status from the raw status/stopReason (spec §2.1).
+    normalizeSubagentStatus(sub) {
+        const raw = String((sub && (sub.status || sub.stopReason)) || '').trim();
+        const alias = raw === 'failed' ? 'error' : raw;
+        if (Object.prototype.hasOwnProperty.call(AGENT_SUBAGENT_STATUS_META, alias)) {
+            return { status: alias, rawStatus: raw };
+        }
+        if (!alias) return { status: 'pending', rawStatus: '' };
+        return { status: 'error', rawStatus: raw };
+    },
+
+    subagentStatusMeta(status) {
+        return AGENT_SUBAGENT_STATUS_META[status] || AGENT_SUBAGENT_STATUS_META.error;
+    },
+
+    createSubagentCard(sub, options = {}) {
+        const source = sub && typeof sub === 'object' ? sub : {};
+        const subagentId = String(source.subagentId || '').slice(0, 80);
+        const name = String(source.name || '').slice(0, 80);
+        const history = options.history === true;
+        const details = agentUiEl('details', 'agent-subagent-card');
+        details.dataset.subagentId = subagentId;
+        details.dataset.subagentName = name;
+        details.dataset.depth = String(Number.isInteger(Number(source.depth)) && Number(source.depth) >= 0 ? Number(source.depth) : 1);
+        details.dataset.childRunId = String(source.runId || source.childRunId || '');
+        details.dataset.history = history ? 'true' : 'false';
+        details.dataset.status = 'pending';
+        details.dataset.stopReason = '';
+        details.dataset.permissionMode = '';
+        details.dataset.permissionTightened = 'false';
+        details.open = false;
+
+        const summary = agentUiEl('summary', 'agent-subagent-head');
+        const caret = agentUiIcon('ph-caret-right', 'agent-subagent-caret');
+        const icon = agentUiIcon('ph-users-three', 'agent-subagent-icon');
+        const kind = agentUiEl('span', 'agent-subagent-kind', '子 Agent');
+        const nameEl = agentUiEl('span', 'agent-subagent-name', name || '（未命名）');
+        const depthValue = Number(details.dataset.depth) || 1;
+        const depthEl = agentUiEl('span', 'agent-subagent-depth', '第 ' + depthValue + ' 层');
+        depthEl.dataset.depth = String(depthValue);
+        const taskText = String(source.task || '');
+        const taskSummary = taskText
+            ? (taskText.length > AGENT_SUBAGENT_TASK_SUMMARY_CHARS
+                ? taskText.slice(0, AGENT_SUBAGENT_TASK_SUMMARY_CHARS) + '…'
+                : taskText)
+            : '（未提供任务说明）';
+        const taskEl = agentUiEl('span', 'agent-subagent-task', taskSummary);
+        taskEl.title = taskText.slice(0, 200);
+        const statusEl = agentUiEl('span', 'agent-subagent-status');
+        const statusIcon = agentUiIcon('ph-clock', 'agent-subagent-status-icon');
+        const statusText = agentUiEl('span', 'agent-subagent-status-text');
+        statusEl.append(statusIcon, statusText);
+        const durationEl = agentUiEl('span', 'agent-subagent-duration');
+        const tokensEl = agentUiEl('span', 'agent-subagent-tokens');
+        summary.append(caret, icon, kind, nameEl, depthEl, taskEl, statusEl, durationEl, tokensEl);
+
+        const body = agentUiEl('div', 'agent-subagent-body');
+        const progress = agentUiEl('div', 'agent-subagent-progress');
+        const stepEl = agentUiEl('span', 'agent-subagent-step');
+        const lastToolEl = agentUiEl('span', 'agent-subagent-last-tool');
+        progress.append(stepEl, lastToolEl);
+        progress.hidden = true;
+
+        const taskFull = agentUiEl('div', 'agent-subagent-task-full');
+        taskFull.appendChild(agentUiEl('div', 'agent-subagent-section-title', '任务'));
+        const taskFullText = agentUiEl('p', 'agent-subagent-task-text', taskText || '（未提供任务说明）');
+        taskFull.appendChild(taskFullText);
+
+        const badges = agentUiEl('div', 'agent-subagent-badges');
+        const permBadge = agentUiEl('span', 'agent-subagent-permission');
+        permBadge.hidden = true;
+        const tightenedBadge = agentUiEl('span', 'agent-subagent-tightened', '已收紧');
+        tightenedBadge.hidden = true;
+        const workspaceEl = agentUiEl('span', 'agent-subagent-workspace');
+        workspaceEl.hidden = true;
+        badges.append(permBadge, tightenedBadge, workspaceEl);
+
+        const tightenNote = agentUiEl('p', 'agent-subagent-tighten-note',
+            '父任务为全自动，子 Agent 已收紧为标准（写操作仍需确认）');
+        tightenNote.hidden = true;
+
+        const resultWrap = agentUiEl('div', 'agent-subagent-result');
+        resultWrap.hidden = true;
+        resultWrap.appendChild(agentUiEl('div', 'agent-subagent-section-title', '结果摘要'));
+        const outputEl = agentUiEl('p', 'agent-subagent-output');
+        const outputNote = agentUiEl('p', 'agent-subagent-output-note');
+        outputNote.hidden = true;
+        resultWrap.append(outputEl, outputNote);
+
+        const diagnosticEl = agentUiEl('p', 'agent-subagent-diagnostic');
+        diagnosticEl.hidden = true;
+
+        const actions = agentUiEl('div', 'agent-subagent-actions');
+        const openBtn = agentUiEl('button', 'btn btn-ghost btn-sm agent-subagent-open-record', '查看完整记录');
+        openBtn.type = 'button';
+        openBtn.setAttribute('aria-label', '查看子 Agent「' + (name || '子 Agent') + '」的完整记录');
+        actions.appendChild(openBtn);
+        const recordHost = agentUiEl('div', 'agent-subagent-record-host');
+        recordHost.hidden = true;
+
+        body.append(progress, taskFull, badges, tightenNote, resultWrap, diagnosticEl, actions, recordHost);
+        details.append(summary, body);
+
+        const card = {
+            element: details, summary, caret, icon, kind, nameEl, depthEl, taskEl,
+            statusEl, statusIcon, statusText, durationEl, tokensEl,
+            body, progress, stepEl, lastToolEl, taskFullText, badges, permBadge, tightenedBadge,
+            workspaceEl, tightenNote, resultWrap, outputEl, outputNote, diagnosticEl,
+            openBtn, recordHost, subagentId, history,
+            lastAria: '', lastOpenRecord: false
+        };
+        openBtn.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            void this.openSubagentRecord(card);
+        });
+        this.updateSubagentCard(card, source, { history });
+        return card;
+    },
+
+    updateSubagentCard(card, sub, options = {}) {
+        if (!card || !sub) return;
+        const source = sub && typeof sub === 'object' ? sub : {};
+        const history = options.history === true || card.history === true;
+        const normalized = this.normalizeSubagentStatus(source);
+        const meta = this.subagentStatusMeta(normalized.status);
+        const el = card.element;
+        el.dataset.status = normalized.status;
+        if (normalized.rawStatus && normalized.rawStatus !== normalized.status) el.dataset.rawStatus = normalized.rawStatus;
+        else delete el.dataset.rawStatus;
+        const stopReason = String(source.stopReason || '');
+        el.dataset.stopReason = stopReason.slice(0, 40);
+        const permissionRaw = String(source.permissionMode || '');
+        const permissionMode = permissionRaw === 'readonly' ? 'readonly'
+            : (permissionRaw === 'standard' || permissionRaw === 'full-auto' ? 'standard' : '');
+        el.dataset.permissionMode = permissionMode;
+        el.dataset.permissionTightened = source.permissionTightened === true ? 'true' : 'false';
+        if (permissionRaw && permissionRaw !== permissionMode) el.dataset.rawPermission = permissionRaw.slice(0, 20);
+        else delete el.dataset.rawPermission;
+        const childRunId = String(source.runId || source.childRunId || '');
+        if (childRunId) el.dataset.childRunId = childRunId.slice(0, 80);
+
+        // Name / task / workspace (textContent only; untrusted values bounded).
+        const name = String(source.name || '').slice(0, 80);
+        if (name) {
+            el.dataset.subagentName = name;
+            agentUiSetText(card.nameEl, name);
+            card.openBtn.setAttribute('aria-label', '查看子 Agent「' + name + '」的完整记录');
+        }
+        const taskText = String(source.task || '').slice(0, 500);
+        if (taskText) {
+            const taskSummary = taskText.length > AGENT_SUBAGENT_TASK_SUMMARY_CHARS
+                ? taskText.slice(0, AGENT_SUBAGENT_TASK_SUMMARY_CHARS) + '…' : taskText;
+            agentUiSetText(card.taskEl, taskSummary);
+            card.taskEl.title = taskText.slice(0, 200);
+            agentUiSetText(card.taskFullText, taskText);
+        }
+
+        // Status badge.
+        card.statusEl.dataset.status = normalized.status;
+        card.statusIcon.className = 'ph ' + meta.icon + ' agent-subagent-status-icon' + (meta.spin && !history ? ' agent-spin' : '');
+        agentUiSetText(card.statusText, meta.label);
+
+        // Duration / tokens.
+        const durationMs = Number(source.durationMs);
+        const durationText = Number.isFinite(durationMs) && durationMs > 0 ? this.formatDuration(durationMs) : '';
+        agentUiSetText(card.durationEl, durationText);
+        card.durationEl.hidden = !durationText;
+        const usage = source.usage && typeof source.usage === 'object' ? source.usage : {};
+        const totalTokens = Number(usage.total_tokens);
+        const tokensText = Number.isFinite(totalTokens) && totalTokens > 0 ? agentUiFormatNumber(totalTokens) + ' tokens' : '';
+        agentUiSetText(card.tokensEl, tokensText);
+        card.tokensEl.hidden = !tokensText;
+
+        // Progress row (live only; hidden for history or terminal states).
+        const live = !history && ['running', 'awaiting_approval'].includes(normalized.status);
+        const maxSteps = Number(source.maxSteps) > 0 ? Math.floor(Number(source.maxSteps)) : null;
+        const step = Number(source.step) > 0 ? Math.floor(Number(source.step)) : 0;
+        const stepText = maxSteps ? '第 ' + (step || 1) + '/' + maxSteps + ' 步' : (step ? '第 ' + step + ' 步' : '');
+        agentUiSetText(card.stepEl, stepText);
+        card.stepEl.hidden = !stepText;
+        const lastToolTitle = String(source.lastToolTitle || '').slice(0, 80);
+        agentUiSetText(card.lastToolEl, lastToolTitle ? '最近工具：' + lastToolTitle : '');
+        card.lastToolEl.hidden = !lastToolTitle;
+        card.progress.hidden = !(live && (stepText || lastToolTitle));
+
+        // Permission badges.
+        if (permissionMode) {
+            card.permBadge.hidden = false;
+            card.permBadge.dataset.permissionMode = permissionMode;
+            agentUiSetText(card.permBadge, permissionMode === 'readonly' ? '只读' : '标准');
+        } else {
+            card.permBadge.hidden = true;
+            card.permBadge.dataset.permissionMode = '';
+            agentUiSetText(card.permBadge, '');
+        }
+        const tightened = source.permissionTightened === true;
+        card.tightenedBadge.hidden = !tightened;
+        const tightenNoteVisible = tightened && String(source.parentPermissionMode || '') === 'full-auto';
+        card.tightenNote.hidden = !tightenNoteVisible;
+        const workspace = source.workspace && typeof source.workspace === 'object'
+            ? String(source.workspace.name || '').slice(0, 80) : '';
+        agentUiSetText(card.workspaceEl, workspace ? '工作区：' + workspace : '');
+        card.workspaceEl.hidden = !workspace;
+
+        // Result summary (outputPreview ≤200 in the summary, output ≤2000 in the event).
+        const outputText = String(source.output || source.outputPreview || '').slice(0, AGENT_SUBAGENT_OUTPUT_PREVIEW_CHARS);
+        const showResult = normalized.status === 'completed' && outputText;
+        card.resultWrap.hidden = !showResult;
+        if (showResult) {
+            agentUiSetText(card.outputEl, outputText);
+            const outputChars = Number(source.outputChars);
+            const truncated = source.truncated === true || (Number.isFinite(outputChars) && outputChars > outputText.length);
+            card.outputNote.hidden = !truncated;
+            if (truncated) {
+                const total = Number.isFinite(outputChars) && outputChars > 0 ? outputChars : null;
+                agentUiSetText(card.outputNote, '结果较长，仅显示前 ' + outputText.length + ' 字' +
+                    (total ? '（共 ' + agentUiFormatNumber(total) + ' 字符）' : '') + '。完整内容见运行记录。');
+            }
+        } else {
+            agentUiSetText(card.outputEl, '');
+            card.outputNote.hidden = true;
+        }
+
+        // Diagnostic (failure / stop reason).
+        const diagnostic = String(source.diagnostic || '').slice(0, 500);
+        const stopLabel = AGENT_SUBAGENT_STOP_REASON_LABELS[stopReason] || (AGENT_SUBAGENT_STATUS_META[normalized.status] && AGENT_SUBAGENT_STATUS_META[normalized.status].label) || '';
+        if (diagnostic || (stopReason && stopReason !== 'completed')) {
+            card.diagnosticEl.hidden = false;
+            agentUiSetText(card.diagnosticEl, '停止原因：' + (stopLabel || stopReason) + (diagnostic ? '（' + diagnostic + '）' : ''));
+        } else {
+            card.diagnosticEl.hidden = true;
+            agentUiSetText(card.diagnosticEl, '');
+        }
+
+        // Record button availability.
+        const runId = String(source.runId || source.childRunId || '');
+        card.openBtn.disabled = !runId;
+        card.openBtn.title = runId ? '查看子 Agent 的完整运行记录' : '子运行记录不可用';
+
+        // aria-label updates only when status/step changes (avoid live spam).
+        const aria = this.buildSubagentAriaLabel({
+            name, status: normalized.status, step, maxSteps, durationMs, totalTokens
+        });
+        if (aria !== card.lastAria) {
+            card.lastAria = aria;
+            card.summary.setAttribute('aria-label', aria);
+        }
+    },
+
+    buildSubagentAriaLabel(info) {
+        const meta = this.subagentStatusMeta(info.status);
+        const parts = ['子 Agent ' + (info.name || '子 Agent') + '：' + meta.label];
+        if (['running', 'pending', 'awaiting_approval'].includes(info.status) && info.maxSteps) {
+            parts.push('第 ' + (info.step || 1) + '/' + info.maxSteps + ' 步');
+        }
+        if (['completed', 'error', 'cancelled', 'interrupted', 'max_steps', 'budget_exceeded'].includes(info.status)) {
+            if (Number.isFinite(info.durationMs) && info.durationMs > 0) {
+                parts.push('耗时 ' + (info.durationMs / 1000).toFixed(1) + ' 秒');
+            }
+            if (Number.isFinite(info.totalTokens) && info.totalTokens > 0) {
+                parts.push(agentUiFormatNumber(info.totalTokens) + ' tokens');
+            }
+        }
+        return parts.join('，');
+    },
+
+    async openSubagentRecord(card) {
+        if (!card || !card.element) return;
+        const runId = String(card.element.dataset.childRunId || '');
+        if (!runId) return;
+        let record = card.recordHost.querySelector ? card.recordHost.querySelector('.agent-run-record') : null;
+        if (!record) {
+            record = this.createRunRecordElement(runId, {
+                meta: '子 Agent「' + (card.element.dataset.subagentName || '子 Agent') + '」完整记录',
+                scope: 'subagent'
+            });
+            card.recordHost.appendChild(record);
+            card.recordHost.hidden = false;
+        }
+        if (!record.open) record.open = true;
+        await this.ensureRunRecordLoaded(record);
+    },
+
+    // Live timeline: upsert cards from agent.subagents (start order preserved).
+    syncSubagentCards(ui, agent) {
+        if (!ui || !ui.processBody) return;
+        const subagents = Array.isArray(agent && agent.subagents) ? agent.subagents : [];
+        if (!subagents.length) {
+            for (const card of ui.subagentNodes.values()) card.element.remove();
+            ui.subagentNodes.clear();
+            if (ui.subagentSignatures) ui.subagentSignatures.clear();
+            return;
+        }
+        if (!ui.subagentNodes) ui.subagentNodes = new Map();
+        if (!ui.subagentSignatures) ui.subagentSignatures = new Map();
+        for (const sub of subagents) {
+            if (!sub || typeof sub !== 'object') continue;
+            const subagentId = String(sub.subagentId || '').slice(0, 80);
+            if (!subagentId) continue;
+            const signature = JSON.stringify(sub);
+            let card = ui.subagentNodes.get(subagentId);
+            if (!card) {
+                card = this.createSubagentCard(sub, { history: false });
+                ui.subagentNodes.set(subagentId, card);
+                ui.processBody.appendChild(card.element);
+            } else if (ui.subagentSignatures.get(subagentId) !== signature) {
+                this.updateSubagentCard(card, sub, { history: false });
+            }
+            ui.subagentSignatures.set(subagentId, signature);
+        }
     },
 
     // ------------------------------------------------------------ tool cards
@@ -1752,9 +2098,11 @@ const AgentUi = {
             if (!toolSteps.has(step)) toolSteps.set(step, []);
             toolSteps.get(step).push(call);
         }
-        if (toolSteps.size > 0) {
+        const subagents = Array.isArray(agent.subagents) ? agent.subagents : [];
+        if (toolSteps.size > 0 || subagents.length > 0) {
             this.ensureProcess(ui, request);
             this.syncTodoPanel(ui, agent);
+            this.syncSubagentCards(ui, agent);
             const approvalsByCall = new Map();
             for (const approval of Object.values(agent.approvals || {})) {
                 if (approval && approval.callId) approvalsByCall.set(approval.callId, approval);
@@ -1821,7 +2169,8 @@ const AgentUi = {
             }
             ui.process.dataset.userToggled = ui.process.dataset.userToggled || 'false';
             const toolCount = order.filter(id => callsById[id]).length;
-            const statsText = ui.stepNodes.size + ' 步 · ' + toolCount + ' 次工具调用';
+            const statsText = ui.stepNodes.size + ' 步 · ' + toolCount + ' 次工具调用' +
+                (subagents.length ? ' · ' + subagents.length + ' 个子 Agent' : '');
             agentUiSetText(ui.processStats, statsText);
             const state = agent.paused ? 'needs_user' : 'running';
             this.applyProcessState({
@@ -2288,7 +2637,9 @@ const AgentUi = {
         const visibleSteps = steps.length ? steps : (Array.isArray(agent.steps) ? agent.steps.filter(step =>
             step && (typeof step.content === 'string' || typeof step.text === 'string') && (step.content || step.text)) : []);
         const hasTodos = !!(agent.todos && typeof agent.todos === 'object' && Array.isArray(agent.todos.items) && agent.todos.items.length);
-        if (visibleSteps.length || hasTodos) {
+        const historySubagents = Array.isArray(agent.subagents) ? agent.subagents.filter(item => item && typeof item === 'object' && item.subagentId) : [];
+        const hasSubagents = historySubagents.length > 0;
+        if (visibleSteps.length || hasTodos || hasSubagents) {
             const toolCount = visibleSteps.reduce((count, step) => count + (Array.isArray(step.toolCalls) ? step.toolCalls.length : 0), 0);
             const shell = this.createProcessShell();
             const details = shell.details;
@@ -2299,7 +2650,8 @@ const AgentUi = {
             details.dataset.state = runStatus;
             details.dataset.userToggled = 'false';
             agentUiSetText(shell.title, '执行过程');
-            agentUiSetText(shell.stats, visibleSteps.length + ' 步 · ' + toolCount + ' 次工具调用');
+            agentUiSetText(shell.stats, visibleSteps.length + ' 步 · ' + toolCount + ' 次工具调用' +
+                (hasSubagents ? ' · ' + historySubagents.length + ' 个子 Agent' : ''));
             const runState = runId ? this._runUiState.get(runId) : null;
             const openHistory = !!(runState && runState.processOpen !== undefined && runState.processOpen);
             details.open = openHistory;
@@ -2316,6 +2668,11 @@ const AgentUi = {
             if (hasTodos) {
                 const todoPanel = this.createTodoPanel(agent.todos);
                 if (todoPanel) shell.body.appendChild(todoPanel);
+            }
+            // v2.4 C: history order is todo → subagent cards → steps (spec §1.2/§3.3).
+            for (const sub of historySubagents) {
+                const card = this.createSubagentCard(sub, { history: true });
+                shell.body.appendChild(card.element);
             }
             for (const step of visibleSteps) {
                 const stepNumber = Number(step.step) || 1;
@@ -2794,6 +3151,10 @@ const AgentUi = {
         details.dataset.runId = String(runId || '');
         details.dataset.loaded = 'false';
         details.dataset.loading = 'false';
+        // v2.4 C: nested subagent records are scoped so the parent lookup never
+        // picks a child record inside a subagent card.
+        if (options.scope) details.dataset.scope = String(options.scope);
+        if (options.subagentId) details.dataset.subagentId = String(options.subagentId);
         if (options.status) details.dataset.status = String(options.status);
         const summary = agentUiEl('summary', 'agent-run-record-head');
         summary.appendChild(agentUiIcon('ph-caret-right', 'agent-process-caret agent-run-record-caret'));
@@ -2888,7 +3249,9 @@ const AgentUi = {
         const messages = document.querySelectorAll('.message[data-run-id]');
         for (const message of messages) {
             if (String(message.dataset.runId || '') !== id) continue;
-            record = message.querySelector('.agent-run-record');
+            // v2.4 C: only a top-level record counts (never a nested subagent one).
+            record = Array.from(message.querySelectorAll('.agent-run-record'))
+                .find(el => String(el.dataset.scope || '') !== 'subagent') || null;
             if (!record) {
                 const scroll = message.querySelector('.message-scroll');
                 if (scroll) {
@@ -2931,6 +3294,9 @@ const AgentUi = {
     buildRunRecordData(records) {
         const steps = new Map();
         const notices = [];
+        // v2.4 C: subagent summaries recorded in the parent run (spec §3.2).
+        const subagents = [];
+        const subagentIndex = new Map();
         const callIdIndex = new Map();
         const approvalIndex = new Map();
         let runEnd = null;
@@ -3077,6 +3443,65 @@ const AgentUi = {
                 case 'notice':
                     if (notices.length < AGENT_RUN_RECORD_MAX_NOTICES) notices.push(record);
                     break;
+                case 'subagent-start': {
+                    const subagentId = record.subagentId != null ? String(record.subagentId).slice(0, 80) : '';
+                    if (!subagentId) break;
+                    const entry = {
+                        subagentId,
+                        name: String(record.name || '').slice(0, 80),
+                        depth: Number.isInteger(Number(record.depth)) ? Math.max(0, Math.min(16, Number(record.depth))) : 1,
+                        task: String(record.task || '').slice(0, 500),
+                        permissionMode: String(record.permissionMode || '').slice(0, 20),
+                        permissionTightened: record.permissionTightened === true,
+                        parentPermissionMode: String(record.parentPermissionMode || '').slice(0, 20),
+                        childRunId: record.runId != null ? String(record.runId).slice(0, 80) : '',
+                        status: 'running',
+                        stopReason: '',
+                        durationMs: 0,
+                        usage: { total_tokens: 0 },
+                        outputPreview: '',
+                        outputChars: 0,
+                        truncated: false,
+                        diagnostic: ''
+                    };
+                    subagents.push(entry);
+                    subagentIndex.set(subagentId, entry);
+                    break;
+                }
+                case 'subagent-end': {
+                    const subagentId = record.subagentId != null ? String(record.subagentId).slice(0, 80) : '';
+                    if (!subagentId) break;
+                    let entry = subagentIndex.get(subagentId);
+                    if (!entry) {
+                        entry = {
+                            subagentId, name: String(record.name || '').slice(0, 80),
+                            depth: Number.isInteger(Number(record.depth)) ? Math.max(0, Math.min(16, Number(record.depth))) : 1,
+                            task: '', permissionMode: '', permissionTightened: false, parentPermissionMode: '',
+                            childRunId: record.runId != null ? String(record.runId).slice(0, 80) : '',
+                            status: 'completed', stopReason: '', durationMs: 0,
+                            usage: { total_tokens: 0 }, outputPreview: '', outputChars: 0, truncated: false, diagnostic: ''
+                        };
+                        subagents.push(entry);
+                        subagentIndex.set(subagentId, entry);
+                    }
+                    if (record.runId) entry.childRunId = String(record.runId).slice(0, 80);
+                    if (record.name) entry.name = String(record.name).slice(0, 80);
+                    if (record.status) entry.status = String(record.status).slice(0, 40);
+                    if (record.stopReason) entry.stopReason = String(record.stopReason).slice(0, 40);
+                    if (Number.isFinite(Number(record.durationMs))) entry.durationMs = Math.max(0, Number(record.durationMs));
+                    if (record.usage && typeof record.usage === 'object') {
+                        entry.usage = {
+                            prompt_tokens: Number(record.usage.prompt_tokens) || 0,
+                            completion_tokens: Number(record.usage.completion_tokens) || 0,
+                            total_tokens: Number(record.usage.total_tokens) || 0
+                        };
+                    }
+                    if (typeof record.outputPreview === 'string') entry.outputPreview = record.outputPreview.slice(0, 200);
+                    if (Number.isFinite(Number(record.outputChars))) entry.outputChars = Number(record.outputChars);
+                    if (record.truncated === true) entry.truncated = true;
+                    if (typeof record.diagnostic === 'string') entry.diagnostic = record.diagnostic.slice(0, 500);
+                    break;
+                }
                 case 'run-end':
                     runEnd = record;
                     break;
@@ -3084,7 +3509,7 @@ const AgentUi = {
                     break;
             }
         }
-        return { steps, notices, runEnd };
+        return { steps, notices, runEnd, subagents };
     },
 
     runRecordUsageTotal(records, runEnd) {
@@ -3214,6 +3639,22 @@ const AgentUi = {
         const started = this.formatRunTimestamp(header.startedAt);
         if (started) addOverview('startedAt', '开始时间：' + started);
         if (header.continuationOf) addOverview('continuationOf', '继续自：' + header.continuationOf, header.continuationOf);
+        // v2.4 C: child run identity in its own record view (spec §3.2).
+        if (header.parentRunId || (Number(header.depth) || 0) > 0) {
+            const depth = Number(header.depth) > 0 ? Math.floor(Number(header.depth)) : 1;
+            addOverview('subagentIdentity', '子 Agent：' + (header.name || '子 Agent') + '（第 ' + depth + ' 层）',
+                header.name || '');
+            if (header.parentRunId) addOverview('parentRun', '父 run：' + header.parentRunId, header.parentRunId);
+            if (header.rootRunId && header.rootRunId !== header.parentRunId) {
+                addOverview('rootRun', '根 run：' + header.rootRunId, header.rootRunId);
+            }
+        }
+        // v2.4 C: parent overview lists the delegated subagents (only when present).
+        if (data.subagents.length) {
+            const finished = data.subagents.filter(item => ['completed'].includes(item.status)).length;
+            const stopped = data.subagents.length - finished;
+            addOverview('subagents', '子 Agent：' + data.subagents.length + ' 个（' + finished + ' 完成 / ' + stopped + ' 停止）');
+        }
         const usage = this.runRecordUsageTotal(records, runEnd);
         if (usage) {
             const totalTokens = usage.total_tokens != null
@@ -3317,6 +3758,57 @@ const AgentUi = {
         }
         if (steps.length) content.appendChild(stepsWrap);
         else content.appendChild(agentUiEl('p', 'agent-run-record-empty', '这次运行没有可显示的步骤记录。'));
+
+        // v2.4 C: subagent section in the parent run record (spec §3.2).
+        if (data.subagents.length) {
+            const subWrap = agentUiEl('div', 'agent-run-record-subagents');
+            subWrap.appendChild(agentUiEl('div', 'agent-run-record-subagents-title', '子 Agent'));
+            for (const sub of data.subagents) {
+                const row = agentUiEl('div', 'agent-run-record-subagent');
+                row.dataset.subagentId = sub.subagentId;
+                row.dataset.status = this.normalizeSubagentStatus(sub).status;
+                const meta = this.subagentStatusMeta(this.normalizeSubagentStatus(sub).status);
+                const nameEl = agentUiEl('span', 'agent-subagent-name', (sub.name || '子 Agent') + '（第 ' + (sub.depth || 1) + ' 层）');
+                const statusEl = agentUiEl('span', 'agent-subagent-status');
+                statusEl.dataset.status = row.dataset.status;
+                statusEl.append(agentUiIcon(meta.icon, 'agent-subagent-status-icon'), agentUiEl('span', 'agent-subagent-status-text', meta.label));
+                const durationText = sub.durationMs > 0 ? this.formatDuration(sub.durationMs) : '';
+                const durationEl = agentUiEl('span', 'agent-subagent-duration', durationText);
+                durationEl.hidden = !durationText;
+                const tokens = Number(sub.usage && sub.usage.total_tokens) || 0;
+                const tokensEl = agentUiEl('span', 'agent-subagent-tokens', tokens > 0 ? agentUiFormatNumber(tokens) + ' tokens' : '');
+                tokensEl.hidden = tokens <= 0;
+                const openBtn = agentUiEl('button', 'btn btn-ghost btn-sm agent-run-record-subagent-open', '查看子 run 记录');
+                openBtn.type = 'button';
+                openBtn.setAttribute('aria-label', '查看子 Agent「' + (sub.name || '子 Agent') + '」的完整记录');
+                const host = agentUiEl('div', 'agent-run-record-subagent-host');
+                host.hidden = true;
+                if (sub.childRunId) {
+                    openBtn.addEventListener('click', event => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        let record = host.querySelector('.agent-run-record');
+                        if (!record) {
+                            record = this.createRunRecordElement(sub.childRunId, {
+                                meta: '子 Agent「' + (sub.name || '子 Agent') + '」完整记录',
+                                scope: 'subagent',
+                                subagentId: sub.subagentId
+                            });
+                            host.appendChild(record);
+                            host.hidden = false;
+                        }
+                        if (!record.open) record.open = true;
+                        void this.ensureRunRecordLoaded(record);
+                    });
+                } else {
+                    openBtn.disabled = true;
+                    openBtn.title = '子运行记录不可用';
+                }
+                row.append(nameEl, statusEl, durationEl, tokensEl, openBtn);
+                subWrap.append(row, host);
+            }
+            content.appendChild(subWrap);
+        }
 
         return {
             content,

@@ -452,4 +452,98 @@ describe('v2.4 B delegation loop (real handleAgentRequest + loopback model)', ()
         // Parent continues after the failed child (not aborted by it).
         expect(requests.length).toBeGreaterThanOrEqual(3);
     });
+
+    test('C: run-start carries subagents:{maxConcurrent,maxDepth} only when enabled; agent-subagent-update/end carry bounded fields', async () => {
+        script = (body, messages) => {
+            const last = messages[messages.length - 1] || {};
+            if (messages.some(message => message.role === 'user' && messageText(message.content).includes('CHILD-C-UPDATE'))) {
+                const hasToolResult = messages.some(message => message.role === 'tool');
+                if (!hasToolResult) {
+                    return { toolCalls: [{ id: 'call_child_read', name: 'read_file', args: { path: 'README.md' } }] };
+                }
+                return { content: 'CHILD-C-DONE' };
+            }
+            const hasToolResult = messages.some(message => message.role === 'tool');
+            if (!hasToolResult) {
+                return { toolCalls: [{ id: 'call_sa_c', name: 'subagent', args: { task: 'CHILD-C-UPDATE task', name: 'reviewer' } }] };
+            }
+            return { content: 'PARENT-C-DONE' };
+        };
+        const { events } = await send(makePayload({ requestId: 'req-sa-c' }), () => 'allow_once');
+        const agent = agentEvents(events);
+        const runStart = agent.find(data => data.type === 'agent-run-start');
+        expect(runStart.subagents).toEqual({ maxConcurrent: 2, maxDepth: 1 });
+
+        const updates = agent.filter(data => data.type === 'agent-subagent-update');
+        expect(updates.length).toBeGreaterThanOrEqual(1);
+        for (const update of updates) {
+            expect(update.subagentId).toBe('sa-1');
+            expect(['running', 'awaiting_approval', 'cancelled', 'pending']).toContain(update.status);
+            expect(update.maxSteps).toBe(12);
+            expect(update).toHaveProperty('step');
+            expect(update).toHaveProperty('phase');
+            expect(update).toHaveProperty('durationMs');
+            expect(update.usage && typeof update.usage === 'object').toBe(true);
+        }
+        // Throttle: consecutive updates are at least ~200ms apart when both arrive.
+        for (let i = 1; i < updates.length; i++) {
+            expect(updates[i].ts - updates[i - 1].ts).toBeGreaterThanOrEqual(190);
+        }
+        // No update after the terminal event.
+        const endIndex = agent.findIndex(data => data.type === 'agent-subagent-end');
+        expect(endIndex).toBeGreaterThan(-1);
+        const lastUpdateIndex = agent.map(data => data.type).lastIndexOf('agent-subagent-update');
+        expect(lastUpdateIndex).toBeLessThan(endIndex);
+        const endEvent = agent[endIndex];
+        expect(endEvent.outputPreview.length).toBeLessThanOrEqual(201);
+        expect(typeof endEvent.output).toBe('string');
+        expect(endEvent.output.length).toBeLessThanOrEqual(2001);
+        expect(endEvent.output).toContain('CHILD-C-DONE');
+        expect(endEvent).toMatchObject({ name: 'reviewer', stopReason: 'completed', status: 'completed' });
+
+        // Disabled: run-start has no subagents projection (byte-for-byte v2.3.0 shape).
+        getAgentSettings.mockReturnValue(settingsWith({ enabled: false }));
+        script = () => ({ content: 'PLAIN-C-DONE' });
+        const off = await send(makePayload({ requestId: 'req-sa-c-off' }), () => 'allow_once');
+        const offStart = agentEvents(off.events).find(data => data.type === 'agent-run-start');
+        expect(offStart).not.toHaveProperty('subagents');
+    });
+
+    test('C: child text/tool events stay out of the parent timeline; nested grandchild events are forwarded to the root request', async () => {
+        getAgentSettings.mockReturnValue(settingsWith({ maxDepth: 2 }));
+        script = (body, messages) => {
+            const last = messages[messages.length - 1] || {};
+            const lastText = messageText(last.content);
+            const hasToolResult = messages.some(message => message.role === 'tool');
+            if (lastText.includes('GRANDCHILD-TASK')) return { content: 'GRANDCHILD-RESULT' };
+            if (lastText.includes('CHILD-NESTED')) {
+                if (!hasToolResult) {
+                    return { toolCalls: [{ id: 'call_grand', name: 'subagent', args: { task: 'GRANDCHILD-TASK go', name: 'grand' } }] };
+                }
+                return { content: 'CHILD-NESTED-DONE' };
+            }
+            if (!hasToolResult) {
+                return { toolCalls: [{ id: 'call_sa_nested', name: 'subagent', args: { task: 'CHILD-NESTED task', name: 'parent-child' } }] };
+            }
+            return { content: 'PARENT-NESTED-DONE' };
+        };
+        const { events } = await send(makePayload({ requestId: 'req-sa-nested' }), () => 'allow_once');
+        const agent = agentEvents(events);
+        const terminal = events.find(item => item.channel === 'stream-end');
+        expect(terminal.data.finalText).toBe('PARENT-NESTED-DONE');
+        const starts = agent.filter(data => data.type === 'agent-subagent-start');
+        expect(starts.map(s => s.name)).toEqual(['parent-child', 'grand']);
+        expect(starts.every(s => s.requestId === 'req-sa-nested')).toBe(true);
+        const ends = agent.filter(data => data.type === 'agent-subagent-end');
+        expect(ends.map(s => s.name)).toEqual(['grand', 'parent-child']);
+        expect(ends.every(s => s.requestId === 'req-sa-nested')).toBe(true);
+        // Child/grandchild text never reached the parent's stream-chunk.
+        const chunks = events.filter(item => item.channel === 'stream-chunk').map(item => item.data.content || '').join('');
+        expect(chunks).not.toContain('GRANDCHILD-RESULT');
+        expect(chunks).not.toContain('CHILD-NESTED-DONE');
+        expect(chunks).toContain('PARENT-NESTED-DONE');
+        // Both child and grandchild approvals carried subagent metadata.
+        const approvals = agent.filter(data => data.type === 'agent-approval-request');
+        expect(approvals.map(a => a.tool)).toEqual(['subagent', 'subagent']);
+    });
 });
