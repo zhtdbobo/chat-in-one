@@ -60,7 +60,7 @@ function prepareSubagent(rawArgs, ctx) {
         let serialized;
         try { serialized = JSON.stringify(args.outputSchema); }
         catch (_) { return invalid('invalid_arguments', 'outputSchema 无法序列化'); }
-        if (serialized.length > OUTPUT_SCHEMA_MAX_BYTES) return invalid('invalid_arguments', 'outputSchema 不能超过 32KB');
+        if (Buffer.byteLength(serialized, 'utf8') > OUTPUT_SCHEMA_MAX_BYTES) return invalid('invalid_arguments', 'outputSchema 不能超过 32KB');
         outputSchema = JSON.parse(serialized);
     }
     const delegation = ctx && ctx.delegation;

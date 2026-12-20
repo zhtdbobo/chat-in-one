@@ -30,6 +30,11 @@ const PATH_TOOLS = new Set(['list_dir', 'read_file', 'grep', 'write_file', 'edit
 
 // v2 Phase A: three permission grades for a run (not a tool-level change).
 // readonly: ask tools are rejected directly (permission_mode_denied), no dialog.
+//   v2.4 exception (V24-1): the delegation control tools (subagent /
+//   interrupt_agent) stay on the normal ask path even in readonly so a
+//   read-only parent can still delegate read-only work; the child run is
+//   itself tightened to readonly, so every ask tool inside the child is
+//   still denied with permission_mode_denied.
 // standard: v1 behaviour (readonly auto; write/command ask via broker).
 // full-auto: skip the broker (audit decision auto_full), only for a workspace session.
 const PERMISSION_MODES = Object.freeze(['readonly', 'standard', 'full-auto']);
@@ -101,7 +106,8 @@ function isReadonlyAllowedTool(nameOrDefinition) {
     if (typeof name !== 'string') return false;
     // v2.4 B: delegation control tools are allowed in readonly mode because
     // the child run is itself tightened to readonly (a readonly parent can
-    // still delegate read-only work; `subagent`/`interrupt_agent` remain ask).
+    // still delegate read-only work; `subagent`/`interrupt_agent` remain ask
+    // and therefore still show one launch approval card).
     return READONLY_ALLOWED_TOOLS.has(name) || SUBAGENT_TOOL_NAMES.has(name);
 }
 

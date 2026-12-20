@@ -69,7 +69,7 @@ function cloneOutputSchema(schema) {
     if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return null;
     try {
         const serialized = JSON.stringify(schema);
-        if (serialized.length > 32 * 1024) return null;
+        if (Buffer.byteLength(serialized, 'utf8') > 32 * 1024) return null;
         return JSON.parse(serialized);
     } catch (_) {
         return null;

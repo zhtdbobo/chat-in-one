@@ -493,6 +493,7 @@ function createDelegationRuntime(host = {}) {
             output: finalText, structured,
             outputSchema: args.outputSchema || null,
             stopReason, diagnostic,
+            secrets: shared.apiKey ? [shared.apiKey] : [],
             subagentId: node.subagentId, runId: childRun.runId, name: node.name,
             durationMs: Date.now() - startedAt, usage: usageTotal
         });

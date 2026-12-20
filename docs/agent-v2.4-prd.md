@@ -132,7 +132,7 @@ v2.3.0 的单 Agent 循环一次只能串行做一件事。长任务里「并行
 - **不能读父对话**：默认 `fork:false`，子只有 systemContent（工作区 AGENTS.md 摘要 + 安全约束）+ `task`。
 - **审批归属**：子 run 的写/命令/MCP 走同一 `ApprovalBroker` 与同一 `#agent-approval-modal`；决定仍只有「允许一次 / 拒绝」；`agent-approval-request` 带 `subagent:{subagentId,name,depth}`；卡片标题显示「子 Agent「name」请求执行…」与层级。
 - **审批串号防护**：子 run 的 `requestId` 用派生子 key（`${父requestId}#sa${n}`）；取消父时逐个取消子审批。
-- **不变量**（必须由测试断言）：子 run 的 `permissionMode` 永不为 `full-auto`；子 run 的权限排序值 ≤ 父；父只读时子不能有任何 `ask` 工具成功执行。
+- **不变量**（必须由测试断言）：子 run 的 `permissionMode` 永不为 `full-auto`；子 run 的权限排序值 ≤ 父；父只读时子 run 内不能有任何 `ask` 工具成功执行（子内 `write_file`/`edit_file`/`run_command`/MCP 一律 `permission_mode_denied`）。**只读档的委派控制工具口径（V24-1）**：`subagent`/`interrupt_agent` 仍为 `ask`，只读父调用它们时各弹一次启动/中断审批卡（AC-6 要求委派需审批），`list_agents`/`send_message` 为 `auto` 直接放行；委派出的子 run 被收紧为 `readonly`，不放大权限。
 
 ---
 

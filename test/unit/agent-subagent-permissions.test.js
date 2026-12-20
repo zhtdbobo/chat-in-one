@@ -188,4 +188,45 @@ describe('v2.4 B permission tightening matrix (AC-7)', () => {
         expect(child).toMatchObject({ mode: 'standard', permissionTightened: true });
         permissionState.clearAllPermissionStates();
     });
+
+    // V24-1 (documented口径): in readonly the delegation control tools stay on
+    // the normal ask path (one launch approval card), while every ask tool
+    // inside the tightened child is still denied with permission_mode_denied.
+    test('V24-1: readonly parent keeps delegation control tools on the ask path; child ask tools stay denied', () => {
+        const tools = createSubagentTools();
+        for (const tool of tools) {
+            const decision = permissions.evaluatePermissionMode(
+                'readonly', { requiresApproval: true, permission: 'ask' }, tool);
+            if (tool.permission === 'ask') {
+                expect(decision).toBeNull(); // subagent / interrupt_agent -> normal broker ask
+            } else {
+                expect(decision).toBeNull(); // list_agents / send_message (auto)
+            }
+        }
+        const child = permissions.resolveSubagentPermission('readonly', 'standard');
+        expect(child.mode).toBe('readonly');
+        for (const name of ['write_file', 'edit_file', 'run_command', 'mcp__srv__tool']) {
+            expect(permissions.evaluatePermissionMode(child.mode, { requiresApproval: true, permission: 'ask' }, { name, source: 'builtin' }))
+                .toMatchObject({ decision: 'deny', code: 'permission_mode_denied' });
+        }
+    });
+
+    // V24-3: outputSchema 32KB cap is measured in UTF-8 bytes, not UTF-16 units.
+    test('V24-3: outputSchema size cap counts UTF-8 bytes (multibyte schemas are rejected past 32KB)', () => {
+        const ctx = {
+            workspace: { id: 'ws-1', name: 'ws', path: 'C:\\ws' },
+            delegation: {
+                depth: 0,
+                getPermissionMode: () => 'standard',
+                checkSpawn: () => ({ ok: true }),
+                budget: { maxSteps: 12, maxToolCalls: 60 },
+                spawn: jest.fn()
+            }
+        };
+        const big = { type: 'object', description: '中'.repeat(12000) }; // 36KB UTF-8, 12K chars
+        expect(prepareSubagent({ task: 't', name: 'bytes', outputSchema: big }, ctx))
+            .toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+        const okSchema = { type: 'object', description: '中'.repeat(3000) }; // 9KB UTF-8
+        expect(prepareSubagent({ task: 't', name: 'bytes-ok', outputSchema: okSchema }, ctx).ok).toBe(true);
+    });
 });
