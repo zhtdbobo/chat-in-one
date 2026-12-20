@@ -170,5 +170,9 @@
 - **验证（清 `$env:ELECTRON_RUN_AS_NODE=$null` 后依次执行，全部 exit 0）**：`npx jest --ci --runInBand` → 68 suites / 956 tests（40.0s）；`npm run test:subagent` → main 9 + crash 1 + verify 1；`npm run test:electron` → 73 passed；`npm run test:agent` → main 48 + crash 1 + verify 3；`npm run test:stress` → 7 + 1；`npm run test:agent-only` → 27 checks；`npm run test:external` → 13 checks。
 - **打包**：`npm run dist` 因旧 `dist\win-unpacked\resources\app.asar` 被宿主锁定报 EBUSY；改用外部临时 config `%TEMP%\chat-in-one-v240-builder-config.json`（输出 `%TEMP%\chat-in-one-v24-dist`，files 排除 `dist`/`dist-release*`）构建成功（exit 0，app.asar 88,857,151 字节），把三件产物复制进 `dist/` 并复核 hash → 为第 3 节数字。`dist/win-unpacked` 为旧残留（不属于发布产物，别上传/别提交）。
 - **Gitee 口径核对**：`src/js/main/updater.js` 只有 `gh-proxy.com` 镜像的 GitHub generic feed 与 GitHub 官方 provider，无 Gitee 更新通道；README 与 v2.4 发布文档均为「Gitee 只镜像代码与 tag、不建 Release、不传安装包；客户端不从 Gitee 更新」；`.github/workflows/sync-to-gitee.yml` 未改（mirror 镜像代码与 tag，release 只推 tag）。
-- **未执行（留给 Chief）**：未 `git commit`、未 tag、未 push、未创建 GitHub Release、未上传、未打开 FlClash。未改 `src/` 业务逻辑；未动 `release-notes-v1.2.5.md`。
-- **发布还差**：① Chief 提交并推送本轮改动；② 打/推 tag `v2.4.0`；③ 创建 GitHub Release（建议 draft → 上传三件 → Publish）；④ 确认 Gitee 有 tag 且代码已同步（不期待 Release/附件）；⑤ 发布后在已装 v2.3.0 机器验证自动更新（GitHub feed / gh-proxy 镜像，不从 Gitee）与首启人工检查（第 5 节）；⑥ 保留 v2.3.0 安装包与 userData 备份作回滚。
+- **Chief 发布执行（2026-12-21 07:30–07:34）**：
+  - 提交 `2655241 chore(release): v2.4.0 version bump, release notes/checklist, README and AGENTS updates` 并推送 `origin/master`（`4017c9b..2655241`）；FlClash 推完已关。
+  - tag `v2.4.0` 指向 `2655241`，已推送 `origin`（`git ls-remote --tags origin v2.4.0` 确认）。
+  - GitHub Release 已发布：`https://github.com/zhtdbobo/chat-in-one/releases/tag/v2.4.0`（draft 创建 → `gh release upload` 三件 → `--draft=false` 发布；`gh release view` 确认 `isDraft:false`、三件资产齐全：exe 116,013,342 B、blockmap 121,305 B、latest.yml 351 B）。
+  - 工作区干净，仅保留用户原有未跟踪文件 `release-notes-v1.2.5.md`。
+- **发布后待人工验证**：在已装 v2.3.0 的机器验证自动更新（GitHub feed / gh-proxy 镜像，不从 Gitee）与首启；确认 Gitee 已镜像代码与 tag（不期待 Release/附件）；保留 v2.3.0 安装包与 userData 备份作回滚。
