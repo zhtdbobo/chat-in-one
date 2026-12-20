@@ -9,6 +9,33 @@ const credentials = require('./credentials');
 
 const runtimeStatus = new Map();
 
+// v2.3 P1: close the pooled connection for one server (best-effort, async).
+function closePooledServer(id) {
+    if (!id) return;
+    try {
+        const pool = require('./pool');
+        void pool.closeServer(id).catch(() => {});
+    } catch (_) { /* pool unavailable (unit tests) */ }
+}
+
+// Close pooled connections for every server that references any of `names`.
+function closePooledServersUsingCredentials(names) {
+    const set = new Set((Array.isArray(names) ? names : []).map(String));
+    if (!set.size) return;
+    try {
+        const pool = require('./pool');
+        for (const server of readServers()) {
+            // The pool keeps the last connected config; use it when present so
+            // a server whose saved config no longer references the credential
+            // still drops the connection that was opened with it.
+            const pooled = typeof pool.getStatus === 'function' ? pool.getStatus(server.id) : null;
+            const live = pooled && pool._entries && pool._entries.get(server.id);
+            const refs = credentials.collectCredentialRefs(live && live.server ? live.server : server);
+            if (refs.some(name => set.has(name))) closePooledServer(server.id);
+        }
+    } catch (_) { /* ignore */ }
+}
+
 function readServers() {
     const store = getStore();
     const settings = store && typeof store.get === 'function' ? store.get('settings') : null;
@@ -59,6 +86,7 @@ function saveMcpServer(payload) {
     const next = list.map(server => server.id === validated.server.id ? validated.server : server);
     if (!existing) next.push(validated.server);
     writeServers(next);
+    closePooledServer(validated.server.id);
     return { ok: true, server: schema.toPublicMcpServer(validated.server), servers: listMcpServers() };
 }
 
@@ -68,6 +96,7 @@ function deleteMcpServer(id) {
     if (!target) return { ok: false, code: 'not_found', error: 'MCP 服务器不存在' };
     const remaining = list.filter(server => server.id !== id);
     writeServers(remaining);
+    closePooledServer(id);
     clearChatReferences(id);
     runtimeStatus.delete(id);
     // v2.3 M2: drop credentials that no other server references any more.
@@ -105,6 +134,7 @@ function setMcpServerEnabled(id, enabled, options = {}) {
     }
     target.enabled = enabled === true;
     writeServers(list);
+    if (!target.enabled) closePooledServer(id);
     if (!target.enabled) clearChatReferences(id);
     return { ok: true, server: schema.toPublicMcpServer(target), servers: listMcpServers() };
 }
@@ -130,12 +160,14 @@ function listMcpCredentials() {
 function saveMcpCredentials(map) {
     const result = credentials.saveCredentials(map);
     if (!result.ok) return result;
+    closePooledServersUsingCredentials(result.names);
     return { ok: true, names: result.names, credentials: listMcpCredentials() };
 }
 
 function clearMcpCredential(name) {
     const result = credentials.clearCredential(name);
     if (!result.ok) return result;
+    closePooledServersUsingCredentials([name]);
     return { ok: true, removed: !!result.removed, credentials: listMcpCredentials() };
 }
 

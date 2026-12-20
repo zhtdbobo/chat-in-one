@@ -213,9 +213,18 @@ describe('v2.3 M2 MCP v2.2 独立验收', () => {
         expect(exp).toContain('schemaVersion: 2');
     });
 
-    test('AC-22: 跨 run 连接复用相关实现缺失（未交付，覆盖缺口）', () => {
-        const src = fs.readFileSync(path.join(SRC, 'js/main/mcpClient.js'), 'utf8');
-        expect(/list_changed|idle.*reap|reconnect/i.test(src)).toBe(false);
+    test('AC-22: 跨 run 连接复用已交付（pool + mcpClient 接入，list_changed/reconnect/idle）', () => {
+        const pool = require('../../src/js/main/mcp/pool');
+        expect(typeof pool.acquire).toBe('function');
+        expect(typeof pool.closeServer).toBe('function');
+        expect(typeof pool.closeAll).toBe('function');
+        expect(typeof pool.refreshTools).toBe('function');
+        const src = fs.readFileSync(path.join(SRC, 'js/main/mcp/pool.js'), 'utf8');
+        expect(/list_changed/i.test(src)).toBe(true);
+        expect(/reconnect/i.test(src)).toBe(true);
+        const client = fs.readFileSync(path.join(SRC, 'js/main/mcpClient.js'), 'utf8');
+        expect(client).toContain("require('./mcp/pool')");
+        expect(client).toContain('mcpPool.acquire');
     });
 });
 

@@ -678,7 +678,26 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                     runStore.appendRecord(run.runId, { type: 'notice', ...unknownNotice });
                 }
                 if (configuredServers.length) {
-                    const bridge = await require('./tools/mcpBridge').createMcpBridge(configuredServers, { signal: controller.signal });
+                    // v2.3 P1: pooled cross-run connections; a tools/list_changed
+                    // refresh (atomic replace in the pool) is surfaced once per
+                    // server as a notice; the new generation applies from the next
+                    // run's tool definitions.
+                    const toolsChangedSeen = new Set();
+                    const bridge = await require('./tools/mcpBridge').createMcpBridge(configuredServers, {
+                        signal: controller.signal,
+                        onToolsChanged: change => {
+                            const key = String(change && (change.serverId || change.serverName) || '');
+                            if (!key || toolsChangedSeen.has(key)) return;
+                            toolsChangedSeen.add(key);
+                            const changedNotice = {
+                                level: 'info', code: 'mcp_tools_changed',
+                                serverName: change.serverName || key,
+                                message: 'MCP 服务器「' + (change.serverName || key) + '」的工具列表已更新，下一次任务生效。'
+                            };
+                            emitter.emit('agent-notice', changedNotice);
+                            runStore.appendRecord(run.runId, { type: 'notice', ...changedNotice });
+                        }
+                    });
                     mcpBridgeSession = bridge || null;
                     mcpBridgeDefinitions = Array.isArray(bridge.definitions) ? bridge.definitions : [];
                     // v2.1.1: single-server connection failure is isolated and

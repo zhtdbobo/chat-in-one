@@ -301,10 +301,16 @@ function buildMcpToolDefinitions(tools, options = {}) {
                 displayArgs: boundMcpDisplayArgs(args || {})
             }),
             execute: async (args, ctx = {}) => {
-                const entry = session && Array.isArray(session.clients)
-                    ? session.clients.find(item => item && item.id === serverId) : null;
-                const client = entry && entry.client;
-                const secrets = entry && Array.isArray(entry.secrets) ? entry.secrets : [];
+                // v2.3 P1: a pooled session resolves the live client per call, so
+                // a reconnect between two steps picks up the new connection
+                // without rebuilding the definitions.
+                const pooled = !!(session && typeof session.getClient === 'function');
+                const entry = pooled ? null : (session && Array.isArray(session.clients)
+                    ? session.clients.find(item => item && item.id === serverId) : null);
+                const client = pooled ? session.getClient(serverId) : (entry && entry.client);
+                const secrets = pooled
+                    ? (typeof session.getSecrets === 'function' ? session.getSecrets(serverId) : [])
+                    : (entry && Array.isArray(entry.secrets) ? entry.secrets : []);
                 if (!client || typeof client.callTool !== 'function') {
                     return {
                         ok: false,
@@ -375,10 +381,14 @@ async function createMcpBridge(servers, options = {}) {
     if (!Array.isArray(servers) || !servers.length) {
         return { session: null, tools: [], definitions: [], close: async () => {} };
     }
+    // v2.3 P1 (arch §4.4): cross-run pooled connections. `onToolsChanged` is
+    // forwarded to the loop so a tools/list_changed refresh can surface a
+    // notice; the pool keeps the last good generation on refresh failure.
     const result = await getMcpTools(servers, options.signal, {
         fetch: options.fetch,
         credentialResolver: options.credentialResolver,
-        closeTimeoutMs: options.closeTimeoutMs
+        closeTimeoutMs: options.closeTimeoutMs,
+        onToolsChanged: options.onToolsChanged
     });
     const definitions = buildMcpToolDefinitions(result.tools, { session: result.session, servers, timeoutMs: options.timeoutMs });
     return {
@@ -387,7 +397,11 @@ async function createMcpBridge(servers, options = {}) {
         definitions,
         errors: Array.isArray(result.errors) ? result.errors : [],
         warnings: Array.isArray(result.warnings) ? result.warnings : [],
-        close: () => closeMcpSession(result.session)
+        // Pooled sessions stay open across runs; close() only releases the
+        // tools-changed subscription. One-shot sessions still close fully.
+        close: () => (result.session && result.session.pooled
+            ? Promise.resolve(typeof result.session.release === 'function' ? result.session.release() : undefined)
+            : closeMcpSession(result.session))
     };
 }
 

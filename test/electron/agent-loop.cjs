@@ -1172,11 +1172,18 @@ async function runMainPhase() {
         } catch (_) { return []; }
     };
     const waitMcpProcessExit = async (label) => {
+        // v2.3 P1: connections are pooled across runs (arch §4.4) and stay alive
+        // until idle TTL / config change / app exit, so the server process is NOT
+        // expected to exit at run end. Assert it is still alive (pooled), then
+        // close the pool (same as app exit) and assert the process exits.
         assert.ok(mcpPidFile && fs.existsSync(mcpPidFile), label + '：假 MCP 服务器未写入 pid 文件');
         const pid = Number(fs.readFileSync(mcpPidFile, 'utf8').trim());
+        assert.equal(isPidAlive(pid), true, label + '：跨 run 复用期间假 MCP 服务器应保活（连接池，pid=' + pid + '）');
+        const mcpClient = require('../../src/js/main/mcpClient');
+        await mcpClient.cleanupMcpClients();
         const deadline = Date.now() + 5000;
         while (Date.now() < deadline && isPidAlive(pid)) await delay(100);
-        assert.equal(isPidAlive(pid), false, label + '：MCP 会话 close 后假服务器进程应退出（pid=' + pid + '）');
+        assert.equal(isPidAlive(pid), false, label + '：连接池 closeAll 后假 MCP 服务器进程应退出（pid=' + pid + '）');
         return pid;
     };
     // mcpClient 会把 server.args 按逗号拆分为 argv；临时路径不含逗号，可安全拼接。

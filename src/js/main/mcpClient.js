@@ -8,6 +8,7 @@ const { throwIfAborted, withAbort } = require('./modelTransport');
 const mcpSchema = require('./mcp/schema');
 const mcpTransport = require('./mcp/transport');
 const { MCP_ERROR_CODES, classifyMcpError, sanitizeMcpMessage } = require('./mcp/errors');
+const mcpPool = require('./mcp/pool');
 
 const activeMcpSessions = new Set();
 const DEFAULT_MCP_CLOSE_TIMEOUT_MS = 5000;
@@ -70,9 +71,13 @@ async function closeMcpSession(session) {
 
 async function cleanupMcpClients() {
     await Promise.all(Array.from(activeMcpSessions, closeMcpSession));
+    // v2.3 P1: also close every pooled cross-run connection.
+    try { await mcpPool.closeAll(); } catch (_) { /* best-effort */ }
 }
 
-async function getMcpTools(servers, signal, options = {}) {
+// Run-level one-shot session (connect -> listTools -> caller closes). Used by
+// probe and as the fallback path; run traffic goes through getMcpTools (pool).
+async function getMcpToolsOneShot(servers, signal, options = {}) {
     const allTools = [];
     const session = { clients: [], toolNameToServerMap: new Map(), closed: false, signal };
     const errors = [];
@@ -195,6 +200,37 @@ async function getMcpTools(servers, signal, options = {}) {
     }
 }
 
+// v2.3 P1 (arch §4.4): run traffic acquires pooled cross-run connections.
+// Returns the same shape as getMcpToolsOneShot; `session.close` releases the
+// tools-changed subscription only (connections stay alive for the next run).
+async function getMcpTools(servers, signal, options = {}) {
+    const list = Array.isArray(servers) ? servers : [];
+    const serverIds = list.map(server => String(server && server.id || '')).filter(Boolean);
+    let unsubscribe = null;
+    if (typeof options.onToolsChanged === 'function' && serverIds.length) {
+        unsubscribe = mcpPool.subscribe(serverIds, options.onToolsChanged);
+    }
+    try {
+        const result = await mcpPool.acquire(list, signal, {
+            fetch: options.fetch,
+            credentialResolver: options.credentialResolver,
+            closeTimeoutMs: options.closeTimeoutMs,
+            startupTimeoutMs: options.startupTimeoutMs,
+            listTimeoutMs: options.listTimeoutMs
+        });
+        if (result.session) {
+            result.session.pooled = true;
+            result.session.release = async () => {
+                if (unsubscribe) { try { unsubscribe(); } catch (_) { /* ignore */ } unsubscribe = null; }
+            };
+        }
+        return result;
+    } catch (error) {
+        if (unsubscribe) { try { unsubscribe(); } catch (_) { /* ignore */ } }
+        throw error;
+    }
+}
+
 async function closeWithTimeout(session, timeoutMs) {
     if (!session) return;
     let timer = null;
@@ -250,7 +286,7 @@ async function probeMcpServer(server, options = {}) {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const start = Date.now();
     try {
-        const result = await getMcpTools([server], controller.signal, {
+        const result = await getMcpToolsOneShot([server], controller.signal, {
             closeTimeoutMs,
             startupTimeoutMs: timeoutMs,
             listTimeoutMs: timeoutMs,
@@ -295,10 +331,12 @@ async function probeMcpServer(server, options = {}) {
 
 module.exports = {
     getMcpTools,
+    getMcpToolsOneShot,
     closeMcpSession,
     cleanupMcpClients,
     activeMcpSessions,
     probeMcpServer,
+    pool: mcpPool,
     DEFAULT_MCP_CLOSE_TIMEOUT_MS,
     DEFAULT_MCP_STARTUP_TIMEOUT_MS
 };
