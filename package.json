@@ -1,6 +1,6 @@
 {
   "name": "chat-in-one",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "chat-in-one",
   "main": "main.js",
   "scripts": {
