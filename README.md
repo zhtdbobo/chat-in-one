@@ -2,7 +2,17 @@
 
 一个以 Agent 为核心的本地桌面客户端：支持多家大模型服务商、OpenAI 兼容协议、内置本地工具、MCP 工具和技能系统，基于 Electron + 原生 JS 实现。
 
-当前版本：`v2.2.0`（Windows x64）；变更说明见 [docs/release-notes-agent-v2.2.0.md](docs/release-notes-agent-v2.2.0.md)。
+当前版本：`v2.3.0`（Windows x64）；变更说明见 [docs/release-notes-agent-v2.3.0.md](docs/release-notes-agent-v2.3.0.md)。
+
+### v2.3.0 更新
+
+- **模型接入层核心（M1）**：新增 `src/js/main/llm/`（`errors.js`、`retry.js`、`capabilities.js`、`adapters/registry.js`、`adapters/openaiCompletions.js`）——协议适配器从 `network.js`/`modelTransport.js`/`providerCompat.js` 抽出，行为与 v2.2.0 等价；主进程模型元数据（上下文窗口、最大输出、输入模态、推理等级、compat、能力）为权威，欠声明优先（缺省 `text`、不默认 tools）；统一错误码（AUTH/RATE_LIMIT/SERVER/TIMEOUT/CONTEXT_WINDOW_EXCEEDED 等）与诊断字段；步骤级重试（默认 2 次、0–5 可配 `llmRetryMax`，500ms 指数上限 10s、`Retry-After` 优先、可取消、与降级阶梯共享单步总尝试 ≤5，写 `retry` 记录 + `provider_retry` notice）；空响应不再当成功（`EMPTY_RESPONSE` 可重试）；设置页模型元数据可编辑、Agent 设置新增「模型请求重试次数」。
+- **MCP v2.2 核心（M2）**：schema v2（`transport` stdio/streamable-http、`url`、`headers`、`env`、超时字段）；Streamable HTTP + `guardedFetch`（同源重定向 ≤5 跳、跨源重定向拒绝且不转发 Authorization）；`mcpCredentials` 主进程独占 + safeStorage 加密 + `${credential:NAME}` 引用解析（缺失 → `waiting-credentials` 不 spawn；凭据只写不读）；`env`/`headers` 只接受凭据引用（明文拒绝，旧明文丢弃）；结构化 `MCP_*` 错误码、超时 60s/30s/5s、单服务器失败隔离、状态五态（未测试/可用/不可用/已禁用/等待凭据）。
+- **完整沙箱执行器（M4）**：新增 `src/js/main/agent/sandbox.js` 与 Windows 受限令牌 + Low IL + ACL 后端 `sandbox/winAcl.js` + helper `sandbox/helper/windows-acl-run.cs`；`run_command` 经 `confine()` 执行；权限预设 readonly→read-only+never、standard→workspace-write+on-request、full-auto→workspace-write+never、`danger-full-access` 需显式确认；`SANDBOX_UNAVAILABLE` fail-closed（无 helper 不 spawn）；`sandbox_denied` 与 `runner_error` 区分；run 记录带 `sandboxMode`/`enforcement`/`sandboxBackend`/`sandboxUnenforced`。**Windows 后端固定 `enforcement:'partial'` + `unenforced:['network','read']`：仅限制工作区写入，读取与网络不受限，不是完整沙箱**；S4 部分（`checkWorkspaceSandbox`/`cleanupWorkspaceSandbox` 无调用点）。
+- **通用 ACP + DSH 后端（M5）**：新增 `external/acpClient.js` 与 `acpAdapter.js`；外部引擎列表新增 **DSH (ACP)**（`dsh-acp`，L1、`permissionModes:['readonly']`、无 token delta）；`session/update` 映射文本/思考/工具卡/usage，`session/request_permission` 走现有审批弹窗（只回 allow-once/reject-once；readonly 自动拒绝；缺 allow_once 选项 fail-closed）；真实 `dsh 0.3.0-rc.2` 的 initialize/session/new/close 冒烟通过。
+- **安全评审 v2.3 修复**：Go（0 阻断 / 4 应修 / 7 建议）；4 应修已修（V23-1 打包版 helper 环境变量门禁 + manifest sha256、V23-2 read-only 文案改「工作区写入被拒绝」、V23-3 inBand `providerMessage` 脱敏、V23-4 safeStorage 不可用时 MCP 凭据 fail-closed）；7 条建议 G1–G7 未修（不阻断）。
+- **UI 走查修复**：7 个 UI 缺陷（0 高/3 中/4 低），U-01~U-04 已修（full-auto 文案、元数据默认等级下拉、外部审批 impact、model-meta 样式）；L-01~L-03 未改。
+- **Gitee 与更新通道**：Gitee 仍只镜像代码与 tag（不建 Gitee Release、不传安装包）；客户端更新只走 gh-proxy.com 镜像的 GitHub feed 与 GitHub 官方源，不从 Gitee 下载。
 
 ### v2.2.0 更新
 
@@ -158,7 +168,7 @@ npm run dist
    git commit -m "release: vX.Y.Z"
    ```
 
-   以上命令都必须通过；`v2.2.0` 的完整发布检查清单见 [docs/release-checklist-agent-v2.2.0.md](docs/release-checklist-agent-v2.2.0.md)。
+   以上命令都必须通过；`v2.3.0` 的完整发布检查清单见 [docs/release-checklist-agent-v2.3.0.md](docs/release-checklist-agent-v2.3.0.md)。
 
 3. **打包**
 
@@ -291,7 +301,7 @@ npm run dist
 
 **安全提示 / 已知限制 / 接受风险**
 
-- **`run_command` 不是沙箱**：经用户批准（标准档）或全自动放行的命令以当前用户权限运行，可以访问工作区外的文件与网络；工作区只限制 `cwd` 与文件工具。
+- **沙箱不是完整隔离**：v2.3 起 `run_command` 走 Windows 沙箱执行器（受限令牌 + Low IL + ACL），但固定 `enforcement:'partial'`、`unenforced:['network','read']`——**仅限制工作区写入；读取与网络不受限，不是完整沙箱**；无 helper/后端时 fail-closed `SANDBOX_UNAVAILABLE`，不会无限制 spawn；`danger-full-access` 需显式二次确认。
 - **全自动不是安全模式**：全自动只跳过内置写/改/命令的逐次确认，提示注入仍可能诱导模型直接写文件或执行命令，且无回滚；只在需要时对当前对话临时开启，用完切回标准。
 - **`fetch_url` 自动抓取的残余外发风险**：已做 SSRF 防护、DNS 钉住与每跳重定向校验，但被提示注入的恶意内容仍可能诱导模型把非敏感数据编码进 URL 发往外网；本版不提供可改的「抓取需确认」开关（按裁决仅自动 + 防护）。
 - **运行记录与聊天摘要为本机明文**：工具参数/结果、命令输出保存在 userData 的 `agent-runs` 与 chats 中，受系统账户与磁盘加密保护；保留策略默认 200 run / 30 天（interrupted 不自动删除）。
@@ -299,8 +309,8 @@ npm run dist
 - **Windows 进程树与终端语义残余**：`taskkill /T /F` 无法保证终止所有 detached/服务化子孙进程；命令引号/变量展开依赖 `cmd.exe`。
 - **过宽工作区**：可选主目录或盘符根作为工作区，只读工具会自动读取该目录（敏感文件规则除外）；建议选择具体项目目录。
 - 网络资源耗尽保护：工具输出/命令输出按上限截断，超时杀进程树；仅支持 OpenAI 兼容 `/chat/completions` 协议，非原生协议服务商按降级阶梯转普通回答。
-- **已知未做（v2.2.0 仍出界）**：Plan 模式（先计划后确认）、子 Agent、`web_search` 搜索工具、对比 Agent 化、全自动默认/永久白名单、定时任务/后台执行、工作区拖拽排序、工作区图标/颜色、多窗口、侧边栏对话搜索；OS 级沙箱执行器；MCP 的 Streamable HTTP、凭据存储（env/headers）、schema v2 与跨 run manager；模型接入层重构。
-- **外部引擎已知限制**：当前仅开放只读档（standard 待真实冒烟通过）；外部引擎为实验性，协议随 Codex 版本演进可能失败；不支持恢复/继续执行；外部引擎模式下隐藏 MCP 选择器、禁用「标准」「全自动」权限档。
+- **已知未做（v2.3.0 仍出界）**：Plan 模式（先计划后确认）、子 Agent、`web_search` 搜索工具、对比 Agent 化、全自动默认/永久白名单、定时任务/后台执行、工作区拖拽排序、工作区图标/颜色、多窗口、侧边栏对话搜索；M3 推理等级/compat/协议感知发现未开工；MCP 跨 run 连接复用/重连/工具刷新（架构 §4.4 P1）未做；MCP 资源工具/instructions 注入/导入导出、旧式 SSE transport 未做；Responses/Anthropic 适配器未做；沙箱 S4 的 `checkWorkspaceSandbox`/`cleanupWorkspaceSandbox` 无调用点、网络限制未做。
+- **外部引擎已知限制**：Codex 与 DSH (ACP) 均只开放只读档（standard 待真实冒烟通过）；外部引擎为实验性，协议随版本演进可能失败；不支持恢复/继续执行；外部引擎模式下隐藏 MCP 选择器、禁用「标准」「全自动」权限档；ACP 无 token delta（非逐字流式）、无 plan/todo/终端/文件系统能力。
 
 ---
 
@@ -309,10 +319,11 @@ npm run dist
 - **MCP（Model Context Protocol）**
   - 「设置 → MCP 服务器」可添加/编辑/删除/启用/测试连接（名称、serverName、命令、参数每行一个、工作目录）；配置保存在主进程管理的 `settings.mcpServers`
   - **本地命令确认（非沙箱）**：保存/编辑、首次启用、所有探活（草稿/已禁用/已启用）都会弹出原生确认框，展示完整 command/args/cwd 并明示「本地命令将以你的用户权限运行，不经沙箱」，默认按钮为取消，无跳过开关；取消不落盘、不启动进程
-  - 校验：`serverName` 1–32 位字母数字/下划线/连字符且唯一（留空自动生成）；command/cwd/args 拒绝控制字符；cwd 必须为存在的绝对目录；旧版逗号分隔 args 只读兼容
-  - 探活：草稿仅内存不落盘、12s 超时/5s 关闭预算、仅返回工具名；编辑态「测试连接」测当前表单草稿；列表「测试连接」测已保存配置；运行状态仅内存（重启回未测试）
+  - **MCP v2.2（schema v2）**：支持 `stdio` 与 `streamable-http` 两种 transport；远程 URL 仅 `http:`/`https:`（拒绝内嵌用户名密码）；`env`/`headers` 只接受 `${credential:NAME}` 引用（明文拒绝，旧明文丢弃）；凭据在主进程用 safeStorage 加密保存、只写不读（只回 `hasValue`）；缺失凭据 → `waiting-credentials`，不启动进程
+  - 校验：`serverName` 1–32 位字母数字/下划线/连字符且唯一（留空自动生成，保存后不可变）；command/cwd/args 拒绝控制字符；cwd 必须为存在的绝对目录；旧版逗号分隔 args 只读兼容；超时默认 60s / 启动 30s / 关闭 5s（上限 300s）
+  - 探活：草稿仅内存不落盘、仅返回工具名；编辑态「测试连接」测当前表单草稿；列表「测试连接」测已保存配置；运行状态五态（未测试/可用/不可用/已禁用/等待凭据）+ 最近错误 + 工具数
   - 聊天头部 MCP 多选选择器：仅列出已启用服务器、默认不全选；勾选写入 `chat.mcpServerIds` 并显示计数徽标；删除/禁用服务器会清除所有对话引用
-  - 工具以 `mcp__<serverName>__<工具>` 命名空间进入 Agent 循环，默认逐次审批（`ask`，`full-auto` 下仍需审批）；不同服务器同名工具都保留，单服务器失败按服务器隔离提示（`mcp_server_unavailable`），其余继续；`displayArgs` 限长 4000、`structuredContent` 2MB 上限
+  - 工具以 `mcp__<serverName>__<工具>` 命名空间进入 Agent 循环，默认逐次审批（`ask`，`full-auto` 下仍需审批）；不同服务器同名工具都保留；单服务器失败按服务器隔离并带 `serverName`/`errorCode` notice（结构化 `MCP_*` 错误码），其余继续；`displayArgs` 限长 4000、`structuredContent` 2MB 上限；HTTP 跨源重定向直接拒绝且不转发 Authorization
 
 - **技能（Skills）**
   - 「设置 → AI 技能」中可以配置多个 system prompt，例如：
@@ -362,9 +373,9 @@ npm run dist
 
 ### 回归测试与资源构建
 
-- `npm test -- --runInBand`：Jest 全量测试（560 项 / 40 套件，v2.2.0 定稿），覆盖主进程、请求状态、上下文压缩、附件格式、模型参数、长文本缓存、回复格式自动识别、Agent 运行时/工具/三档权限/恢复/上下文/兼容降级/MCP 桥、工作区侧边栏与默认工作区、provider 配置契约、MCP 管理与探活、外部引擎（registry/probe/processHost/jsonRpc/eventMap/approvalBridge）、todo 只读清单、审批交互打磨、命令沙箱最小加固、v2/v2.1/v2.1.1/v2.2 验收与安全/旧数据兼容测试。
+- `npm test -- --runInBand`：Jest 全量测试（759 项 / 54 套件，v2.3.0 定稿），覆盖主进程、请求状态、上下文压缩、附件格式、模型参数、长文本缓存、回复格式自动识别、Agent 运行时/工具/三档权限/恢复/上下文/兼容降级/MCP 桥、工作区侧边栏与默认工作区、provider 配置契约、MCP 管理与探活、外部引擎（registry/probe/processHost/jsonRpc/eventMap/approvalBridge/ACP）、todo 只读清单、审批交互打磨、模型接入层（适配器/元数据/错误码/重试）、MCP v2.2（schema v2/HTTP/凭据/错误码）、Windows 沙箱执行器、DSH (ACP) 后端、v2/v2.1/v2.1.1/v2.2/v2.3 验收与安全/旧数据兼容测试。
 - `npm run test:electron`：在隐藏的 Electron 窗口中运行页面检查（60 项上报口径 / 63 条断言，B4 定稿），包括 DOM/设置/沙箱、模式开关与对比入口已移除、旧对比只读、Agent 停止等待权威终态等；使用临时用户目录和模拟 IPC，不读取真实设置，也不请求模型服务。
-- `npm run test:agent`：Agent 端到端（真实 preload/IPC 与 loopback 模型服务，main 48 + crash/verify 3，v2.2.0 定稿）：多步循环、审批允许/拒绝/停止、超时与截断、恢复续跑、上下文预算与 AGENTS.md、兼容降级、三档权限、工作区侧边栏/默认工作区、MCP 桥（含同名工具/displayArgs 限长）、todo 清单、审批打磨、沙箱风险标注、无 mode 默认路径等。
+- `npm run test:agent`：Agent 端到端（真实 preload/IPC 与 loopback 模型服务，main 48 + crash 1 + verify 3，v2.3.0 定稿）：多步循环、审批允许/拒绝/停止、超时与截断、恢复续跑、上下文预算与 AGENTS.md、兼容降级、三档权限、工作区侧边栏/默认工作区、MCP 桥（含同名工具/displayArgs 限长）、todo 清单、审批打磨、沙箱字段、无 mode 默认路径等。
 - `npm run test:stress`：客户端长文本压力场景（7 项：百万及 500 万字符输入/输出、非流式长回复、服务端完成后保持连接、提前断流、无数据超时、停止）加 1 个 Agent 50 步长任务场景（大工具输出 + 10 万字符最终文本，`npm run test:agent-stress` 可单独运行）；使用真实渲染器、preload、IPC 和本机 HTTP 模拟服务，并校验完整内容、文件保存、重新加载和页面响应。用户数据在隔离临时目录中，不调用真实模型接口；500 万字符是当前测试规模，不代表客户端绝对上限或模型可输出的字数。
 - `npm run test:agent-only`：v2.1.1 独立验收（真实 preload/IPC，27 项：无 mode 默认路径、工作区化侧边栏、默认工作区、组内新对话/折叠、重命名/移除、Ctrl+N、直答退场、continuation_workspace_changed、readonly、full-auto 工作区绑定、旧数据兼容与导出导入，以及 MCP CRUD/确认/探活/选择器、同名工具隔离、provider 契约/导出/脱敏）。
 - `npm run test:external`：外部引擎 Electron 端到端（真实 preload/IPC + 假 Codex app-server 夹具，13 项：引擎配置/选择/列表不泄漏路径、L1 文本流、外部 run header、L2 命令工具卡、命令审批 allow/deny、M3 审批卡打磨、停止中断、崩溃回退条、full-auto 降级提示、no-leaks）。
