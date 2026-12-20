@@ -319,560 +319,38 @@ function validateApprovalCompleteness(entry) {
     return { ok: true };
 }
 
-async function handleAgentRequest(event, requestData = {}) {
-    const startedAt = Date.now();
-    const data = requestData && typeof requestData === 'object' ? requestData : {};
-const { chatId, requestId, providerId, modelName, systemPrompt, messages,
-    enableThinking, temperature, top_p, max_tokens, maxTokenParameter,
-    modelCapabilities, contextWindowTokens, agentRunRefs, mcpServerIds } = data;
-    const continueFromRunId = typeof data.continueFromRunId === 'string' && data.continueFromRunId
-        ? data.continueFromRunId
-        : (typeof data.continuationOf === 'string' && data.continuationOf ? data.continuationOf : null);
-    // v2.3 M1: the main-process model metadata is authoritative. Renderer
-    // modelCapabilities/contextWindowTokens are hints only; a missing main
-    // metadata entry emits model_metadata_missing and the renderer hint is
-    // used as a fallback so existing behaviour is preserved.
-    const resolvedModelInfo = llmCapabilities.resolveModelInfo(providerId, modelName);
-    const modelMetaMissing = !resolvedModelInfo.found;
-    // v2.3 M3: the session reasoning effort is validated against the model's
-    // declared reasoningEfforts before any network I/O. An undeclared level is
-    // rejected with UNSUPPORTED_REASONING_EFFORT (never clamped/aliased).
-    const reasoningEffort = typeof data.reasoningEffort === 'string' ? data.reasoningEffort.trim().slice(0, 32) : '';
-    if (reasoningEffort && !Object.prototype.hasOwnProperty.call(resolvedModelInfo.reasoningEfforts || {}, reasoningEffort)) {
-        // Rejected before any network I/O; reported on the same stream-error
-        // channel the renderer already handles (no run is created).
-        const effortError = new llmErrors.LlmError(
-            '模型「' + String(modelName || '') + '」不支持推理等级「' + reasoningEffort + '」。',
-            'UNSUPPORTED_REASONING_EFFORT',
-            { param: 'reasoning_effort', retryable: false }
-        );
-        event.reply('stream-error', {
-            chatId, requestId, providerId, modelName,
-            error: effortError.message,
-            code: 'UNSUPPORTED_REASONING_EFFORT',
-            retryable: false,
-            diagnostics: llmErrors.diagnosticsOf(effortError, {
-                providerId, modelName, attempts: 0, retryable: false
-            })
-        });
-        return;
-    }
-    const modelEchoReasoning = providersCompat.shouldEchoReasoning(modelName, resolvedModelInfo);
-    const rendererContextHint = Number(contextWindowTokens);
-    const hintContextWindow = Number.isFinite(rendererContextHint) && rendererContextHint > 0 && rendererContextHint <= 100000000
-        ? Math.floor(rendererContextHint) : null;
-    const contextLimitValue = resolvedModelInfo.contextWindow != null ? resolvedModelInfo.contextWindow : hintContextWindow;
-    const validContextWindow = Number.isFinite(contextLimitValue) && contextLimitValue > 0 && contextLimitValue <= 100000000
-        ? Math.floor(contextLimitValue) : null;
-    // Capability hint: the renderer's tools:false warning stays advisory; the
-    // main-process declaration wins when present.
-    const mainCapabilities = resolvedModelInfo.capabilities || {};
-    const effectiveCapabilities = {
-        ...(modelCapabilities && typeof modelCapabilities === 'object' ? modelCapabilities : {}),
-        ...mainCapabilities
-    };
-    const explicitMaxTokens = Number(max_tokens) > 0 ? Math.floor(Number(max_tokens)) : null;
-    const reply = (channel, payload = {}) => event.reply(channel, { chatId, requestId, providerId, modelName, ...payload });
-    const emitter = createAgentEmitter(reply, { chatId, requestId, providerId, modelName });
-    const controller = new AbortController();
-    controller.requestId = requestId;
-    controller.mode = 'agent';
-    controller.chatId = typeof chatId === 'string' ? chatId : null;
-    global.activeStreamControllers ||= [];
-    global.activeStreamControllers.push(controller);
-
-    let resolveDone;
-    const done = new Promise(resolve => { resolveDone = resolve; });
-    activeRuns.set(controller, { controller, done });
-
-    const broker = getApprovalBroker();
-    // Cancellation is synchronous: an abort rejects every pending approval.
-    const onAbort = () => { broker.cancelRun(requestId); };
-    controller.signal.addEventListener('abort', onAbort, { once: true });
-
-    const runStore = getDefaultRunStore();
-    const settings = getAgentSettings();
-    const retryMax = llmRetry.clampRetryMax(settings.llmRetryMax);
-    const maxSteps = clampMaxSteps(data.agent?.maxSteps, settings.maxSteps);
-    const maxToolCallsPerStep = Number.isInteger(settings.maxToolCallsPerStep) && settings.maxToolCallsPerStep > 0
-        ? settings.maxToolCallsPerStep : 16;
-
-    let run = null;
-    let workspace = null;
-    let permissionMode = 'standard';
-    let permissionSnapshotMode = 'standard';
-    let permissionModeGrantId = null;
-    let permissionModeConfirmedAt = null;
-    let noTools = data.noTools === true;
-    let permissionModeDowngraded = false;
-    let mcpBridgeSession = null;
-    let mcpBridgeDefinitions = [];
-    let terminalStatus = null;
-    let terminalError = null;
-    let terminalDiagnostics = null;
-    // v2.3 M4: run-level sandbox projection (real values; legacy records
-    // without these fields are read as 'none' by session.js).
-    let runSandboxPolicy = null;
-    let runSandbox = { sandboxMode: 'none', enforcement: 'none', backend: 'none', unenforced: ['network', 'read', 'write'] };
-    let sandboxFatal = null;
-    let lastAttemptsUsed = 0;
-    let endpointForDiagnostics = '';
-    let resolvedApiKeyForRedaction = '';
-    let runFinished = false;
-    let endEmitted = false;
-    let lastUsage = null;
-    let lastModel = modelName;
-    let lastFinishReason = null;
-    let lastWarning = null;
-    let firstTokenLatency = null;
-    let finalText = null;
-    let runToolCalls = 0;
-    let limitNoticeSent = false;
-    let noToolsNoticeSent = false;
-    const emittedNoticeCodes = new Set();
-    let degraded = false;
-    let degradedNoticeSent = false;
-    const failureStreak = new Map();
-    const usageTotal = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
-    const stepSummaries = [];
-    const retryNoticeSent = new Set();
-
-    const buildEndPayload = () => {
-        const bounded = boundStepSummaries(stepSummaries);
-        return {
-            usage: { ...usageTotal },
-            model: lastModel, firstTokenLatency,
-            totalDurationMs: Date.now() - startedAt, finishReason: lastFinishReason,
-            time: formatTime(), agentRunId: run?.runId, agentStatus: terminalStatus,
-            permissionMode,
-            sandboxMode: runSandbox.sandboxMode,
-            enforcement: runSandbox.enforcement,
-            ...(runSandbox.backend ? { sandboxBackend: runSandbox.backend } : {}),
-            ...(Array.isArray(runSandbox.unenforced) ? { sandboxUnenforced: runSandbox.unenforced.slice() } : {}),
-            steps: bounded.steps,
-            ...(bounded.truncated ? { stepsTruncated: true } : {}),
-            usageTotal: { ...usageTotal },
-            ...(typeof finalText === 'string' ? { finalText } : {})
-        };
-    };
-    const emitStreamEnd = extra => {
-        if (endEmitted) return;
-        endEmitted = true;
-        const payload = buildEndPayload();
-        let warning = lastWarning;
-        if (terminalStatus === 'cancelled') warning = undefined;
-        emitter.emit('stream-end', { ...payload, warning, ...extra });
-    };
-
+// v2.4 A: reentrant Agent loop driver. The parent run and (in later phases)
+// every child run share this single code path; the outer handleAgentRequest
+// owns credentials, workspace, run creation, registration and terminal events.
+// The driver never reads module-level mutable state: everything arrives in ctx.
+async function runAgentLoop(ctx) {
+    const {
+        run, chatId, requestId, providerId, modelName,
+        emitter, controller, broker, runStore, registry, workspace, toolCtx,
+        history, systemContent,
+        maxSteps, maxToolCallsPerStep, permissionMode, getEffectivePermissionMode,
+        settings, retryMax, noTools, runSandbox,
+        enableThinking, temperature, top_p, max_tokens, maxTokenParameter,
+        resolvedModelInfo, modelEchoReasoning, reasoningEffort,
+        validContextWindow, explicitMaxTokens, maxResultChars,
+        toolSchemas, toolSchemaTokens, currentRunStartIndex,
+        modelSupportStore, endpoint, resolvedApiKey, resolvedApiKeyForRedaction, startedAt,
+        state
+    } = ctx || {};
+    const runState = state && typeof state === 'object' ? state : {};
+    let {
+        terminalStatus = null, finalText = null, lastWarning = null, lastModel = modelName,
+        lastUsage = null, lastFinishReason = null, firstTokenLatency = null,
+        degraded = false, degradedNoticeSent = false, sandboxFatal = null,
+        lastAttemptsUsed = 0, runToolCalls = 0, limitNoticeSent = false, noToolsNoticeSent = false,
+        emittedNoticeCodes, failureStreak, usageTotal, stepSummaries, retryNoticeSent
+    } = runState;
+    emittedNoticeCodes = emittedNoticeCodes instanceof Set ? emittedNoticeCodes : new Set();
+    failureStreak = failureStreak instanceof Map ? failureStreak : new Map();
+    usageTotal = usageTotal && typeof usageTotal === 'object' ? usageTotal : { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+    stepSummaries = Array.isArray(stepSummaries) ? stepSummaries : [];
+    retryNoticeSent = retryNoticeSent instanceof Set ? retryNoticeSent : new Set();
     try {
-        // Agent credentials are resolved only by providerId from saved settings;
-        // renderer-supplied endpoints/keys are ignored.
-        const credentials = resolveStoredProvider(providerId);
-        if (credentials.error) throw new Error(credentials.error);
-        const { endpoint, apiKey: resolvedApiKey } = credentials;
-        endpointForDiagnostics = endpoint;
-        resolvedApiKeyForRedaction = resolvedApiKey;
-
-        if (typeof chatId === 'string' && chatId && activeChatControllers.has(chatId)) {
-            throw new Error('同一对话已有运行中的 Agent 任务，请等待其结束或停止后再试。');
-        }
-        let continuedRunWorkspace = null;
-        if (continueFromRunId) {
-            const { isValidRunId } = require('./session');
-            if (!isValidRunId(continueFromRunId)) throw new Error('继续执行失败：无效的原运行 ID');
-            const info = runStore.getRunInfo(continueFromRunId);
-            if (!info || !info.header) throw new Error('继续执行失败：找不到原运行记录');
-            if (info.header.chatId !== chatId) throw new Error('继续执行失败：原运行不属于当前对话');
-            if (!CONTINUATION_ALLOWED_STATUSES.has(info.status)) {
-                throw new Error('继续执行失败：该运行当前状态不可继续（' + info.status + '）');
-            }
-            continuedRunWorkspace = info.header.workspace && typeof info.header.workspace === 'object'
-                ? { id: info.header.workspace.id || '', path: info.header.workspace.path || '' }
-                : null;
-        }
-
-        let workspaceNotice = null;
-        if (typeof data.workspaceId === 'string' && data.workspaceId) {
-            const resolved = workspaces.resolveWorkspace(data.workspaceId);
-            if (resolved.workspace) workspace = resolved.workspace;
-            else workspaceNotice = '工作区不可用：' + (resolved.error || '未知错误') + '。文件类工具不可用，请重新选择工作区。';
-        }
-        controller.workspaceId = workspace ? workspace.id : null;
-        // PA-B1: the permission grade is authoritative main-process state. The
-        // renderer request field is a *request*, never an authorization: the run
-        // grade is the stricter of the authoritative state and the request, so a
-        // request can only tighten this run. Widening to full-auto requires the
-        // main-process grant (set-agent-permission-mode), never the field.
-        // PB-B1: a full-auto grant is bound to (chatId, workspaceId); a request
-        // for another workspace is tightened to standard (with a notice).
-        const permissionSnapshot = permissionState.getEffectiveAuthoritativeState(chatId, workspace ? workspace.id : null);
-        const requestedPermissionMode = permissionState.normalizePermissionMode(data.permissionMode ?? data.agent?.permissionMode);
-        permissionSnapshotMode = permissionState.stricterPermissionMode(permissionSnapshot.mode, requestedPermissionMode);
-        permissionMode = permissionSnapshotMode;
-        permissionModeGrantId = permissionMode === 'full-auto' ? (permissionSnapshot.grantId || null) : null;
-        permissionModeConfirmedAt = permissionMode === 'full-auto' ? (permissionSnapshot.confirmedAt || null) : null;
-        const permissionWorkspaceMismatch = permissionSnapshot.mismatch === true;
-        if (permissionMode === 'full-auto' && !workspace) {
-            permissionMode = 'standard';
-            permissionSnapshotMode = 'standard';
-            permissionModeDowngraded = true;
-        }
-        const getEffectivePermissionMode = () => permissionState.stricterPermissionMode(
-            permissionState.getEffectiveAuthoritativeState(chatId, workspace ? workspace.id : null).mode,
-            permissionSnapshotMode);
-        // v2.3 M4 (S2): project the permission preset onto sandboxMode ×
-        // approvalPolicy. full-auto = workspace-write + never; danger-full-access
-        // is only reachable through its own explicit confirmation grant.
-        const dangerFullAccessGranted = permissionMode === 'full-auto'
-            && permissionSnapshot.dangerFullAccess === true
-            && !permissionWorkspaceMismatch;
-        const sandboxPreset = permissions.resolvePermissionPreset(permissionMode, { dangerFullAccess: dangerFullAccessGranted });
-        if (workspace) {
-            try {
-                runSandboxPolicy = sandbox.resolveSandboxPolicy({ mode: sandboxPreset.sandboxMode, workspaceRoot: workspace.path });
-                // G1: the helper is prepared (compiled on first use) before the
-                // run header is written, so the recorded enforcement is the real
-                // value (partial only when the helper actually exists). The fast
-                // path stays synchronous when a verified helper is prepared.
-                runSandbox = sandbox.isSandboxPrepared()
-                    ? sandbox.projectRunSandbox(runSandboxPolicy)
-                    : await sandbox.prepareRunSandbox(runSandboxPolicy);
-            } catch (error) {
-                runSandboxPolicy = null;
-                runSandbox = {
-                    sandboxMode: sandboxPreset.sandboxMode,
-                    enforcement: 'none',
-                    backend: 'none',
-                    unenforced: ['network', 'read', 'write'],
-                    error: error?.code || 'SANDBOX_INVALID_ROOT',
-                    errorMessage: error?.message || ''
-                };
-            }
-        } else {
-            runSandboxPolicy = null;
-            runSandbox = { sandboxMode: 'none', enforcement: 'none', backend: 'none', unenforced: ['network', 'read', 'write'] };
-        }
-        const sandboxMode = runSandbox.sandboxMode;
-        const sandboxEnforcement = runSandbox.enforcement;
-        noTools = data.noTools === true;
-        run = runStore.createRun({
-            chatId, requestId, providerId, modelName,
-            workspace: workspace ? { id: workspace.id, name: workspace.name, path: workspace.path } : null,
-            startedAt, maxSteps, mode: 'agent', permissionMode,
-            permissionModeGrantId, permissionModeConfirmedAt,
-            // v2.3 M4: real sandbox projection. Windows backend is always
-            // 'partial' with unenforced ['network','read']; danger-full-access
-            // is 'none'. Never omitted.
-            sandboxMode, enforcement: sandboxEnforcement,
-            sandboxBackend: runSandbox.backend,
-            sandboxUnenforced: runSandbox.unenforced,
-            ...(runSandbox.error ? { sandboxError: runSandbox.error } : {}),
-            ...(continueFromRunId ? { continuationOf: continueFromRunId } : {})
-        });
-        controller.runId = run.runId;
-        controller.sandboxMode = sandboxMode;
-        controller.enforcement = sandboxEnforcement;
-        controller.sandboxBackend = runSandbox.backend;
-        controller.sandboxUnenforced = Array.isArray(runSandbox.unenforced) ? runSandbox.unenforced.slice() : [];
-        if (typeof chatId === 'string' && chatId) activeChatControllers.set(chatId, controller);
-        if (workspace) workspaces.acquireWorkspace(workspace.id, run.runId);
-
-        emitter.emit('stream-start');
-        emitter.emit('agent-run-start', {
-            runId: run.runId,
-            workspace: workspace ? { id: workspace.id, name: workspace.name, path: workspace.path } : null,
-            maxSteps,
-            capabilities: modelCapabilities && typeof modelCapabilities === 'object' ? modelCapabilities : null,
-            ...(contextWindowTokens ? { contextWindowTokens } : {}),
-            permissionMode,
-            sandboxMode,
-            enforcement: sandboxEnforcement,
-            sandboxBackend: runSandbox.backend,
-            sandboxUnenforced: runSandbox.unenforced,
-            permissionModeGrantId,
-            permissionModeConfirmedAt,
-            ...(noTools ? { noTools: true } : {}),
-            ...(continueFromRunId ? { continuationOf: continueFromRunId } : {})
-        });
-        if (permissionModeDowngraded) {
-            const modeNotice = { level: 'warn', code: 'permission_mode_unavailable', message: '未选择工作区，不能使用全自动权限档，已按 standard 处理。' };
-            emitter.emit('agent-notice', modeNotice);
-            runStore.appendRecord(run.runId, { type: 'notice', ...modeNotice });
-        }
-        if (permissionWorkspaceMismatch) {
-            const mismatchNotice = {
-                level: 'warn', code: 'permission_mode_unavailable',
-                message: '全自动授权仅对确认时选择的工作区有效，当前工作区不一致或未选择工作区，全自动未生效（本次按 ' + permissionMode + ' 处理）。'
-            };
-            emitter.emit('agent-notice', mismatchNotice);
-            runStore.appendRecord(run.runId, { type: 'notice', ...mismatchNotice });
-        }
-        // PA-B1: a renderer request may only tighten. When the run's request field
-        // asked for a wider grade than the main process has granted, say so instead
-        // of silently running at the stricter grade.
-        if (requestedPermissionMode !== permissionSnapshotMode
-            && !(permissionWorkspaceMismatch && requestedPermissionMode === 'full-auto')) {
-            const requestNotice = requestedPermissionMode === 'full-auto'
-                ? { level: 'warn', code: 'permission_mode_unavailable', message: '未开启全自动授权（需在主进程确认），本次按 ' + (permissionSnapshotMode === 'standard' ? 'standard' : '只读') + ' 处理。' }
-                : { level: 'warn', code: 'permission_mode_unavailable', message: '请求的权限档位高于当前授权，本次按 ' + (permissionSnapshotMode === 'standard' ? 'standard' : '只读') + ' 处理。' };
-            emitter.emit('agent-notice', requestNotice);
-            runStore.appendRecord(run.runId, { type: 'notice', ...requestNotice });
-        }
-        runStore.appendRecord(run.runId, {
-            type: 'permission-mode', mode: permissionMode, action: 'run_start',
-            sandboxMode, enforcement: sandboxEnforcement,
-            sandboxBackend: runSandbox.backend,
-            sandboxUnenforced: runSandbox.unenforced,
-            grantId: permissionModeGrantId, confirmedAt: permissionModeConfirmedAt, ts: Date.now()
-        });
-        if (continueFromRunId) {
-            const continuationNotice = {
-                level: 'warn', code: 'continuation_warning',
-                message: '继续执行不会回滚上次已写入的文件或已执行的命令；上次结果未知的写操作/命令不会自动重放，已用“结果未知/未执行”结果回填。'
-            };
-            emitter.emit('agent-notice', continuationNotice);
-            runStore.appendRecord(run.runId, { type: 'notice', ...continuationNotice });
-        }
-        if (!workspace) {
-            const notice = {
-                level: 'warn', code: 'no_workspace',
-                message: workspaceNotice || '未选择工作区，文件类工具不可用。请先在对话顶部选择工作区。'
-            };
-            emitter.emit('agent-notice', notice);
-            runStore.appendRecord(run.runId, { type: 'notice', ...notice });
-        }
-
-        // M4 capability pre-check + agentModelSupport memory. The renderer
-        // capability hint is advisory only (warn, still try once); only a
-        // provider-confirmed memory for this endpoint skips tools directly.
-        // v2.3 M1: when the main process has no metadata entry for the model,
-        // emit model_metadata_missing once (renderer hints stay advisory).
-        if (modelMetaMissing) {
-            const missingNotice = {
-                level: 'warn', code: 'model_metadata_missing',
-                message: '主进程没有该模型的元数据，已按未知能力尝试（工具/上下文窗口以实际响应为准）。'
-            };
-            emitter.emit('agent-notice', missingNotice);
-            runStore.appendRecord(run.runId, { type: 'notice', ...missingNotice });
-        }
-        let modelSupportStore = null;
-        try { modelSupportStore = typeof getStore === 'function' ? getStore() : null; } catch (_) { modelSupportStore = null; }
-        if (modelSupportStore && providersCompat.isModelToolsUnsupported(modelSupportStore, { providerId, modelName, endpoint })) {
-            degraded = true;
-            degradedNoticeSent = true;
-            lastWarning = MODEL_DEGRADED_MESSAGE;
-            const remembered = { level: 'warn', code: 'model_degraded', message: '该模型此前已记录为不支持工具调用，本次直接按普通回答处理。' };
-            emitter.emit('agent-notice', remembered);
-            runStore.appendRecord(run.runId, { type: 'notice', ...remembered });
-        } else if (effectiveCapabilities.tools === false) {
-            const precheck = { level: 'warn', code: 'model_tools_maybe_unsupported', message: '当前模型可能不支持工具调用，Agent 可能会自动降级为普通回答。' };
-            emitter.emit('agent-notice', precheck);
-            runStore.appendRecord(run.runId, { type: 'notice', ...precheck });
-        }
-
-        let agentsMd = null;
-        if (workspace && !noTools) {
-            try { agentsMd = context.loadAgentsMd(workspace.path); }
-            catch (_) { agentsMd = { found: false, path: null, content: '', chars: 0, truncated: false }; }
-        }
-        emitter.emit('agent-context-loaded', {
-            agentsMd: {
-                ...(agentsMd?.found ? { path: agentsMd.path } : {}),
-                chars: agentsMd?.chars || 0,
-                truncated: !!agentsMd?.truncated,
-                found: !!agentsMd?.found
-            }
-        });
-
-        // noTools (workspaceSkipped "仅对话") -> no tool schemas and no Agent guidance.
-        const systemContent = noTools ? String(systemPrompt ?? '') : context.buildSystemContent({ systemPrompt, agentsMd });
-        // A4: MCP servers selected for this chat (chat.mcpServerIds) enter the
-        // Agent loop as namespaced tools with default ask permission. One
-        // session is created here and reused for every step, closed in finally.
-        const requestedMcpIds = noTools ? [] : Array.from(new Set((Array.isArray(mcpServerIds) ? mcpServerIds : []).map(String).filter(Boolean))).slice(0, 32);
-        if (requestedMcpIds.length) {
-            try {
-                const allConfiguredServers = mcpSchema.normalizeMcpServers(getStore()?.get('settings')?.mcpServers || []);
-                const configuredServers = allConfiguredServers
-                    .filter(server => server.enabled !== false && requestedMcpIds.includes(String(server.id)));
-                // PA-B5: mcpServerIds must be a subset of the configured servers;
-                // unknown ids are ignored and reported, never silently dropped.
-                const knownMcpIds = new Set(allConfiguredServers.map(server => String(server.id)));
-                const unknownMcpIds = requestedMcpIds.filter(id => !knownMcpIds.has(id));
-                if (unknownMcpIds.length) {
-                    const unknownNotice = {
-                        level: 'warn', code: 'mcp_server_unknown',
-                        message: '未知的 MCP 服务器 ID，已忽略：' + unknownMcpIds.join('、')
-                    };
-                    emitter.emit('agent-notice', unknownNotice);
-                    runStore.appendRecord(run.runId, { type: 'notice', ...unknownNotice });
-                }
-                if (configuredServers.length) {
-                    // v2.3 P1: pooled cross-run connections; a tools/list_changed
-                    // refresh (atomic replace in the pool) is surfaced once per
-                    // server as a notice; the new generation applies from the next
-                    // run's tool definitions.
-                    const toolsChangedSeen = new Set();
-                    const bridge = await require('./tools/mcpBridge').createMcpBridge(configuredServers, {
-                        signal: controller.signal,
-                        onToolsChanged: change => {
-                            const key = String(change && (change.serverId || change.serverName) || '');
-                            if (!key || toolsChangedSeen.has(key)) return;
-                            toolsChangedSeen.add(key);
-                            const changedNotice = {
-                                level: 'info', code: 'mcp_tools_changed',
-                                serverName: change.serverName || key,
-                                message: 'MCP 服务器「' + (change.serverName || key) + '」的工具列表已更新，下一次任务生效。'
-                            };
-                            emitter.emit('agent-notice', changedNotice);
-                            runStore.appendRecord(run.runId, { type: 'notice', ...changedNotice });
-                        }
-                    });
-                    mcpBridgeSession = bridge || null;
-                    mcpBridgeDefinitions = Array.isArray(bridge.definitions) ? bridge.definitions : [];
-                    // v2.1.1: single-server connection failure is isolated and
-                    // reported per server; the other servers stay usable.
-                    for (const failure of (bridge.errors || [])) {
-                        const failureNotice = {
-                            level: 'warn', code: 'mcp_server_unavailable',
-                            serverName: failure.serverName || failure.serverId || '',
-                            // v2.3 M2: structured per-server error code (MCP_*);
-                            // one failing server never disables the others.
-                            errorCode: failure.code || '',
-                            ...(Array.isArray(failure.missing) && failure.missing.length ? { missingCredentials: failure.missing } : {}),
-                            message: 'MCP 服务器「' + (failure.serverName || failure.serverId || '未知') + '」连接失败，已跳过该服务器：' + (failure.error || '')
-                        };
-                        emitter.emit('agent-notice', failureNotice);
-                        runStore.appendRecord(run.runId, { type: 'notice', ...failureNotice });
-                    }
-                    for (const warning of (bridge.warnings || [])) {
-                        const warningNotice = {
-                            level: 'warn', code: 'mcp_duplicate_tool_name',
-                            serverName: warning.serverName || warning.serverId || '',
-                            message: 'MCP 服务器「' + (warning.serverName || warning.serverId || '未知') + '」存在重复工具名，已保留首个：' + (warning.tool || '')
-                        };
-                        emitter.emit('agent-notice', warningNotice);
-                        runStore.appendRecord(run.runId, { type: 'notice', ...warningNotice });
-                    }
-                }
-            } catch (error) {
-                if (error?.name === 'AbortError' || controller.signal.aborted) throw error;
-                const mcpNotice = { level: 'warn', code: 'mcp_unavailable', message: 'MCP 服务器连接失败，已跳过 MCP 工具：' + (error?.message || String(error)) };
-                emitter.emit('agent-notice', mcpNotice);
-                runStore.appendRecord(run.runId, { type: 'notice', ...mcpNotice });
-            }
-        }
-        const registry = createToolRegistry({ extraTools: mcpBridgeDefinitions });
-        // M3: only tools that can actually trigger an approval (ask / MCP)
-        // carry the display-only `purpose` field, keeping the tool-schema token
-        // budget unchanged for read-only tools.
-        const approvalToolNames = new Set(registry.list()
-            .filter(definition => (definition.source || 'builtin') === 'builtin' && permissions.permissionForTool(definition) === 'ask')
-            .map(definition => definition.name));
-        const toolSchemas = noTools ? [] : addPurposeFieldToToolSchemas(registry.toolSchemas(), approvalToolNames);
-        // PA-A6: duplicate/invalid tool definitions are reported as a notice
-        // (MCP namespace collisions), never silently dropped.
-        const droppedTools = typeof registry.droppedTools === 'function' ? registry.droppedTools() : [];
-        for (const item of droppedTools) {
-            const dropNotice = {
-                level: 'warn', code: item.reason === 'duplicate_name' ? 'tool_name_collision' : 'tool_dropped',
-                message: item.reason === 'duplicate_name'
-                    ? '工具名冲突，已跳过：' + item.title + '（' + item.source + '）'
-                    : '工具定义无效，已跳过：' + (item.title || item.name || '(unknown)')
-            };
-            emitter.emit('agent-notice', dropNotice);
-            runStore.appendRecord(run.runId, { type: 'notice', ...dropNotice });
-        }
-        const toolCtx = {
-            workspace: workspace ? { id: workspace.id, name: workspace.name, path: workspace.path } : null,
-            signal: controller.signal,
-            settings,
-            sandboxPolicy: runSandboxPolicy,
-            sandboxProjection: runSandbox
-        };
-        const maxResultChars = settings.toolResultMaxChars || 24000;
-
-        // Continuation: rebuild the old run transcript. Unfinished read-only
-        // tool calls (permission auto) may be re-run; write/edit/command keep
-        // their synthetic "result unknown / not executed" tool result and are
-        // never replayed.
-        let continuationTranscript = null;
-        if (continueFromRunId) {
-            const overrides = new Map();
-            let rerunCount = 0;
-            // V21-A2: compare the whole workspace snapshot — an old run with no
-            // workspace snapshot, or the same id with a different (normalized)
-            // path, counts as changed; never replay old relative-path tools then.
-            const sameWorkspace = !!(continuedRunWorkspace && workspace
-                && continuedRunWorkspace.id === workspace.id
-                && workspaces.sameWorkspacePath(continuedRunWorkspace.path, workspace.path));
-            const workspaceChanged = !sameWorkspace;
-            // PB-A6: noTools ("仅对话") must not execute ANY tool, including
-            // read-only/network reruns from an unfinished previous run.
-            const unfinished = (noTools || workspaceChanged) ? [] : runStore.getUnfinishedCalls(continueFromRunId);
-            for (const item of unfinished) {
-                if (rerunCount >= MAX_CONTINUATION_READONLY_RERUNS) break;
-                const definition = registry.lookup(item.tool);
-                if (!definition || permissions.permissionForTool(definition) !== 'auto') continue;
-                const parsed = parseToolArgs(item.args, { toolName: item.tool });
-                if (!parsed.ok) continue;
-                const validation = registry.validate(item.tool, parsed.args);
-                if (!validation.ok) continue;
-                try {
-                    const prepared = await definition.prepare(parsed.args, toolCtx);
-                    if (!prepared || prepared.ok === false) continue;
-                    const permissionInfo = permissions.checkPermission({ definition, prepared, workspace });
-                    if (permissionInfo.requiresApproval) continue;
-                    if (controller.signal.aborted) throw abortError();
-                    const value = await definition.execute(prepared.args, toolCtx, prepared);
-                    const normalized = normalizeToolResult(value);
-                    const payload = { ...normalized, _untrusted: UNTRUSTED_NOTICE };
-                    let content;
-                    try {
-                        content = context.serializeToolResultForModel(payload, { maxChars: maxResultChars }).content;
-                    } catch (_) {
-                        content = syntheticToolContent('tool_error', '只读工具重跑结果无法序列化');
-                    }
-                    overrides.set(item.callId, content);
-                    rerunCount++;
-                } catch (error) {
-                    if (error?.name === 'AbortError' || controller.signal.aborted) throw abortError();
-                    // Keep the synthetic result for this call.
-                }
-            }
-            continuationTranscript = runStore.buildTranscript(continueFromRunId, {
-                overrides, maxResultChars, echoReasoning: modelEchoReasoning
-            });
-            if (rerunCount) {
-                const rerunNotice = {
-                    level: 'info', code: 'continuation_readonly_rerun',
-                    message: '继续执行时重新执行了 ' + rerunCount + ' 个上次未完成的只读工具调用。'
-                };
-                emitter.emit('agent-notice', rerunNotice);
-                runStore.appendRecord(run.runId, { type: 'notice', ...rerunNotice });
-            }
-            if (workspaceChanged) {
-                const workspaceChangedNotice = {
-                    level: 'warn', code: 'continuation_workspace_changed',
-                    message: '原运行所属工作区与当前工作区不一致，继续执行不会重跑上次未完成的只读工具，已用“未执行/结果未知”结果回填。'
-                };
-                emitter.emit('agent-notice', workspaceChangedNotice);
-                runStore.appendRecord(run.runId, { type: 'notice', ...workspaceChangedNotice });
-            }
-        }
-
-        const historyResult = context.buildAgentHistory({
-            messages, agentRunRefs, chatId, runStore,
-            continueFromRunId, continuationTranscript,
-            maxResultChars, echoReasoning: modelEchoReasoning
-        });
-        for (const notice of historyResult.notices || []) {
-            emitter.emit('agent-notice', notice);
-            runStore.appendRecord(run.runId, { type: 'notice', ...notice });
-        }
-        const history = historyResult.messages;
-        const currentRunStartIndex = history.length;
-        const toolSchemaTokens = textBudget.estimateToolSchemas(toolSchemas);
         const emitContextNotices = notices => {
             for (const notice of notices || []) {
                 if (!notice || !notice.code || emittedNoticeCodes.has(notice.code)) continue;
@@ -1599,6 +1077,610 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         }
 
         if (!terminalStatus) terminalStatus = 'completed';
+    } finally {
+        Object.assign(runState, {
+            terminalStatus, finalText, lastWarning, lastModel, lastUsage, lastFinishReason,
+            firstTokenLatency, degraded, degradedNoticeSent, sandboxFatal, lastAttemptsUsed,
+            runToolCalls, limitNoticeSent, noToolsNoticeSent, emittedNoticeCodes, failureStreak,
+            usageTotal, stepSummaries, retryNoticeSent
+        });
+    }
+    return { terminalStatus, finalText, usageTotal, stepSummaries, terminalError: null, state: runState };
+}
+
+
+async function handleAgentRequest(event, requestData = {}) {
+    const startedAt = Date.now();
+    const data = requestData && typeof requestData === 'object' ? requestData : {};
+const { chatId, requestId, providerId, modelName, systemPrompt, messages,
+    enableThinking, temperature, top_p, max_tokens, maxTokenParameter,
+    modelCapabilities, contextWindowTokens, agentRunRefs, mcpServerIds } = data;
+    const continueFromRunId = typeof data.continueFromRunId === 'string' && data.continueFromRunId
+        ? data.continueFromRunId
+        : (typeof data.continuationOf === 'string' && data.continuationOf ? data.continuationOf : null);
+    // v2.3 M1: the main-process model metadata is authoritative. Renderer
+    // modelCapabilities/contextWindowTokens are hints only; a missing main
+    // metadata entry emits model_metadata_missing and the renderer hint is
+    // used as a fallback so existing behaviour is preserved.
+    const resolvedModelInfo = llmCapabilities.resolveModelInfo(providerId, modelName);
+    const modelMetaMissing = !resolvedModelInfo.found;
+    // v2.3 M3: the session reasoning effort is validated against the model's
+    // declared reasoningEfforts before any network I/O. An undeclared level is
+    // rejected with UNSUPPORTED_REASONING_EFFORT (never clamped/aliased).
+    const reasoningEffort = typeof data.reasoningEffort === 'string' ? data.reasoningEffort.trim().slice(0, 32) : '';
+    if (reasoningEffort && !Object.prototype.hasOwnProperty.call(resolvedModelInfo.reasoningEfforts || {}, reasoningEffort)) {
+        // Rejected before any network I/O; reported on the same stream-error
+        // channel the renderer already handles (no run is created).
+        const effortError = new llmErrors.LlmError(
+            '模型「' + String(modelName || '') + '」不支持推理等级「' + reasoningEffort + '」。',
+            'UNSUPPORTED_REASONING_EFFORT',
+            { param: 'reasoning_effort', retryable: false }
+        );
+        event.reply('stream-error', {
+            chatId, requestId, providerId, modelName,
+            error: effortError.message,
+            code: 'UNSUPPORTED_REASONING_EFFORT',
+            retryable: false,
+            diagnostics: llmErrors.diagnosticsOf(effortError, {
+                providerId, modelName, attempts: 0, retryable: false
+            })
+        });
+        return;
+    }
+    const modelEchoReasoning = providersCompat.shouldEchoReasoning(modelName, resolvedModelInfo);
+    const rendererContextHint = Number(contextWindowTokens);
+    const hintContextWindow = Number.isFinite(rendererContextHint) && rendererContextHint > 0 && rendererContextHint <= 100000000
+        ? Math.floor(rendererContextHint) : null;
+    const contextLimitValue = resolvedModelInfo.contextWindow != null ? resolvedModelInfo.contextWindow : hintContextWindow;
+    const validContextWindow = Number.isFinite(contextLimitValue) && contextLimitValue > 0 && contextLimitValue <= 100000000
+        ? Math.floor(contextLimitValue) : null;
+    // Capability hint: the renderer's tools:false warning stays advisory; the
+    // main-process declaration wins when present.
+    const mainCapabilities = resolvedModelInfo.capabilities || {};
+    const effectiveCapabilities = {
+        ...(modelCapabilities && typeof modelCapabilities === 'object' ? modelCapabilities : {}),
+        ...mainCapabilities
+    };
+    const explicitMaxTokens = Number(max_tokens) > 0 ? Math.floor(Number(max_tokens)) : null;
+    const reply = (channel, payload = {}) => event.reply(channel, { chatId, requestId, providerId, modelName, ...payload });
+    const emitter = createAgentEmitter(reply, { chatId, requestId, providerId, modelName });
+    const controller = new AbortController();
+    controller.requestId = requestId;
+    controller.mode = 'agent';
+    controller.chatId = typeof chatId === 'string' ? chatId : null;
+    global.activeStreamControllers ||= [];
+    global.activeStreamControllers.push(controller);
+
+    let resolveDone;
+    const done = new Promise(resolve => { resolveDone = resolve; });
+    activeRuns.set(controller, { controller, done });
+
+    const broker = getApprovalBroker();
+    // Cancellation is synchronous: an abort rejects every pending approval.
+    const onAbort = () => { broker.cancelRun(requestId); };
+    controller.signal.addEventListener('abort', onAbort, { once: true });
+
+    const runStore = getDefaultRunStore();
+    const settings = getAgentSettings();
+    const retryMax = llmRetry.clampRetryMax(settings.llmRetryMax);
+    const maxSteps = clampMaxSteps(data.agent?.maxSteps, settings.maxSteps);
+    const maxToolCallsPerStep = Number.isInteger(settings.maxToolCallsPerStep) && settings.maxToolCallsPerStep > 0
+        ? settings.maxToolCallsPerStep : 16;
+
+    let run = null;
+    let workspace = null;
+    let permissionMode = 'standard';
+    let permissionSnapshotMode = 'standard';
+    let permissionModeGrantId = null;
+    let permissionModeConfirmedAt = null;
+    let noTools = data.noTools === true;
+    let permissionModeDowngraded = false;
+    let mcpBridgeSession = null;
+    let mcpBridgeDefinitions = [];
+    let terminalStatus = null;
+    let terminalError = null;
+    let terminalDiagnostics = null;
+    // v2.3 M4: run-level sandbox projection (real values; legacy records
+    // without these fields are read as 'none' by session.js).
+    let runSandboxPolicy = null;
+    let runSandbox = { sandboxMode: 'none', enforcement: 'none', backend: 'none', unenforced: ['network', 'read', 'write'] };
+    let sandboxFatal = null;
+    let lastAttemptsUsed = 0;
+    let endpointForDiagnostics = '';
+    let resolvedApiKeyForRedaction = '';
+    let runFinished = false;
+    let endEmitted = false;
+    let lastUsage = null;
+    let lastModel = modelName;
+    let lastFinishReason = null;
+    let lastWarning = null;
+    let firstTokenLatency = null;
+    let finalText = null;
+    let runToolCalls = 0;
+    let limitNoticeSent = false;
+    let noToolsNoticeSent = false;
+    const emittedNoticeCodes = new Set();
+    let degraded = false;
+    let degradedNoticeSent = false;
+    const failureStreak = new Map();
+    const usageTotal = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+    const stepSummaries = [];
+    const retryNoticeSent = new Set();
+
+    const buildEndPayload = () => {
+        const bounded = boundStepSummaries(stepSummaries);
+        return {
+            usage: { ...usageTotal },
+            model: lastModel, firstTokenLatency,
+            totalDurationMs: Date.now() - startedAt, finishReason: lastFinishReason,
+            time: formatTime(), agentRunId: run?.runId, agentStatus: terminalStatus,
+            permissionMode,
+            sandboxMode: runSandbox.sandboxMode,
+            enforcement: runSandbox.enforcement,
+            ...(runSandbox.backend ? { sandboxBackend: runSandbox.backend } : {}),
+            ...(Array.isArray(runSandbox.unenforced) ? { sandboxUnenforced: runSandbox.unenforced.slice() } : {}),
+            steps: bounded.steps,
+            ...(bounded.truncated ? { stepsTruncated: true } : {}),
+            usageTotal: { ...usageTotal },
+            ...(typeof finalText === 'string' ? { finalText } : {})
+        };
+    };
+    const emitStreamEnd = extra => {
+        if (endEmitted) return;
+        endEmitted = true;
+        const payload = buildEndPayload();
+        let warning = lastWarning;
+        if (terminalStatus === 'cancelled') warning = undefined;
+        emitter.emit('stream-end', { ...payload, warning, ...extra });
+    };
+
+    try {
+        // Agent credentials are resolved only by providerId from saved settings;
+        // renderer-supplied endpoints/keys are ignored.
+        const credentials = resolveStoredProvider(providerId);
+        if (credentials.error) throw new Error(credentials.error);
+        const { endpoint, apiKey: resolvedApiKey } = credentials;
+        endpointForDiagnostics = endpoint;
+        resolvedApiKeyForRedaction = resolvedApiKey;
+
+        if (typeof chatId === 'string' && chatId && activeChatControllers.has(chatId)) {
+            throw new Error('同一对话已有运行中的 Agent 任务，请等待其结束或停止后再试。');
+        }
+        let continuedRunWorkspace = null;
+        if (continueFromRunId) {
+            const { isValidRunId } = require('./session');
+            if (!isValidRunId(continueFromRunId)) throw new Error('继续执行失败：无效的原运行 ID');
+            const info = runStore.getRunInfo(continueFromRunId);
+            if (!info || !info.header) throw new Error('继续执行失败：找不到原运行记录');
+            if (info.header.chatId !== chatId) throw new Error('继续执行失败：原运行不属于当前对话');
+            if (!CONTINUATION_ALLOWED_STATUSES.has(info.status)) {
+                throw new Error('继续执行失败：该运行当前状态不可继续（' + info.status + '）');
+            }
+            continuedRunWorkspace = info.header.workspace && typeof info.header.workspace === 'object'
+                ? { id: info.header.workspace.id || '', path: info.header.workspace.path || '' }
+                : null;
+        }
+
+        let workspaceNotice = null;
+        if (typeof data.workspaceId === 'string' && data.workspaceId) {
+            const resolved = workspaces.resolveWorkspace(data.workspaceId);
+            if (resolved.workspace) workspace = resolved.workspace;
+            else workspaceNotice = '工作区不可用：' + (resolved.error || '未知错误') + '。文件类工具不可用，请重新选择工作区。';
+        }
+        controller.workspaceId = workspace ? workspace.id : null;
+        // PA-B1: the permission grade is authoritative main-process state. The
+        // renderer request field is a *request*, never an authorization: the run
+        // grade is the stricter of the authoritative state and the request, so a
+        // request can only tighten this run. Widening to full-auto requires the
+        // main-process grant (set-agent-permission-mode), never the field.
+        // PB-B1: a full-auto grant is bound to (chatId, workspaceId); a request
+        // for another workspace is tightened to standard (with a notice).
+        const permissionSnapshot = permissionState.getEffectiveAuthoritativeState(chatId, workspace ? workspace.id : null);
+        const requestedPermissionMode = permissionState.normalizePermissionMode(data.permissionMode ?? data.agent?.permissionMode);
+        permissionSnapshotMode = permissionState.stricterPermissionMode(permissionSnapshot.mode, requestedPermissionMode);
+        permissionMode = permissionSnapshotMode;
+        permissionModeGrantId = permissionMode === 'full-auto' ? (permissionSnapshot.grantId || null) : null;
+        permissionModeConfirmedAt = permissionMode === 'full-auto' ? (permissionSnapshot.confirmedAt || null) : null;
+        const permissionWorkspaceMismatch = permissionSnapshot.mismatch === true;
+        if (permissionMode === 'full-auto' && !workspace) {
+            permissionMode = 'standard';
+            permissionSnapshotMode = 'standard';
+            permissionModeDowngraded = true;
+        }
+        const getEffectivePermissionMode = () => permissionState.stricterPermissionMode(
+            permissionState.getEffectiveAuthoritativeState(chatId, workspace ? workspace.id : null).mode,
+            permissionSnapshotMode);
+        // v2.3 M4 (S2): project the permission preset onto sandboxMode ×
+        // approvalPolicy. full-auto = workspace-write + never; danger-full-access
+        // is only reachable through its own explicit confirmation grant.
+        const dangerFullAccessGranted = permissionMode === 'full-auto'
+            && permissionSnapshot.dangerFullAccess === true
+            && !permissionWorkspaceMismatch;
+        const sandboxPreset = permissions.resolvePermissionPreset(permissionMode, { dangerFullAccess: dangerFullAccessGranted });
+        if (workspace) {
+            try {
+                runSandboxPolicy = sandbox.resolveSandboxPolicy({ mode: sandboxPreset.sandboxMode, workspaceRoot: workspace.path });
+                // G1: the helper is prepared (compiled on first use) before the
+                // run header is written, so the recorded enforcement is the real
+                // value (partial only when the helper actually exists). The fast
+                // path stays synchronous when a verified helper is prepared.
+                runSandbox = sandbox.isSandboxPrepared()
+                    ? sandbox.projectRunSandbox(runSandboxPolicy)
+                    : await sandbox.prepareRunSandbox(runSandboxPolicy);
+            } catch (error) {
+                runSandboxPolicy = null;
+                runSandbox = {
+                    sandboxMode: sandboxPreset.sandboxMode,
+                    enforcement: 'none',
+                    backend: 'none',
+                    unenforced: ['network', 'read', 'write'],
+                    error: error?.code || 'SANDBOX_INVALID_ROOT',
+                    errorMessage: error?.message || ''
+                };
+            }
+        } else {
+            runSandboxPolicy = null;
+            runSandbox = { sandboxMode: 'none', enforcement: 'none', backend: 'none', unenforced: ['network', 'read', 'write'] };
+        }
+        const sandboxMode = runSandbox.sandboxMode;
+        const sandboxEnforcement = runSandbox.enforcement;
+        noTools = data.noTools === true;
+        run = runStore.createRun({
+            chatId, requestId, providerId, modelName,
+            workspace: workspace ? { id: workspace.id, name: workspace.name, path: workspace.path } : null,
+            startedAt, maxSteps, mode: 'agent', permissionMode,
+            permissionModeGrantId, permissionModeConfirmedAt,
+            // v2.3 M4: real sandbox projection. Windows backend is always
+            // 'partial' with unenforced ['network','read']; danger-full-access
+            // is 'none'. Never omitted.
+            sandboxMode, enforcement: sandboxEnforcement,
+            sandboxBackend: runSandbox.backend,
+            sandboxUnenforced: runSandbox.unenforced,
+            ...(runSandbox.error ? { sandboxError: runSandbox.error } : {}),
+            ...(continueFromRunId ? { continuationOf: continueFromRunId } : {})
+        });
+        controller.runId = run.runId;
+        controller.sandboxMode = sandboxMode;
+        controller.enforcement = sandboxEnforcement;
+        controller.sandboxBackend = runSandbox.backend;
+        controller.sandboxUnenforced = Array.isArray(runSandbox.unenforced) ? runSandbox.unenforced.slice() : [];
+        if (typeof chatId === 'string' && chatId) activeChatControllers.set(chatId, controller);
+        if (workspace) workspaces.acquireWorkspace(workspace.id, run.runId);
+
+        emitter.emit('stream-start');
+        emitter.emit('agent-run-start', {
+            runId: run.runId,
+            workspace: workspace ? { id: workspace.id, name: workspace.name, path: workspace.path } : null,
+            maxSteps,
+            capabilities: modelCapabilities && typeof modelCapabilities === 'object' ? modelCapabilities : null,
+            ...(contextWindowTokens ? { contextWindowTokens } : {}),
+            permissionMode,
+            sandboxMode,
+            enforcement: sandboxEnforcement,
+            sandboxBackend: runSandbox.backend,
+            sandboxUnenforced: runSandbox.unenforced,
+            permissionModeGrantId,
+            permissionModeConfirmedAt,
+            ...(noTools ? { noTools: true } : {}),
+            ...(continueFromRunId ? { continuationOf: continueFromRunId } : {})
+        });
+        if (permissionModeDowngraded) {
+            const modeNotice = { level: 'warn', code: 'permission_mode_unavailable', message: '未选择工作区，不能使用全自动权限档，已按 standard 处理。' };
+            emitter.emit('agent-notice', modeNotice);
+            runStore.appendRecord(run.runId, { type: 'notice', ...modeNotice });
+        }
+        if (permissionWorkspaceMismatch) {
+            const mismatchNotice = {
+                level: 'warn', code: 'permission_mode_unavailable',
+                message: '全自动授权仅对确认时选择的工作区有效，当前工作区不一致或未选择工作区，全自动未生效（本次按 ' + permissionMode + ' 处理）。'
+            };
+            emitter.emit('agent-notice', mismatchNotice);
+            runStore.appendRecord(run.runId, { type: 'notice', ...mismatchNotice });
+        }
+        // PA-B1: a renderer request may only tighten. When the run's request field
+        // asked for a wider grade than the main process has granted, say so instead
+        // of silently running at the stricter grade.
+        if (requestedPermissionMode !== permissionSnapshotMode
+            && !(permissionWorkspaceMismatch && requestedPermissionMode === 'full-auto')) {
+            const requestNotice = requestedPermissionMode === 'full-auto'
+                ? { level: 'warn', code: 'permission_mode_unavailable', message: '未开启全自动授权（需在主进程确认），本次按 ' + (permissionSnapshotMode === 'standard' ? 'standard' : '只读') + ' 处理。' }
+                : { level: 'warn', code: 'permission_mode_unavailable', message: '请求的权限档位高于当前授权，本次按 ' + (permissionSnapshotMode === 'standard' ? 'standard' : '只读') + ' 处理。' };
+            emitter.emit('agent-notice', requestNotice);
+            runStore.appendRecord(run.runId, { type: 'notice', ...requestNotice });
+        }
+        runStore.appendRecord(run.runId, {
+            type: 'permission-mode', mode: permissionMode, action: 'run_start',
+            sandboxMode, enforcement: sandboxEnforcement,
+            sandboxBackend: runSandbox.backend,
+            sandboxUnenforced: runSandbox.unenforced,
+            grantId: permissionModeGrantId, confirmedAt: permissionModeConfirmedAt, ts: Date.now()
+        });
+        if (continueFromRunId) {
+            const continuationNotice = {
+                level: 'warn', code: 'continuation_warning',
+                message: '继续执行不会回滚上次已写入的文件或已执行的命令；上次结果未知的写操作/命令不会自动重放，已用“结果未知/未执行”结果回填。'
+            };
+            emitter.emit('agent-notice', continuationNotice);
+            runStore.appendRecord(run.runId, { type: 'notice', ...continuationNotice });
+        }
+        if (!workspace) {
+            const notice = {
+                level: 'warn', code: 'no_workspace',
+                message: workspaceNotice || '未选择工作区，文件类工具不可用。请先在对话顶部选择工作区。'
+            };
+            emitter.emit('agent-notice', notice);
+            runStore.appendRecord(run.runId, { type: 'notice', ...notice });
+        }
+
+        // M4 capability pre-check + agentModelSupport memory. The renderer
+        // capability hint is advisory only (warn, still try once); only a
+        // provider-confirmed memory for this endpoint skips tools directly.
+        // v2.3 M1: when the main process has no metadata entry for the model,
+        // emit model_metadata_missing once (renderer hints stay advisory).
+        if (modelMetaMissing) {
+            const missingNotice = {
+                level: 'warn', code: 'model_metadata_missing',
+                message: '主进程没有该模型的元数据，已按未知能力尝试（工具/上下文窗口以实际响应为准）。'
+            };
+            emitter.emit('agent-notice', missingNotice);
+            runStore.appendRecord(run.runId, { type: 'notice', ...missingNotice });
+        }
+        let modelSupportStore = null;
+        try { modelSupportStore = typeof getStore === 'function' ? getStore() : null; } catch (_) { modelSupportStore = null; }
+        if (modelSupportStore && providersCompat.isModelToolsUnsupported(modelSupportStore, { providerId, modelName, endpoint })) {
+            degraded = true;
+            degradedNoticeSent = true;
+            lastWarning = MODEL_DEGRADED_MESSAGE;
+            const remembered = { level: 'warn', code: 'model_degraded', message: '该模型此前已记录为不支持工具调用，本次直接按普通回答处理。' };
+            emitter.emit('agent-notice', remembered);
+            runStore.appendRecord(run.runId, { type: 'notice', ...remembered });
+        } else if (effectiveCapabilities.tools === false) {
+            const precheck = { level: 'warn', code: 'model_tools_maybe_unsupported', message: '当前模型可能不支持工具调用，Agent 可能会自动降级为普通回答。' };
+            emitter.emit('agent-notice', precheck);
+            runStore.appendRecord(run.runId, { type: 'notice', ...precheck });
+        }
+
+        let agentsMd = null;
+        if (workspace && !noTools) {
+            try { agentsMd = context.loadAgentsMd(workspace.path); }
+            catch (_) { agentsMd = { found: false, path: null, content: '', chars: 0, truncated: false }; }
+        }
+        emitter.emit('agent-context-loaded', {
+            agentsMd: {
+                ...(agentsMd?.found ? { path: agentsMd.path } : {}),
+                chars: agentsMd?.chars || 0,
+                truncated: !!agentsMd?.truncated,
+                found: !!agentsMd?.found
+            }
+        });
+
+        // noTools (workspaceSkipped "仅对话") -> no tool schemas and no Agent guidance.
+        const systemContent = noTools ? String(systemPrompt ?? '') : context.buildSystemContent({ systemPrompt, agentsMd });
+        // A4: MCP servers selected for this chat (chat.mcpServerIds) enter the
+        // Agent loop as namespaced tools with default ask permission. One
+        // session is created here and reused for every step, closed in finally.
+        const requestedMcpIds = noTools ? [] : Array.from(new Set((Array.isArray(mcpServerIds) ? mcpServerIds : []).map(String).filter(Boolean))).slice(0, 32);
+        if (requestedMcpIds.length) {
+            try {
+                const allConfiguredServers = mcpSchema.normalizeMcpServers(getStore()?.get('settings')?.mcpServers || []);
+                const configuredServers = allConfiguredServers
+                    .filter(server => server.enabled !== false && requestedMcpIds.includes(String(server.id)));
+                // PA-B5: mcpServerIds must be a subset of the configured servers;
+                // unknown ids are ignored and reported, never silently dropped.
+                const knownMcpIds = new Set(allConfiguredServers.map(server => String(server.id)));
+                const unknownMcpIds = requestedMcpIds.filter(id => !knownMcpIds.has(id));
+                if (unknownMcpIds.length) {
+                    const unknownNotice = {
+                        level: 'warn', code: 'mcp_server_unknown',
+                        message: '未知的 MCP 服务器 ID，已忽略：' + unknownMcpIds.join('、')
+                    };
+                    emitter.emit('agent-notice', unknownNotice);
+                    runStore.appendRecord(run.runId, { type: 'notice', ...unknownNotice });
+                }
+                if (configuredServers.length) {
+                    // v2.3 P1: pooled cross-run connections; a tools/list_changed
+                    // refresh (atomic replace in the pool) is surfaced once per
+                    // server as a notice; the new generation applies from the next
+                    // run's tool definitions.
+                    const toolsChangedSeen = new Set();
+                    const bridge = await require('./tools/mcpBridge').createMcpBridge(configuredServers, {
+                        signal: controller.signal,
+                        onToolsChanged: change => {
+                            const key = String(change && (change.serverId || change.serverName) || '');
+                            if (!key || toolsChangedSeen.has(key)) return;
+                            toolsChangedSeen.add(key);
+                            const changedNotice = {
+                                level: 'info', code: 'mcp_tools_changed',
+                                serverName: change.serverName || key,
+                                message: 'MCP 服务器「' + (change.serverName || key) + '」的工具列表已更新，下一次任务生效。'
+                            };
+                            emitter.emit('agent-notice', changedNotice);
+                            runStore.appendRecord(run.runId, { type: 'notice', ...changedNotice });
+                        }
+                    });
+                    mcpBridgeSession = bridge || null;
+                    mcpBridgeDefinitions = Array.isArray(bridge.definitions) ? bridge.definitions : [];
+                    // v2.1.1: single-server connection failure is isolated and
+                    // reported per server; the other servers stay usable.
+                    for (const failure of (bridge.errors || [])) {
+                        const failureNotice = {
+                            level: 'warn', code: 'mcp_server_unavailable',
+                            serverName: failure.serverName || failure.serverId || '',
+                            // v2.3 M2: structured per-server error code (MCP_*);
+                            // one failing server never disables the others.
+                            errorCode: failure.code || '',
+                            ...(Array.isArray(failure.missing) && failure.missing.length ? { missingCredentials: failure.missing } : {}),
+                            message: 'MCP 服务器「' + (failure.serverName || failure.serverId || '未知') + '」连接失败，已跳过该服务器：' + (failure.error || '')
+                        };
+                        emitter.emit('agent-notice', failureNotice);
+                        runStore.appendRecord(run.runId, { type: 'notice', ...failureNotice });
+                    }
+                    for (const warning of (bridge.warnings || [])) {
+                        const warningNotice = {
+                            level: 'warn', code: 'mcp_duplicate_tool_name',
+                            serverName: warning.serverName || warning.serverId || '',
+                            message: 'MCP 服务器「' + (warning.serverName || warning.serverId || '未知') + '」存在重复工具名，已保留首个：' + (warning.tool || '')
+                        };
+                        emitter.emit('agent-notice', warningNotice);
+                        runStore.appendRecord(run.runId, { type: 'notice', ...warningNotice });
+                    }
+                }
+            } catch (error) {
+                if (error?.name === 'AbortError' || controller.signal.aborted) throw error;
+                const mcpNotice = { level: 'warn', code: 'mcp_unavailable', message: 'MCP 服务器连接失败，已跳过 MCP 工具：' + (error?.message || String(error)) };
+                emitter.emit('agent-notice', mcpNotice);
+                runStore.appendRecord(run.runId, { type: 'notice', ...mcpNotice });
+            }
+        }
+        const registry = createToolRegistry({ extraTools: mcpBridgeDefinitions });
+        // M3: only tools that can actually trigger an approval (ask / MCP)
+        // carry the display-only `purpose` field, keeping the tool-schema token
+        // budget unchanged for read-only tools.
+        const approvalToolNames = new Set(registry.list()
+            .filter(definition => (definition.source || 'builtin') === 'builtin' && permissions.permissionForTool(definition) === 'ask')
+            .map(definition => definition.name));
+        const toolSchemas = noTools ? [] : addPurposeFieldToToolSchemas(registry.toolSchemas(), approvalToolNames);
+        // PA-A6: duplicate/invalid tool definitions are reported as a notice
+        // (MCP namespace collisions), never silently dropped.
+        const droppedTools = typeof registry.droppedTools === 'function' ? registry.droppedTools() : [];
+        for (const item of droppedTools) {
+            const dropNotice = {
+                level: 'warn', code: item.reason === 'duplicate_name' ? 'tool_name_collision' : 'tool_dropped',
+                message: item.reason === 'duplicate_name'
+                    ? '工具名冲突，已跳过：' + item.title + '（' + item.source + '）'
+                    : '工具定义无效，已跳过：' + (item.title || item.name || '(unknown)')
+            };
+            emitter.emit('agent-notice', dropNotice);
+            runStore.appendRecord(run.runId, { type: 'notice', ...dropNotice });
+        }
+        const toolCtx = {
+            workspace: workspace ? { id: workspace.id, name: workspace.name, path: workspace.path } : null,
+            signal: controller.signal,
+            settings,
+            sandboxPolicy: runSandboxPolicy,
+            sandboxProjection: runSandbox
+        };
+        const maxResultChars = settings.toolResultMaxChars || 24000;
+
+        // Continuation: rebuild the old run transcript. Unfinished read-only
+        // tool calls (permission auto) may be re-run; write/edit/command keep
+        // their synthetic "result unknown / not executed" tool result and are
+        // never replayed.
+        let continuationTranscript = null;
+        if (continueFromRunId) {
+            const overrides = new Map();
+            let rerunCount = 0;
+            // V21-A2: compare the whole workspace snapshot — an old run with no
+            // workspace snapshot, or the same id with a different (normalized)
+            // path, counts as changed; never replay old relative-path tools then.
+            const sameWorkspace = !!(continuedRunWorkspace && workspace
+                && continuedRunWorkspace.id === workspace.id
+                && workspaces.sameWorkspacePath(continuedRunWorkspace.path, workspace.path));
+            const workspaceChanged = !sameWorkspace;
+            // PB-A6: noTools ("仅对话") must not execute ANY tool, including
+            // read-only/network reruns from an unfinished previous run.
+            const unfinished = (noTools || workspaceChanged) ? [] : runStore.getUnfinishedCalls(continueFromRunId);
+            for (const item of unfinished) {
+                if (rerunCount >= MAX_CONTINUATION_READONLY_RERUNS) break;
+                const definition = registry.lookup(item.tool);
+                if (!definition || permissions.permissionForTool(definition) !== 'auto') continue;
+                const parsed = parseToolArgs(item.args, { toolName: item.tool });
+                if (!parsed.ok) continue;
+                const validation = registry.validate(item.tool, parsed.args);
+                if (!validation.ok) continue;
+                try {
+                    const prepared = await definition.prepare(parsed.args, toolCtx);
+                    if (!prepared || prepared.ok === false) continue;
+                    const permissionInfo = permissions.checkPermission({ definition, prepared, workspace });
+                    if (permissionInfo.requiresApproval) continue;
+                    if (controller.signal.aborted) throw abortError();
+                    const value = await definition.execute(prepared.args, toolCtx, prepared);
+                    const normalized = normalizeToolResult(value);
+                    const payload = { ...normalized, _untrusted: UNTRUSTED_NOTICE };
+                    let content;
+                    try {
+                        content = context.serializeToolResultForModel(payload, { maxChars: maxResultChars }).content;
+                    } catch (_) {
+                        content = syntheticToolContent('tool_error', '只读工具重跑结果无法序列化');
+                    }
+                    overrides.set(item.callId, content);
+                    rerunCount++;
+                } catch (error) {
+                    if (error?.name === 'AbortError' || controller.signal.aborted) throw abortError();
+                    // Keep the synthetic result for this call.
+                }
+            }
+            continuationTranscript = runStore.buildTranscript(continueFromRunId, {
+                overrides, maxResultChars, echoReasoning: modelEchoReasoning
+            });
+            if (rerunCount) {
+                const rerunNotice = {
+                    level: 'info', code: 'continuation_readonly_rerun',
+                    message: '继续执行时重新执行了 ' + rerunCount + ' 个上次未完成的只读工具调用。'
+                };
+                emitter.emit('agent-notice', rerunNotice);
+                runStore.appendRecord(run.runId, { type: 'notice', ...rerunNotice });
+            }
+            if (workspaceChanged) {
+                const workspaceChangedNotice = {
+                    level: 'warn', code: 'continuation_workspace_changed',
+                    message: '原运行所属工作区与当前工作区不一致，继续执行不会重跑上次未完成的只读工具，已用“未执行/结果未知”结果回填。'
+                };
+                emitter.emit('agent-notice', workspaceChangedNotice);
+                runStore.appendRecord(run.runId, { type: 'notice', ...workspaceChangedNotice });
+            }
+        }
+
+        const historyResult = context.buildAgentHistory({
+            messages, agentRunRefs, chatId, runStore,
+            continueFromRunId, continuationTranscript,
+            maxResultChars, echoReasoning: modelEchoReasoning
+        });
+        for (const notice of historyResult.notices || []) {
+            emitter.emit('agent-notice', notice);
+            runStore.appendRecord(run.runId, { type: 'notice', ...notice });
+        }
+        const history = historyResult.messages;
+        const currentRunStartIndex = history.length;
+        const toolSchemaTokens = textBudget.estimateToolSchemas(toolSchemas);
+        // v2.4 A: the inner loop is a reentrant driver shared with subagent
+        // runs. Mutable counters live in one state object so the outer catch /
+        // finally and the driver observe the same values.
+        const runState = {
+            terminalStatus, finalText, lastWarning, lastModel, lastUsage, lastFinishReason,
+            firstTokenLatency, degraded, degradedNoticeSent, sandboxFatal, lastAttemptsUsed,
+            runToolCalls, limitNoticeSent, noToolsNoticeSent,
+            emittedNoticeCodes, failureStreak, usageTotal, stepSummaries, retryNoticeSent
+        };
+        const loopCtx = {
+            run, chatId, requestId, providerId, modelName,
+            emitter, controller, broker, runStore, registry, workspace, toolCtx,
+            history, systemContent,
+            maxSteps, maxToolCallsPerStep, permissionMode, getEffectivePermissionMode,
+            settings, retryMax, noTools, runSandbox,
+            enableThinking, temperature, top_p, max_tokens, maxTokenParameter,
+            resolvedModelInfo, modelEchoReasoning, reasoningEffort,
+            validContextWindow, explicitMaxTokens, maxResultChars,
+            toolSchemas, toolSchemaTokens, currentRunStartIndex,
+            modelSupportStore, endpoint, resolvedApiKey, resolvedApiKeyForRedaction, startedAt,
+            depth: 0, subagentId: null, parentRunId: null,
+            state: runState
+        };
+        try {
+            await runAgentLoop(loopCtx);
+        } finally {
+            terminalStatus = runState.terminalStatus;
+            finalText = runState.finalText;
+            lastWarning = runState.lastWarning;
+            lastModel = runState.lastModel;
+            lastUsage = runState.lastUsage;
+            lastFinishReason = runState.lastFinishReason;
+            firstTokenLatency = runState.firstTokenLatency;
+            degraded = runState.degraded;
+            degradedNoticeSent = runState.degradedNoticeSent;
+            lastAttemptsUsed = runState.lastAttemptsUsed;
+        }
+        if (!terminalStatus) terminalStatus = 'completed';
         emitStreamEnd();
     } catch (error) {
         emitter.flush();
@@ -1653,6 +1735,19 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         }
     } finally {
         broker.cancelRun(requestId);
+        // v2.4 A: cascade cancellation skeleton. Children are drained before
+        // the parent's run is finished (never after), bounded to 2s so a stuck
+        // child cannot block parent cleanup.
+        try {
+            const subagentManager = require('./subagents/manager');
+            // Only await when a child actually exists: the no-subagent path
+            // must stay synchronous-equivalent to v2.3.0 (existing tests assert
+            // side effects right after the terminal event).
+            if (run && subagentManager.getActiveSubagentCount() > 0
+                && typeof subagentManager.drainDescendants === 'function') {
+                await subagentManager.drainDescendants(run.runId, subagentManager.DRAIN_TIMEOUT_MS);
+            }
+        } catch (_) { /* best-effort cleanup */ }
         controller.signal.removeEventListener('abort', onAbort);
         global.activeStreamControllers = (global.activeStreamControllers || []).filter(c => c !== controller);
         if (run && !runFinished) {
@@ -1693,6 +1788,17 @@ function registerExternalRunShutdown(fn) {
 
 async function shutdownAgentRuns(timeoutMs = 2000) {
     const runs = Array.from(activeRuns.values());
+    // v2.4 A: children are stopped first (depth descending) so a parent abort
+    // never leaves an orphan child run behind.
+    try {
+        const subagentManager = require('./subagents/manager');
+        if (typeof subagentManager.drainDescendants === 'function') {
+            for (const entry of runs) {
+                const runId = entry.controller && entry.controller.runId;
+                if (runId) await subagentManager.drainDescendants(runId, subagentManager.DRAIN_TIMEOUT_MS);
+            }
+        }
+    } catch (_) { /* best-effort cleanup */ }
     for (const entry of runs) {
         try { entry.controller.abort(); } catch (_) {}
     }
@@ -1776,6 +1882,7 @@ function notePermissionModeChange(chatId, change = {}) {
 
 module.exports = {
     handleAgentRequest,
+    runAgentLoop,
     shutdownAgentRuns,
     registerExternalRunShutdown,
     isChatControllerActive,

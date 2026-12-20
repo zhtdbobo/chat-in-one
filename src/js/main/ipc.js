@@ -261,11 +261,19 @@ function setupIpcHandlers() {
         if (settings) delete settings.mcpCredentials;
         // Only maxSteps is renderer-editable; security/limit settings stay in main.
         if (settings && settings.agent && typeof settings.agent === 'object') {
+            // v2.4 A: subagents section is projected through the normalised
+            // defaults (disabled by default; legacy settings without it read
+            // the defaults, never crash).
+            const normalizeSubagentSettings = require('./store').normalizeSubagentSettings;
+            const subagents = typeof normalizeSubagentSettings === 'function'
+                ? normalizeSubagentSettings(settings.agent.subagents)
+                : { enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60 };
             settings.agent = {
                 version: 1,
                 maxSteps: settings.agent.maxSteps,
                 // v2.3 M1: step-level retry budget (0–5) is renderer-editable.
-                llmRetryMax: settings.agent.llmRetryMax
+                llmRetryMax: settings.agent.llmRetryMax,
+                subagents
             };
         }
         // v2.2 M1: external engine settings are projected — the executable path
@@ -361,10 +369,23 @@ function setupIpcHandlers() {
             // v2.3 M1: llmRetryMax is renderer-editable (0–5, clamped); all
             // other agent fields stay main-process owned.
             const retryMaxValue = Number(requested.llmRetryMax ?? base.llmRetryMax ?? 2);
+            // v2.4 A: subagents section is renderer-editable (whitelisted 5
+            // fields, clamped to the documented ranges); unknown fields are
+            // dropped and the rest of the agent settings stay main-owned.
+            const normalizeSubagentSettings = require('./store').normalizeSubagentSettings;
+            const storedSubagents = typeof normalizeSubagentSettings === 'function'
+                ? normalizeSubagentSettings(base.subagents)
+                : { enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60 };
+            const requestedSubagents = requested.subagents && typeof requested.subagents === 'object' && !Array.isArray(requested.subagents)
+                ? requested.subagents : null;
+            const nextSubagents = requestedSubagents && typeof normalizeSubagentSettings === 'function'
+                ? normalizeSubagentSettings({ ...storedSubagents, ...requestedSubagents })
+                : storedSubagents;
             newSettings.agent = {
                 ...base,
                 maxSteps: Number.isFinite(maxStepsValue) ? Math.min(50, Math.max(1, Math.round(maxStepsValue))) : 20,
-                llmRetryMax: Number.isFinite(retryMaxValue) ? Math.min(5, Math.max(0, Math.round(retryMaxValue))) : 2
+                llmRetryMax: Number.isFinite(retryMaxValue) ? Math.min(5, Math.max(0, Math.round(retryMaxValue))) : 2,
+                subagents: nextSubagents
             };
         }
         // PA-B5 / PB-A4: the MCP server list is main-process owned. A renderer
@@ -1152,7 +1173,11 @@ function setupIpcHandlers() {
     handleTrusted('list-agent-runs', (event, payload = {}) => {
         try {
             const runs = require('./agent/session').getDefaultRunStore().listRuns({
-                chatId: payload?.chatId, status: payload?.status, permissionMode: payload?.permissionMode
+                chatId: payload?.chatId, status: payload?.status, permissionMode: payload?.permissionMode,
+                // v2.4 A: subagent filters; includeSubagents defaults to false so
+                // the regular run list never shows child runs unless asked.
+                parentRunId: payload?.parentRunId, rootRunId: payload?.rootRunId, depth: payload?.depth,
+                includeSubagents: payload?.includeSubagents === true
             });
             // Return the plain array (UI normalizeRunList accepts both; v2
             // acceptance reads it directly). The array itself carries `ok`.

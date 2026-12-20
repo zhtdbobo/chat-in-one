@@ -18,8 +18,30 @@ const DEFAULT_AGENT_SETTINGS = Object.freeze({
     toolOutputPreviewChars: 4000,
     allowPrivateNetworkFetch: false,
     // v2.3 M1: step-level retry budget for transient model errors (0–5).
-    llmRetryMax: 2
+    llmRetryMax: 2,
+    // v2.4 A: subagent settings. Disabled by default; when disabled behaviour
+    // is identical to v2.3.0 (no delegation tools, no subagent events/UI).
+    subagents: Object.freeze({
+        enabled: false,
+        maxConcurrent: 2,
+        maxDepth: 1,
+        subagentMaxSteps: 12,
+        subagentToolCallBudget: 60
+    })
 });
+
+// v2.4 A: normalized subagent settings (clamped to the documented ranges).
+function normalizeSubagentSettings(raw) {
+    const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const defaults = DEFAULT_AGENT_SETTINGS.subagents;
+    return {
+        enabled: source.enabled === true,
+        maxConcurrent: clampNumber(source.maxConcurrent, 1, 4, defaults.maxConcurrent),
+        maxDepth: clampNumber(source.maxDepth, 1, 2, defaults.maxDepth),
+        subagentMaxSteps: clampNumber(source.subagentMaxSteps, 1, 50, defaults.subagentMaxSteps),
+        subagentToolCallBudget: clampNumber(source.subagentToolCallBudget, 1, 200, defaults.subagentToolCallBudget)
+    };
+}
 
 function clampNumber(value, min, max, fallback) {
     const number = Number(value);
@@ -39,6 +61,7 @@ function normalizeAgentSettings(raw) {
     merged.toolOutputPreviewChars = clampNumber(merged.toolOutputPreviewChars, 200, 20000, DEFAULT_AGENT_SETTINGS.toolOutputPreviewChars);
     merged.allowPrivateNetworkFetch = merged.allowPrivateNetworkFetch === true;
     merged.llmRetryMax = clampNumber(merged.llmRetryMax, 0, 5, DEFAULT_AGENT_SETTINGS.llmRetryMax);
+    merged.subagents = normalizeSubagentSettings(merged.subagents);
     // v2.1.1: mcpToolPolicy dead field cleanup (never read; removed from the schema).
     delete merged.mcpToolPolicy;
     return merged;
@@ -464,6 +487,7 @@ module.exports = {
     resolveStoredProvider,
     DEFAULT_AGENT_SETTINGS,
     normalizeAgentSettings,
+    normalizeSubagentSettings,
     getAgentSettings,
     DEFAULT_EXTERNAL_ENGINES,
     defaultExternalEngines,

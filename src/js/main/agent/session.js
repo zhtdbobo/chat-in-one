@@ -18,7 +18,9 @@ const SANDBOX_MODE_NONE = 'none';
 const ENFORCEMENT_NONE = 'none';
 const RECORD_TYPES = new Set([
     'step-start', 'assistant', 'tool-call', 'tool-start', 'approval-request', 'approval-decision',
-    'tool-result', 'step-end', 'notice', 'permission-mode', 'run-end', 'todo-updated', 'retry'
+    'tool-result', 'step-end', 'notice', 'permission-mode', 'run-end', 'todo-updated', 'retry',
+    // v2.4 A: subagent lifecycle records (written to the parent run only).
+    'subagent-start', 'subagent-end'
 ]);
 const RECOVERABLE_TERMINAL_STATUSES = new Set([
     'completed', 'max_steps', 'cancelled', 'error', 'degraded', 'needs_user', 'interrupted'
@@ -59,6 +61,57 @@ function cloneExternal(external) {
         if (external[key] != null && external[key] !== '') out[key] = String(external[key]).slice(0, 200);
     }
     return Object.keys(out).length ? out : null;
+}
+
+// v2.4 A: subagent identity fields for run headers/index entries. All optional;
+// a root run has no parentRunId and depth 0. outputSchema/task are bounded.
+function cloneOutputSchema(schema) {
+    if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return null;
+    try {
+        const serialized = JSON.stringify(schema);
+        if (serialized.length > 32 * 1024) return null;
+        return JSON.parse(serialized);
+    } catch (_) {
+        return null;
+    }
+}
+
+function subagentHeaderFields(input, runId) {
+    const source = input && typeof input === 'object' ? input : {};
+    const depthValue = Number(source.depth);
+    const depth = Number.isInteger(depthValue) && depthValue >= 0 && depthValue <= 16 ? depthValue : 0;
+    const parentRunId = typeof source.parentRunId === 'string' && source.parentRunId ? source.parentRunId.slice(0, 80) : null;
+    const rootRunId = typeof source.rootRunId === 'string' && source.rootRunId
+        ? source.rootRunId.slice(0, 80)
+        : (parentRunId ? parentRunId : runId);
+    const name = typeof source.name === 'string' && source.name ? source.name.slice(0, 80) : null;
+    const outputSchema = cloneOutputSchema(source.outputSchema);
+    const task = typeof source.task === 'string' && source.task ? source.task.slice(0, 2000) : null;
+    return {
+        parentRunId,
+        rootRunId,
+        depth,
+        name,
+        outputSchema,
+        task
+    };
+}
+
+// Index projection of the subagent identity fields. Legacy entries without
+// these fields are read as root runs (depth 0, no parent), never rewritten.
+function subagentIndexFields(header, runId) {
+    const source = header && typeof header === 'object' ? header : {};
+    const depthValue = Number(source.depth);
+    const depth = Number.isInteger(depthValue) && depthValue >= 0 ? depthValue : 0;
+    const parentRunId = typeof source.parentRunId === 'string' && source.parentRunId ? source.parentRunId : null;
+    const rootRunId = typeof source.rootRunId === 'string' && source.rootRunId ? source.rootRunId : (parentRunId || runId);
+    const name = typeof source.name === 'string' && source.name ? source.name : null;
+    return {
+        parentRunId,
+        rootRunId,
+        depth,
+        ...(name ? { name } : {})
+    };
 }
 
 function summarizeArgs(args) {
@@ -482,7 +535,17 @@ class RunStore {
                 // v2.2 has no sandbox backend: every run reads as 'none'.
                 // v2.3 M4: keep the recorded real values; old records missing
                 // the fields read as 'none' (never backfilled as isolated).
-                header = { ...parsed, sandboxMode: parsed.sandboxMode || SANDBOX_MODE_NONE, enforcement: parsed.enforcement || ENFORCEMENT_NONE };
+                // v2.4 A: legacy headers without subagent fields read as root
+                // runs (depth 0, no parent, rootRunId=runId); the file is never
+                // rewritten.
+                header = {
+                    ...parsed,
+                    sandboxMode: parsed.sandboxMode || SANDBOX_MODE_NONE,
+                    enforcement: parsed.enforcement || ENFORCEMENT_NONE,
+                    parentRunId: typeof parsed.parentRunId === 'string' && parsed.parentRunId ? parsed.parentRunId : null,
+                    rootRunId: typeof parsed.rootRunId === 'string' && parsed.rootRunId ? parsed.rootRunId : runId,
+                    depth: Number.isInteger(Number(parsed.depth)) && Number(parsed.depth) >= 0 ? Number(parsed.depth) : 0
+                };
                 continue;
             }
             if (parsed.type === 'run-header') continue;
@@ -517,7 +580,9 @@ class RunStore {
                 enforcement: parsed.header.enforcement || ENFORCEMENT_NONE,
                 ...(parsed.header.sandboxBackend ? { sandboxBackend: parsed.header.sandboxBackend } : {}),
                 ...(Array.isArray(parsed.header.sandboxUnenforced) ? { sandboxUnenforced: parsed.header.sandboxUnenforced.slice() } : {}),
-                ...(parsed.header.continuationOf ? { continuationOf: parsed.header.continuationOf } : {})
+                ...(parsed.header.continuationOf ? { continuationOf: parsed.header.continuationOf } : {}),
+                // v2.4 A: subagent identity (legacy headers read as root runs).
+                ...subagentIndexFields(parsed.header, runId)
             };
         }
         return { version: 1, runs };
@@ -579,10 +644,12 @@ class RunStore {
 
     createRun(input = {}) {
         this._ensureDir();
+        const runId = generateRunId();
+        const subagentFields = subagentHeaderFields(input, runId);
         const header = {
             type: 'run-header',
             v: 1,
-            runId: generateRunId(),
+            runId,
             chatId: String(input.chatId || ''),
             requestId: String(input.requestId || ''),
             providerId: String(input.providerId || ''),
@@ -602,7 +669,15 @@ class RunStore {
             // v2.2: optional external-backend metadata (absent for builtin runs).
             ...(input.backend && input.backend !== 'builtin' ? { backend: String(input.backend) } : {}),
             ...(input.external && typeof input.external === 'object' ? { external: cloneExternal(input.external) } : {}),
-            ...(input.continuationOf ? { continuationOf: String(input.continuationOf) } : {})
+            ...(input.continuationOf ? { continuationOf: String(input.continuationOf) } : {}),
+            // v2.4 A: optional subagent fields. A root run writes depth 0 and
+            // rootRunId=runId; a child also writes parentRunId/name/task.
+            parentRunId: subagentFields.parentRunId,
+            rootRunId: subagentFields.rootRunId,
+            depth: subagentFields.depth,
+            ...(subagentFields.name ? { name: subagentFields.name } : {}),
+            ...(subagentFields.outputSchema ? { outputSchema: subagentFields.outputSchema } : {}),
+            ...(subagentFields.task ? { task: subagentFields.task } : {})
         };
         this.activeRunIds.add(header.runId);
         this._ensureDir();
@@ -617,7 +692,8 @@ class RunStore {
             ...(header.sandboxBackend ? { sandboxBackend: header.sandboxBackend } : {}),
             ...(Array.isArray(header.sandboxUnenforced) ? { sandboxUnenforced: header.sandboxUnenforced.slice() } : {}),
             ...(header.backend ? { backend: header.backend } : {}),
-            ...(header.continuationOf ? { continuationOf: header.continuationOf } : {})
+            ...(header.continuationOf ? { continuationOf: header.continuationOf } : {}),
+            ...subagentIndexFields(header, header.runId)
         };
         try { this._writeIndex(index); } catch (error) { console.error('Failed to update agent run index:', error.message); }
         return { runId: header.runId, header };
@@ -825,24 +901,46 @@ class RunStore {
         const chatId = typeof filter.chatId === 'string' && filter.chatId ? filter.chatId : null;
         const status = typeof filter.status === 'string' && filter.status ? filter.status : null;
         const permissionMode = typeof filter.permissionMode === 'string' && filter.permissionMode ? filter.permissionMode : null;
+        // v2.4 A: subagent filtering. By default subagent runs are hidden from
+        // the regular run list; callers opt in with includeSubagents:true.
+        const parentRunId = typeof filter.parentRunId === 'string' && filter.parentRunId ? filter.parentRunId : null;
+        const rootRunId = typeof filter.rootRunId === 'string' && filter.rootRunId ? filter.rootRunId : null;
+        const depth = Number.isInteger(Number(filter.depth)) && filter.depth !== null && filter.depth !== '' && filter.depth !== undefined
+            ? Number(filter.depth) : null;
+        const includeSubagents = filter.includeSubagents === true;
         return Object.entries(index.runs)
             .filter(([, entry]) => entry && typeof entry === 'object')
-            .map(([runId, entry]) => ({
-                runId, chatId: entry.chatId || '', status: entry.status || 'running',
-                startedAt: entry.startedAt || 0, updatedAt: entry.updatedAt || 0,
-                stepCount: entry.stepCount || 0, toolCallCount: entry.toolCallCount || 0,
-                modelName: entry.modelName || '',
-                permissionMode: entry.permissionMode || 'standard',
-                sandboxMode: entry.sandboxMode || SANDBOX_MODE_NONE,
-                enforcement: entry.enforcement || ENFORCEMENT_NONE,
-                ...(entry.sandboxBackend ? { sandboxBackend: entry.sandboxBackend } : {}),
-                ...(Array.isArray(entry.sandboxUnenforced) ? { sandboxUnenforced: entry.sandboxUnenforced.slice() } : {}),
-                ...(entry.backend ? { backend: entry.backend } : {}),
-                ...(entry.continuationOf ? { continuationOf: entry.continuationOf } : {})
-            }))
+            .map(([runId, entry]) => {
+                const subagent = subagentIndexFields(entry, runId);
+                return {
+                    runId, chatId: entry.chatId || '', status: entry.status || 'running',
+                    startedAt: entry.startedAt || 0, updatedAt: entry.updatedAt || 0,
+                    stepCount: entry.stepCount || 0, toolCallCount: entry.toolCallCount || 0,
+                    modelName: entry.modelName || '',
+                    permissionMode: entry.permissionMode || 'standard',
+                    sandboxMode: entry.sandboxMode || SANDBOX_MODE_NONE,
+                    enforcement: entry.enforcement || ENFORCEMENT_NONE,
+                    ...(entry.sandboxBackend ? { sandboxBackend: entry.sandboxBackend } : {}),
+                    ...(Array.isArray(entry.sandboxUnenforced) ? { sandboxUnenforced: entry.sandboxUnenforced.slice() } : {}),
+                    ...(entry.backend ? { backend: entry.backend } : {}),
+                    ...(entry.continuationOf ? { continuationOf: entry.continuationOf } : {}),
+                    ...subagent
+                };
+            })
             .filter(entry => (!chatId || entry.chatId === chatId) && (!status || entry.status === status)
-                && (!permissionMode || entry.permissionMode === permissionMode))
+                && (!permissionMode || entry.permissionMode === permissionMode)
+                && (includeSubagents || entry.depth === 0)
+                && (!parentRunId || entry.parentRunId === parentRunId)
+                && (!rootRunId || entry.rootRunId === rootRunId)
+                && (depth == null || entry.depth === depth))
             .sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+    }
+
+    // v2.4 A: direct children of one parent run (used by the parent timeline /
+    // record viewer); always newest first. Includes running children.
+    listChildRuns(parentRunId) {
+        if (typeof parentRunId !== 'string' || !parentRunId) return [];
+        return this.listRuns({ parentRunId, includeSubagents: true });
     }
 
     // Calls in a run that have no tool-result record (crash/exit before they
@@ -976,6 +1074,9 @@ class RunStore {
             if (!RECOVERABLE_TERMINAL_STATUSES.has(entry.status)) continue;
             const parsed = this._parseRunFile(runId);
             if (!parsed.exists || !parsed.header) continue;
+            // v2.4 A: subagent runs never generate their own chat message; only
+            // the parent run's message carries the summary.
+            if (parsed.header.parentRunId || (Number(parsed.header.depth) || 0) > 0) continue;
             const chatId = parsed.header.chatId;
             if (!chatId) continue;
             const chat = chats.find(item => item && item.id === chatId);
