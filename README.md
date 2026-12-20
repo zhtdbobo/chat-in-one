@@ -2,15 +2,32 @@
 
 一个以 Agent 为核心的本地桌面客户端：支持多家大模型服务商、OpenAI 兼容协议、内置本地工具、MCP 工具和技能系统，基于 Electron + 原生 JS 实现。
 
-当前版本：`v2.3.0`（Windows x64）；变更说明见 [docs/release-notes-agent-v2.3.0.md](docs/release-notes-agent-v2.3.0.md)。
+当前版本：`v2.4.0`（Windows x64）；变更说明见 [docs/release-notes-agent-v2.4.0.md](docs/release-notes-agent-v2.4.0.md)。
+
+### v2.4.0 更新
+
+- **子智能体（默认关闭）**：设置 → 通用 → 子智能体新增开关与 5 字段（开关、最大并发默认 2/可配 1–4、最大深度默认 1/可配 1–2、子步数上限默认 12/1–50、子工具调用上限默认 60/1–200）；关闭时无委派工具、无子 Agent 事件/UI，行为与 v2.3.0 一致。
+- **4 个委派工具**：`subagent`（启动子 Agent）、`list_agents`、`send_message`、`interrupt_agent`；仅开关打开、内置引擎、非 `noTools` 且 `depth < maxDepth` 时注入；外部引擎（Codex/DSH）不注入。`subagent` 需审批（展示名称、任务摘要、请求档位、预计预算、工作区）；拒绝不建子 run。
+- **权限收紧矩阵**：子有效档位 = `stricter(父, 请求)`，**full-auto 永不继承、子上限 standard**；父 full-auto 下子最高 standard 并带 `permissionTightened:true`；父 readonly 请求 standard 收紧为 readonly；子 run 内写/命令/MCP 仍受子档位约束。只读父下 `subagent`/`interrupt_agent` 仍弹一次启动/中断审批（V24-1 口径），子内 ask 工具仍拒绝。
+- **工作区与边界**：子 run 继承父工作区（`fork:false`，渲染层/模型传入的路径被忽略），子路径工具仍受工作区包含校验；子不读父对话历史；子结果有界（`output` ≤8000 字、`diagnostic` ≤4096 字节脱敏、`outputSchema` 校验失败语义）。
+- **嵌套 UI 卡片**：子 Agent 卡片 9 态（pending/running/awaiting_approval/completed/failed/cancelled/budget_exceeded/max_steps/error），运行中实时更新；父状态行「正在等待子 Agent（N/M 运行中）」；审批卡子 Agent 来源行；run 记录查看器子区块；历史还原（`message.agent.subagents`，无动画）；「收起全部」覆盖子卡片；子 run 不生成独立对话消息。
+- **预算与观测**：父子共享预算池（步数/工具调用/token；子 token 默认父剩余 50%）；并发 2（1–4）、深度 1（1–2）、**单根累计子 Agent 上限 4（硬编码未配置化）**、子 12 步、60 工具调用；超限 `budget_exceeded`/`concurrency_limit`/`depth_limit`/`subagent_limit`；父子取消（父停止先取消全部子、挂起审批取消）；重启对账（父子 `interrupted`、子 `parent_interrupted`、`subagent_not_continuable`）；父 `usageTotal` 含子用量且不重复。
+- **安全评审 v2.4**：Go（0 阻断 / 1 应修 / 7 建议）；V24-1 按口径/注释处理（保留只读档可委派只读子任务）；V24-2、V24-3 已修；V24-4..V24-8 未修（遗留）。
+- **数据兼容**：`schemaVersion` 仍为 2；旧 chats / run 记录 / 导出可读、旧字段不删、新增字段只增不改；关闭开关回到 v2.3.0 行为；旧 run header 缺 `parentRunId`/`rootRunId`/`depth` 时读侧兜底。
+- **Gitee 与更新通道**：Gitee 仍只镜像代码与 tag（不建 Gitee Release、不传安装包）；客户端更新只走 gh-proxy.com 镜像的 GitHub feed 与 GitHub 官方源，不从 Gitee 下载。
+- **同时带入的 v2.3 补充提交（v2.3.0 安装包之后完成，本版首次进入安装包）**：
+  - **MCP 跨 run 连接复用**：新增 `src/js/main/mcp/pool.js` 连接池（按 `serverId` 跨 run 复用、空闲 TTL 5 分钟、配置变更关旧建新、断线重连指数退避 500ms→30s 最多 10 次、`tools/list_changed` 50ms 防抖后原子刷新工具列表）；`mcpClient.getMcpTools` 走池，`cleanupMcpClients` 退出时 `closeAll`。
+  - **M3 模型接入进阶**：推理等级（`llm/reasoning.js`，按模型声明 `reasoningEfforts` 构造 `reasoning_effort`/deepseek `thinking`，非法等级网络 I/O 前 `UNSUPPORTED_REASONING_EFFORT`）、compat 开关（`maxTokensField`/`systemRole`/`requiresReasoningContentOnAssistantMessages`/`requiresToolResultName`/`requiresAssistantAfterToolResult`/`requiresNonNullAssistantContent`/`requiresThinkingAsText`/`supportsStrictTools`/`thinkingFormat`，provider 级与模型级合并）、协议感知发现（`llm/discovery.js`，4 MiB 上限、`MISSING_CREDENTIAL`、结构化 `test-provider-connection`）、错误卡片（中文摘要 + code + requestId +「复制诊断信息」）。
+  - **沙箱 S4 收尾 + 安全建议 G1–G6**：`helperAvailability()` 区分 `prepared`/`compilable` 并如实上报 `enforcement:'none'`；拒绝签名行首锚定；`cleanupWorkspaceSandbox` 接到 `removeWorkspace`、`sweepWorkspaceSandboxes` 接到 `before-quit`；`redactSecrets` 支持 `minLength`；acpAdapter 标题截断；外部审批去掉 `reject_always` 回退。
+  - **`[hidden]` CSS 修复**：`base.css` 增加 `[hidden] { display: none !important; }`，修复 4 个带 `hidden` 属性却因类选择器 `display:flex/inline-flex` 一直显示的提示条（外部引擎失败/不可用提示、后端徽标、MCP 控件）。
 
 ### v2.3.0 更新
 
 - **模型接入层核心（M1）**：新增 `src/js/main/llm/`（`errors.js`、`retry.js`、`capabilities.js`、`adapters/registry.js`、`adapters/openaiCompletions.js`）——协议适配器从 `network.js`/`modelTransport.js`/`providerCompat.js` 抽出，行为与 v2.2.0 等价；主进程模型元数据（上下文窗口、最大输出、输入模态、推理等级、compat、能力）为权威，欠声明优先（缺省 `text`、不默认 tools）；统一错误码（AUTH/RATE_LIMIT/SERVER/TIMEOUT/CONTEXT_WINDOW_EXCEEDED 等）与诊断字段；步骤级重试（默认 2 次、0–5 可配 `llmRetryMax`，500ms 指数上限 10s、`Retry-After` 优先、可取消、与降级阶梯共享单步总尝试 ≤5，写 `retry` 记录 + `provider_retry` notice）；空响应不再当成功（`EMPTY_RESPONSE` 可重试）；设置页模型元数据可编辑、Agent 设置新增「模型请求重试次数」。
 - **MCP v2.2 核心（M2）**：schema v2（`transport` stdio/streamable-http、`url`、`headers`、`env`、超时字段）；Streamable HTTP + `guardedFetch`（同源重定向 ≤5 跳、跨源重定向拒绝且不转发 Authorization）；`mcpCredentials` 主进程独占 + safeStorage 加密 + `${credential:NAME}` 引用解析（缺失 → `waiting-credentials` 不 spawn；凭据只写不读）；`env`/`headers` 只接受凭据引用（明文拒绝，旧明文丢弃）；结构化 `MCP_*` 错误码、超时 60s/30s/5s、单服务器失败隔离、状态五态（未测试/可用/不可用/已禁用/等待凭据）。
-- **完整沙箱执行器（M4）**：新增 `src/js/main/agent/sandbox.js` 与 Windows 受限令牌 + Low IL + ACL 后端 `sandbox/winAcl.js` + helper `sandbox/helper/windows-acl-run.cs`；`run_command` 经 `confine()` 执行；权限预设 readonly→read-only+never、standard→workspace-write+on-request、full-auto→workspace-write+never、`danger-full-access` 需显式确认；`SANDBOX_UNAVAILABLE` fail-closed（无 helper 不 spawn）；`sandbox_denied` 与 `runner_error` 区分；run 记录带 `sandboxMode`/`enforcement`/`sandboxBackend`/`sandboxUnenforced`。**Windows 后端固定 `enforcement:'partial'` + `unenforced:['network','read']`：仅限制工作区写入，读取与网络不受限，不是完整沙箱**；S4 部分（`checkWorkspaceSandbox`/`cleanupWorkspaceSandbox` 无调用点）。
+- **完整沙箱执行器（M4）**：新增 `src/js/main/agent/sandbox.js` 与 Windows 受限令牌 + Low IL + ACL 后端 `sandbox/winAcl.js` + helper `sandbox/helper/windows-acl-run.cs`；`run_command` 经 `confine()` 执行；权限预设 readonly→read-only+never、standard→workspace-write+on-request、full-auto→workspace-write+never、`danger-full-access` 需显式确认；`SANDBOX_UNAVAILABLE` fail-closed（无 helper 不 spawn）；`sandbox_denied` 与 `runner_error` 区分；run 记录带 `sandboxMode`/`enforcement`/`sandboxBackend`/`sandboxUnenforced`。**Windows 后端固定 `enforcement:'partial'` + `unenforced:['network','read']`：仅限制工作区写入，读取与网络不受限，不是完整沙箱**；S4 收尾与 G1–G6 已在 v2.4.0 带入（见上）。
 - **通用 ACP + DSH 后端（M5）**：新增 `external/acpClient.js` 与 `acpAdapter.js`；外部引擎列表新增 **DSH (ACP)**（`dsh-acp`，L1、`permissionModes:['readonly']`、无 token delta）；`session/update` 映射文本/思考/工具卡/usage，`session/request_permission` 走现有审批弹窗（只回 allow-once/reject-once；readonly 自动拒绝；缺 allow_once 选项 fail-closed）；真实 `dsh 0.3.0-rc.2` 的 initialize/session/new/close 冒烟通过。
-- **安全评审 v2.3 修复**：Go（0 阻断 / 4 应修 / 7 建议）；4 应修已修（V23-1 打包版 helper 环境变量门禁 + manifest sha256、V23-2 read-only 文案改「工作区写入被拒绝」、V23-3 inBand `providerMessage` 脱敏、V23-4 safeStorage 不可用时 MCP 凭据 fail-closed）；7 条建议 G1–G7 未修（不阻断）。
+- **安全评审 v2.3 修复**：Go（0 阻断 / 4 应修 / 7 建议）；4 应修已修（V23-1 打包版 helper 环境变量门禁 + manifest sha256、V23-2 read-only 文案改「工作区写入被拒绝」、V23-3 inBand `providerMessage` 脱敏、V23-4 safeStorage 不可用时 MCP 凭据 fail-closed）；建议 G1–G6 已在 v2.4.0 带入修复，G7（protocol 白名单未扩）仅记录。
 - **UI 走查修复**：7 个 UI 缺陷（0 高/3 中/4 低），U-01~U-04 已修（full-auto 文案、元数据默认等级下拉、外部审批 impact、model-meta 样式）；L-01~L-03 未改。
 - **Gitee 与更新通道**：Gitee 仍只镜像代码与 tag（不建 Gitee Release、不传安装包）；客户端更新只走 gh-proxy.com 镜像的 GitHub feed 与 GitHub 官方源，不从 Gitee 下载。
 
@@ -168,7 +185,7 @@ npm run dist
    git commit -m "release: vX.Y.Z"
    ```
 
-   以上命令都必须通过；`v2.3.0` 的完整发布检查清单见 [docs/release-checklist-agent-v2.3.0.md](docs/release-checklist-agent-v2.3.0.md)。
+   以上命令都必须通过；`v2.4.0` 的完整发布检查清单见 [docs/release-checklist-agent-v2.4.0.md](docs/release-checklist-agent-v2.4.0.md)。
 
 3. **打包**
 
@@ -309,7 +326,7 @@ npm run dist
 - **Windows 进程树与终端语义残余**：`taskkill /T /F` 无法保证终止所有 detached/服务化子孙进程；命令引号/变量展开依赖 `cmd.exe`。
 - **过宽工作区**：可选主目录或盘符根作为工作区，只读工具会自动读取该目录（敏感文件规则除外）；建议选择具体项目目录。
 - 网络资源耗尽保护：工具输出/命令输出按上限截断，超时杀进程树；仅支持 OpenAI 兼容 `/chat/completions` 协议，非原生协议服务商按降级阶梯转普通回答。
-- **已知未做（v2.3.0 仍出界）**：Plan 模式（先计划后确认）、子 Agent、`web_search` 搜索工具、对比 Agent 化、全自动默认/永久白名单、定时任务/后台执行、工作区拖拽排序、工作区图标/颜色、多窗口、侧边栏对话搜索；M3 推理等级/compat/协议感知发现未开工；MCP 跨 run 连接复用/重连/工具刷新（架构 §4.4 P1）未做；MCP 资源工具/instructions 注入/导入导出、旧式 SSE transport 未做；Responses/Anthropic 适配器未做；沙箱 S4 的 `checkWorkspaceSandbox`/`cleanupWorkspaceSandbox` 无调用点、网络限制未做。
+- **已知未做（v2.4.0 仍出界）**：Plan 模式（先计划后确认）、`web_search` 搜索工具、对比 Agent 化、全自动默认/永久白名单、定时任务/后台执行、工作区拖拽排序、工作区图标/颜色、多窗口、侧边栏对话搜索；子智能体的用户手动创建、子 run 断点续跑/独立继续执行、跨对话子 Agent、子 Agent 独立模型配置、并行工具执行；单根累计子 Agent 上限固定 4 未配置化；V24-4..V24-8 安全建议未修；MCP 资源工具/instructions 注入/导入导出、旧式 SSE transport 未做；Responses/Anthropic 适配器未做；沙箱网络限制未做（`enforcement:'partial'`，读取与网络不受限）；M3 遗留：真实服务商推理/compat 联调、发现缓存、`test-provider-connection` 仍走 chat-completions ping；外部引擎 Codex/DSH 的 standard 档仍只读；安全建议 G7（protocol 白名单未扩）未做。
 - **外部引擎已知限制**：Codex 与 DSH (ACP) 均只开放只读档（standard 待真实冒烟通过）；外部引擎为实验性，协议随版本演进可能失败；不支持恢复/继续执行；外部引擎模式下隐藏 MCP 选择器、禁用「标准」「全自动」权限档；ACP 无 token delta（非逐字流式）、无 plan/todo/终端/文件系统能力。
 
 ---
@@ -373,12 +390,13 @@ npm run dist
 
 ### 回归测试与资源构建
 
-- `npm test -- --runInBand`：Jest 全量测试（759 项 / 54 套件，v2.3.0 定稿），覆盖主进程、请求状态、上下文压缩、附件格式、模型参数、长文本缓存、回复格式自动识别、Agent 运行时/工具/三档权限/恢复/上下文/兼容降级/MCP 桥、工作区侧边栏与默认工作区、provider 配置契约、MCP 管理与探活、外部引擎（registry/probe/processHost/jsonRpc/eventMap/approvalBridge/ACP）、todo 只读清单、审批交互打磨、模型接入层（适配器/元数据/错误码/重试）、MCP v2.2（schema v2/HTTP/凭据/错误码）、Windows 沙箱执行器、DSH (ACP) 后端、v2/v2.1/v2.1.1/v2.2/v2.3 验收与安全/旧数据兼容测试。
-- `npm run test:electron`：在隐藏的 Electron 窗口中运行页面检查（60 项上报口径 / 63 条断言，B4 定稿），包括 DOM/设置/沙箱、模式开关与对比入口已移除、旧对比只读、Agent 停止等待权威终态等；使用临时用户目录和模拟 IPC，不读取真实设置，也不请求模型服务。
-- `npm run test:agent`：Agent 端到端（真实 preload/IPC 与 loopback 模型服务，main 48 + crash 1 + verify 3，v2.3.0 定稿）：多步循环、审批允许/拒绝/停止、超时与截断、恢复续跑、上下文预算与 AGENTS.md、兼容降级、三档权限、工作区侧边栏/默认工作区、MCP 桥（含同名工具/displayArgs 限长）、todo 清单、审批打磨、沙箱字段、无 mode 默认路径等。
+- `npm test -- --runInBand`：Jest 全量测试（956 项 / 68 套件，v2.4.0 定稿），覆盖主进程、请求状态、上下文压缩、附件格式、模型参数、长文本缓存、回复格式自动识别、Agent 运行时/工具/三档权限/恢复/上下文/兼容降级/MCP 桥、工作区侧边栏与默认工作区、provider 配置契约、MCP 管理与探活、外部引擎（registry/probe/processHost/jsonRpc/eventMap/approvalBridge/ACP）、todo 只读清单、审批交互打磨、模型接入层（适配器/元数据/错误码/重试）、MCP v2.2（schema v2/HTTP/凭据/错误码）、Windows 沙箱执行器、DSH (ACP) 后端、子智能体（manager/runtime/tools/budget/result、权限收紧矩阵、嵌套 UI 卡片、重启对账）、v2/v2.1/v2.1.1/v2.2/v2.3/v2.4 验收与安全/旧数据兼容测试。
+- `npm run test:electron`：在隐藏的 Electron 窗口中运行页面检查（73 项，v2.4.0 定稿），包括 DOM/设置/沙箱、模式开关与对比入口已移除、旧对比只读、Agent 停止等待权威终态、子 Agent 卡片与设置页开关等；使用临时用户目录和模拟 IPC，不读取真实设置，也不请求模型服务。
+- `npm run test:agent`：Agent 端到端（真实 preload/IPC 与 loopback 模型服务，main 48 + crash 1 + verify 3，v2.4.0 定稿）：多步循环、审批允许/拒绝/停止、超时与截断、恢复续跑、上下文预算与 AGENTS.md、兼容降级、三档权限、工作区侧边栏/默认工作区、MCP 桥（含同名工具/displayArgs 限长）、todo 清单、审批打磨、沙箱字段、无 mode 默认路径等。
 - `npm run test:stress`：客户端长文本压力场景（7 项：百万及 500 万字符输入/输出、非流式长回复、服务端完成后保持连接、提前断流、无数据超时、停止）加 1 个 Agent 50 步长任务场景（大工具输出 + 10 万字符最终文本，`npm run test:agent-stress` 可单独运行）；使用真实渲染器、preload、IPC 和本机 HTTP 模拟服务，并校验完整内容、文件保存、重新加载和页面响应。用户数据在隔离临时目录中，不调用真实模型接口；500 万字符是当前测试规模，不代表客户端绝对上限或模型可输出的字数。
 - `npm run test:agent-only`：v2.1.1 独立验收（真实 preload/IPC，27 项：无 mode 默认路径、工作区化侧边栏、默认工作区、组内新对话/折叠、重命名/移除、Ctrl+N、直答退场、continuation_workspace_changed、readonly、full-auto 工作区绑定、旧数据兼容与导出导入，以及 MCP CRUD/确认/探活/选择器、同名工具隔离、provider 契约/导出/脱敏）。
 - `npm run test:external`：外部引擎 Electron 端到端（真实 preload/IPC + 假 Codex app-server 夹具，13 项：引擎配置/选择/列表不泄漏路径、L1 文本流、外部 run header、L2 命令工具卡、命令审批 allow/deny、M3 审批卡打磨、停止中断、崩溃回退条、full-auto 降级提示、no-leaks）。
+- `npm run test:subagent`：子智能体 Electron 端到端（真实 preload/IPC + loopback 模型服务，main 9 + crash 1 + verify 1：委派启动/审批/拒绝、子卡片与历史还原、预算/并发/深度闸门、父子取消、重启对账与 `subagent_not_continuable`）。
 - `npm run build:assets`：从已安装的 Highlight.js 生成浏览器脚本和 36 种常用语言。启动与打包前会自动执行；生成文件位于 `src/js/vendor/`。
 
 请求在发送前登记唯一 ID；所有发送都走 Agent 循环（`direct:true` 也被忽略并按 Agent 执行）。等待响应、等待审批或工具执行时都能停止；停止后等待主进程的权威 `stream-end`（2 秒兜底），不再乐观写入已取消状态。错误与停止状态会随对话保存。旧版记录没有服务商标识时，只能按已有模型名兼容匹配。
