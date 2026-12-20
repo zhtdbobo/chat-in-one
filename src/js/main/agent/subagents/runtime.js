@@ -10,6 +10,7 @@
 const manager = require('./manager');
 const { buildSubagentResult } = require('./result');
 const { createSubagentTools } = require('./tools');
+const budgetModule = require('./budget');
 const permissions = require('../permissions');
 const permissionState = require('../permissionState');
 const context = require('../context');
@@ -34,18 +35,45 @@ const UPDATE_THROTTLE_MS = 200;
     return text.length > limit ? text.slice(0, limit) + '…' : text;
 }
 
+function addUsage(total, usage) {
+    if (!total || typeof total !== 'object' || !usage || typeof usage !== 'object') return;
+    const prompt = Number(usage.prompt_tokens ?? usage.input_tokens);
+    const completion = Number(usage.completion_tokens ?? usage.output_tokens);
+    const sum = Number(usage.total_tokens);
+    if (Number.isFinite(prompt)) total.prompt_tokens += prompt;
+    if (Number.isFinite(completion)) total.completion_tokens += completion;
+    if (Number.isFinite(sum)) total.total_tokens += sum;
+    else if (Number.isFinite(prompt) || Number.isFinite(completion)) {
+        total.total_tokens += (Number.isFinite(prompt) ? prompt : 0) + (Number.isFinite(completion) ? completion : 0);
+    }
+}
+
 function createDelegationRuntime(host = {}) {
     const settings = host.settings || {};
     const subagents = host.subagents || settings.subagents || {};
     const maxConcurrent = Number.isInteger(subagents.maxConcurrent) && subagents.maxConcurrent > 0 ? subagents.maxConcurrent : 2;
     const maxDepth = Number.isInteger(subagents.maxDepth) && subagents.maxDepth > 0 ? subagents.maxDepth : 1;
     const childMaxSteps = Number.isInteger(subagents.subagentMaxSteps) && subagents.subagentMaxSteps > 0 ? subagents.subagentMaxSteps : 12;
+    const childToolBudget = Number.isInteger(subagents.subagentToolCallBudget) && subagents.subagentToolCallBudget > 0
+        ? subagents.subagentToolCallBudget : budgetModule.DEFAULT_SUBAGENT_TOOL_CALL_BUDGET;
     const maxSubagentsPerRoot = DEFAULT_MAX_SUBAGENTS_PER_ROOT;
     const depth = Number.isInteger(host.depth) && host.depth >= 0 ? host.depth : 0;
     const shared = host.shared && typeof host.shared === 'object' ? host.shared : {};
     const parentRun = host.run || {};
     const parentRunId = parentRun.runId || '';
     const rootRunId = (parentRun.header && parentRun.header.rootRunId) || parentRunId || 'root';
+    // v2.4 D: one budget pool per root run, shared by every child runtime.
+    let budgetPool = host.budgetPool || (shared && shared.budgetPool) || null;
+    if (!budgetPool && subagents.enabled === true) {
+        budgetPool = budgetModule.createBudgetPool({
+            rootRunId,
+            maxSteps: Number(host.maxSteps) > 0 ? Number(host.maxSteps) : (Number(settings.maxSteps) > 0 ? Number(settings.maxSteps) : 20),
+            subagentMaxSteps: childMaxSteps,
+            maxSubagents: maxSubagentsPerRoot,
+            maxToolCalls: budgetModule.MAX_TOOL_CALLS_PER_RUN,
+            tokenLimit: Number(shared.validContextWindow) > 0 ? Number(shared.validContextWindow) : null
+        });
+    }
     const workspace = host.workspace && typeof host.workspace === 'object'
         ? { id: host.workspace.id || '', name: host.workspace.name || '', path: host.workspace.path || '' }
         : null;
@@ -75,6 +103,22 @@ function createDelegationRuntime(host = {}) {
         if (nodes.length >= maxSubagentsPerRoot) {
             return { ok: false, code: 'subagent_limit', message: '本次任务累计子 Agent 数已达上限（' + maxSubagentsPerRoot + '）' };
         }
+        // v2.4 D: report budget exhaustion before the approval card so the user
+        // is never asked to approve a spawn that cannot be paid for.
+        if (budgetPool && typeof budgetPool.canAcquire === 'function') {
+            if (!budgetPool.canAcquire('steps', childMaxSteps)) {
+                return { ok: false, code: 'budget_exhausted', message: '预算不足（steps）：无法再启动子 Agent' };
+            }
+            if (!budgetPool.canAcquire('toolCalls', childToolBudget)) {
+                return { ok: false, code: 'budget_exhausted', message: '预算不足（toolCalls）：无法再启动子 Agent' };
+            }
+            if (budgetPool.limits && budgetPool.limits.tokens != null) {
+                const remaining = Math.max(0, budgetPool.limits.tokens - budgetPool.state.tokens.used - budgetPool.state.tokens.reserved);
+                if (Math.floor(remaining * budgetModule.TOKEN_SHARE_RATIO) <= 0) {
+                    return { ok: false, code: 'budget_exhausted', message: '预算不足（tokens）：父剩余预算已不足，无法再委派子 Agent' };
+                }
+            }
+        }
         return { ok: true };
     }
 
@@ -89,6 +133,12 @@ function createDelegationRuntime(host = {}) {
             // v2.4 C: nested delegation events (grandchild start/update/end)
             // belong to the root timeline; forward them with the root requestId.
             if (typeof type === 'string' && type.startsWith('agent-subagent-')) {
+                shared.reply('agent-event', { ...payload, requestId: rootRequestId || childRequestId });
+                return;
+            }
+            // v2.4 D: budget/limit notices raised by a child run are surfaced on
+            // the root timeline (agent-limit{kind:'budget_exceeded', scope:'subagent'}).
+            if (type === 'agent-limit') {
                 shared.reply('agent-event', { ...payload, requestId: rootRequestId || childRequestId });
                 return;
             }
@@ -111,6 +161,24 @@ function createDelegationRuntime(host = {}) {
         const gate = checkSpawn({ name: args.name });
         if (!gate.ok) return { ok: false, error: { code: gate.code, message: gate.message } };
 
+        // v2.4 D: reserve the child's step/tool/token budget before the run is
+        // created; over-budget fails explicitly (never queued or silently cut).
+        let budgetReservation = null;
+        let tokenBudget = null;
+        if (budgetPool) {
+            const reserved = budgetPool.reserveChild({ steps: childMaxSteps, toolCalls: childToolBudget });
+            if (!reserved.ok) {
+                return {
+                    ok: false,
+                    error: {
+                        code: 'budget_exhausted',
+                        message: reserved.message || '预算不足，无法启动子 Agent'
+                    }
+                };
+            }
+            budgetReservation = reserved.reservation;
+            tokenBudget = reserved.tokenBudget;
+        }
         const childDepth = depth + 1;
         const node = manager.registerSubagent({
             rootRunId, parentRunId, parentRequestId: host.requestId,
@@ -119,6 +187,7 @@ function createDelegationRuntime(host = {}) {
             permissionMode: permission.mode, outputSchema: args.outputSchema || null
         });
         if (!node) {
+            if (budgetPool && budgetReservation) budgetPool.cancelChild(budgetReservation);
             return { ok: false, error: { code: 'subagent_limit', message: '本次任务累计子 Agent 数已达上限' } };
         }
         const subagentMeta = { subagentId: node.subagentId, name: node.name, depth: childDepth };
@@ -160,6 +229,7 @@ function createDelegationRuntime(host = {}) {
             });
             manager.attachChildRun(node.key, childRun.runId);
         } catch (error) {
+            if (budgetPool && budgetReservation) budgetPool.cancelChild(budgetReservation);
             manager.finishSubagent(node.key, 'error');
             return {
                 ok: false,
@@ -213,6 +283,10 @@ function createDelegationRuntime(host = {}) {
         });
 
         let childDelegation = null;
+        // v2.4 D: the child owns its own usage accumulator; child runtime adds
+        // grandchildren usage into it, and the parent adds this child's total
+        // once at the end (never double counted).
+        const childUsageTotal = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
         const childCtx = {
             run: childRun, chatId: host.chatId, requestId: childRequestId,
             providerId: host.providerId, modelName: host.modelName,
@@ -236,7 +310,14 @@ function createDelegationRuntime(host = {}) {
             startedAt: Date.now(), depth: childDepth, subagentId: node.subagentId, subagentName: node.name,
             parentRunId,
             consumeSteerMessages: () => manager.consumeSteerMessages(node.key),
-            state: {}
+            budget: budgetPool ? {
+                pool: budgetPool,
+                owner: 'child',
+                toolCallsLimit: budgetReservation ? budgetReservation.toolCalls : null,
+                tokenBudget,
+                stepsLimit: childMaxSteps
+            } : null,
+            state: { usageTotal: childUsageTotal }
         };
         if (childCanDelegate) {
             childDelegation = createDelegationRuntime({
@@ -246,7 +327,9 @@ function createDelegationRuntime(host = {}) {
                 emitter: null, controller: node.controller, runStore: host.runStore, broker: host.broker,
                 workspace: childCtx.workspace, getPermissionMode: childEffectiveMode,
                 settings, subagents, maxToolCallsPerStep: host.maxToolCallsPerStep, retryMax: host.retryMax,
-                shared: { ...shared, reply: shared.reply },
+                budgetPool,
+                maxSteps: childMaxSteps,
+                shared: { ...shared, reply: shared.reply, usageTotal: childUsageTotal, budgetPool },
                 buildToolSchemas, runChildLoop: host.runChildLoop
             });
         }
@@ -375,10 +458,13 @@ function createDelegationRuntime(host = {}) {
             : (caughtError ? 'error' : (driverResult && driverResult.terminalStatus) || 'completed');
         const stopReason = terminalStatus === 'completed' || terminalStatus === 'degraded' ? 'completed'
             : (terminalStatus === 'max_steps' ? 'max_steps'
+                : (terminalStatus === 'budget_exceeded' ? 'budget_exceeded'
                 : (terminalStatus === 'cancelled' ? 'cancelled'
-                    : (terminalStatus === 'interrupted' ? 'interrupted' : 'error')));
+                    : (terminalStatus === 'interrupted' ? 'interrupted' : 'error'))));
         const runStatus = stopReason === 'completed' ? 'completed'
-            : (stopReason === 'max_steps' ? 'max_steps' : (stopReason === 'cancelled' ? 'cancelled' : (stopReason === 'interrupted' ? 'interrupted' : 'error')));
+            : (stopReason === 'max_steps' ? 'max_steps'
+                : (stopReason === 'budget_exceeded' ? 'budget_exceeded'
+                    : (stopReason === 'cancelled' ? 'cancelled' : (stopReason === 'interrupted' ? 'interrupted' : 'error'))));
         const finalText = (driverResult && typeof driverResult.finalText === 'string' && driverResult.finalText)
             || (childCtx.state && typeof childCtx.state.finalText === 'string' ? childCtx.state.finalText : '');
         const usageTotal = (driverResult && driverResult.usageTotal) || (childCtx.state && childCtx.state.usageTotal)
@@ -386,6 +472,10 @@ function createDelegationRuntime(host = {}) {
 
         let diagnostic = '';
         if (stopReason === 'max_steps') diagnostic = '子 Agent 已达步数上限（' + childMaxSteps + ' 步）';
+        else if (stopReason === 'budget_exceeded') {
+            diagnostic = (childCtx.state && typeof childCtx.state.lastWarning === 'string' && childCtx.state.lastWarning)
+                || '子 Agent 超出预算';
+        }
         else if (stopReason === 'cancelled') diagnostic = '子 Agent 已停止';
         else if (stopReason === 'interrupted') diagnostic = '子 Agent 被中断';
         else if (stopReason === 'error') {
@@ -409,7 +499,8 @@ function createDelegationRuntime(host = {}) {
         if (built.ok !== true && !built.error) {
             built.error = {
                 code: stopReason === 'cancelled' ? 'cancelled'
-                    : (stopReason === 'max_steps' ? 'subagent_max_steps' : 'subagent_error'),
+                    : (stopReason === 'max_steps' ? 'subagent_max_steps'
+                        : (stopReason === 'budget_exceeded' ? 'budget_exceeded' : 'subagent_error')),
                 message: built.diagnostic || '子 Agent 执行失败'
             };
         }
@@ -420,6 +511,16 @@ function createDelegationRuntime(host = {}) {
                 ...(built.diagnostic ? { error: built.diagnostic } : {})
             });
         } catch (_) { /* finish is idempotent */ }
+        // v2.4 D: settle actual child usage back into the shared pool and fold
+        // the child's usage (including grandchildren) into the parent's
+        // usageTotal exactly once.
+        if (budgetPool && budgetReservation) {
+            budgetPool.settleChild(budgetReservation, {
+                steps: Number(childCtx.state && childCtx.state.stepsUsed) || 0,
+                toolCalls: Number(childCtx.state && childCtx.state.runToolCalls) || 0
+            });
+        }
+        if (shared.usageTotal && typeof shared.usageTotal === 'object') addUsage(shared.usageTotal, usageTotal);
         manager.setSubagentResult(node.key, {
             usage: built.usage, stopReason: built.stopReason, durationMs: built.durationMs, diagnostic: built.diagnostic
         });
@@ -497,7 +598,8 @@ function createDelegationRuntime(host = {}) {
         resolveTarget,
         sendMessage,
         interrupt,
-        budget: { maxSteps: childMaxSteps, maxToolCalls: Number(subagents.subagentToolCallBudget) || 60 },
+        budget: { maxSteps: childMaxSteps, maxToolCalls: childToolBudget },
+        budgetPool,
         _emitter: host.emitter || null,
         _setEmitter(emitter) { this._emitter = emitter; currentEmitter = emitter; }
     };

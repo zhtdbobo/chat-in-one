@@ -2228,21 +2228,27 @@ const AgentUi = {
             ui.notices.hidden = false;
         }
         if (agent.limit && !ui.limitShown) {
-            ui.limitShown = true;
             const kind = agent.limit.kind || 'max_steps';
-            const duplicate = kind === 'max_steps' && notices.some(item => item && item.code === 'max_steps');
-            if (!duplicate) {
-                const copy = kind === 'max_steps'
-                    ? '已达到最大步数，任务已停止。可以发送“继续”继续完成。'
-                    : (kind === 'max_tool_calls'
-                        ? '已达到单次工具调用上限，任务已停止。'
-                        : (kind === 'context' ? '已达到上下文上限，任务已停止。' : '已达到 token 用量上限，任务已停止。'));
-                const line = agentUiEl('div', 'agent-notice agent-notice-warn agent-notice-limit', copy);
-                line.dataset.level = 'warn';
-                line.dataset.code = 'limit_' + kind;
-                ui.notices.appendChild(line);
+            // v2.4 D: a subagent's budget limit is reported on the child card;
+            // the parent run keeps going, so no parent "task stopped" notice.
+            if (agent.limit.scope === 'subagent') {
+                ui.limitShown = false;
+            } else {
+                ui.limitShown = true;
+                const duplicate = kind === 'max_steps' && notices.some(item => item && item.code === 'max_steps');
+                if (!duplicate) {
+                    const copy = kind === 'max_steps'
+                        ? '已达到最大步数，任务已停止。可以发送“继续”继续完成。'
+                        : (kind === 'max_tool_calls'
+                            ? '已达到单次工具调用上限，任务已停止。'
+                            : (kind === 'context' ? '已达到上下文上限，任务已停止。' : '已达到 token 用量上限，任务已停止。'));
+                    const line = agentUiEl('div', 'agent-notice agent-notice-warn agent-notice-limit', copy);
+                    line.dataset.level = 'warn';
+                    line.dataset.code = 'limit_' + kind;
+                    ui.notices.appendChild(line);
+                }
+                ui.notices.hidden = false;
             }
-            ui.notices.hidden = false;
         }
     },
 

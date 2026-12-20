@@ -1,4 +1,4 @@
-﻿# v2「纯 Agent 化」测试变更总账（test-change-log-v2）· 定稿 v1.0
+# v2「纯 Agent 化」测试变更总账（test-change-log-v2）· 定稿 v1.0
 
 - 状态：**定稿 v1.0（B4 独立验收完成）**
 - 定稿时间：2026-12-16 01:10（Asia/Shanghai）
@@ -573,3 +573,43 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
 - 最终快照（08:01:43–08:03:14，清 `ELECTRON_RUN_AS_NODE`）：`npm test -- --ci --runInBand` **54 套件 / 759 项**；`npm run test:electron` 60；`npm run test:agent` 48+1+3；`npm run test:stress` 7+1；`npm run test:agent-only` 27；`npm run test:external` 13 —— 全 exit 0（含独立验收 35 项）。
 - 验收期间发现并已修：M4 AGENT_GUIDANCE 第 9 条变长 → `test:agent` `m2:protected-path-policy` context_trimmed 失败（47/48）→ 客户端压回文案后 48/48；安全评审 V23-1..V23-4 应修在复评前已修（复评 §7 确认）。
 - 报告：`docs/agent-v2.3-acceptance-report.md`（结论：通过；AC 30 条 = 通过 24 / 部分 2 / 未通过 0 / 未验证 4）。
+
+---
+
+## 19. v2.4 子智能体（A/B/C/D 阶段测试变更）
+
+### 19.1 A 阶段（HEAD `f027874`，59 套件 / 827 项）
+
+| 文件:用例 | 处置 | 原因 |
+|---|---|---|
+| 新增 `test/unit/agent-subagents-a.test.js`（18 项，客户端开发） | 新增：store `agent.subagents` 默认/归一化、run-header 子字段与旧记录回退、`RECORD_TYPES` 加 `subagent-start/end`、`listRuns` includeSubagents/parentRunId/rootRunId/depth、级联删除、`reconcileChats` 子 run 不建消息、manager 树/controller/drain、result 有界化、可重入 `runAgentLoop` | v2.4 A |
+
+### 19.2 B 阶段（HEAD `52a5024`，60 套件 / 845 项）
+
+| 文件:用例 | 处置 | 原因 |
+|---|---|---|
+| 新增 `test/unit/agent-subagent-permissions.test.js`（20 项） | 新增：3×4 收紧矩阵 + 3 条不变量（子永不为 full-auto/≤父/父 readonly 无 ask 成功） | v2.4 B |
+| 新增 `test/unit/agent-subagent-manager.test.js`（8 项） | 新增：重名拒绝、深度/并发/单根闸门、send_message/interrupt_agent 语义、drain 子优先、注入条件静态门禁 | v2.4 B |
+| 新增 `test/unit/agent-subagent-loop.test.js`（8 项） | 新增：真实 `handleAgentRequest` 委派允许/拒绝/收紧/非法参数/禁用/子审批元数据/子 max_steps | v2.4 B |
+| 新增 `test/unit/agent-subagent-renderer.test.js`（4 项） | 新增：审批来源行/摘要前缀/启动卡/子卡片渲染器 | v2.4 B |
+
+### 19.3 C 阶段（HEAD `f3a2cea`，65 套件 / 910 项）
+
+| 文件:用例 | 处置 | 原因 |
+|---|---|---|
+| 新增 `test/unit/agent-subagent-ui.test.js`（23 项） | 新增：卡片 DOM/9 态/权限徽标/实时更新/历史还原/收起全部/子记录加载/状态机/状态行/摘要 4KB/设置页/记录查看器 | v2.4 C |
+| 新增 `test/electron/agent-subagent.cjs`（6 项，`npm run test:subagent`） | 新增：delegate 卡片+落盘+历史还原、子写审批来源行、full-auto 收紧卡片、无委派无空卡片、设置页字段、no-leaks | v2.4 C E2E |
+| `test/unit/agent-subagent-loop.test.js` +2（共 10 项） | 新增：run-start `subagents` 投影与 update/end 字段+节流；子/孙事件隔离与根 request 转发 | v2.4 C |
+
+### 19.4 D 阶段（HEAD `f3a2cea` + 工作区，67 套件 / 932 项）
+
+| 文件:用例 | 处置 | 原因 |
+|---|---|---|
+| 新增 `test/unit/agent-subagent-budget.test.js`（6 项，客户端开发） | 新增：预算池 limits/预留/结算/退回/超限；`reserveChild` 回滚；`getBudgetPool` 缓存/释放；子工具调用超限 `budget_exceeded` 父继续 + `agent-limit{scope:'subagent'}`；父 `usageTotal` 含子用量且不重复（10+40+20=70）；池上限与 step 预留 | v2.4 D |
+| 新增 `test/unit/agent-subagent-recovery.test.js`（12 项，客户端开发） | 新增：父子都 running → 都 interrupted + 子 `reason:'parent_interrupted'`；父已结束子仍 interrupted；`reconcileChats` 子无消息+父消息子卡片；`buildRunSummary` 子状态；`continueFromRunId(child)` → `subagent_not_continuable` 不建 run；`drainDescendants` 取消子挂起审批；并发/深度/单根/预算闸门；关闭开关回 v2.3.0；旧记录/未来字段可读；设置 5 字段不变 | v2.4 D |
+| `test/unit/agent-subagent-loop.test.js` +3（共 13 项） | 新增：第 3 个并发 `concurrency_limit` 不弹审批父继续；父 abort → 子 cancelled + 挂起审批取消 + 不写文件 + `getActiveAgentRunCount()` 归零；`depth===maxDepth` 子无委派工具 + `depth_limit` | v2.4 D |
+| `test/unit/agent-subagent-ui.test.js` +1（共 24 项） | 新增：`syncNotices` 忽略 `agent-limit{scope:'subagent'}`（父仍在运行不显示「任务已停止」），父自身 limit 仍提示且不重复 | v2.4 D |
+| `test/electron/agent-subagent.cjs` 6→9 + crash 1 + verify 1 | 新增：`budget:child-exceeds-tool-budget`、`concurrency:third-spawn-rejected`、`cancel:parent-stop-cancels-child`；新增 orchestrator→main/crash/verify 两阶段（真实崩溃后父子 interrupted + 子 `parent_interrupted` + 子审批 cancelled + 子无独立消息 + 父消息子卡片 interrupted + 继续子 run 被拒） | v2.4 D E2E |
+
+- 本轮后：`npx jest --ci --runInBand` **67 套件 / 932 项**；`npm run test:subagent` main 9 + crash 1 + verify 1；`test:electron` 73；`test:agent` 48+1+3；`test:stress` 7+1；`test:agent-only` 27；`test:external` 13 —— 全部 exit 0。
+- 记录：`docs/agent-v2.4-a-notes.md`、`docs/agent-v2.4-b-notes.md`、`docs/agent-v2.4-c-notes.md`、`docs/agent-v2.4-d-notes.md`。

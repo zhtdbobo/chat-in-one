@@ -820,3 +820,34 @@ describe('v2.4 C renderAgentStatus: parent status line', () => {
         expect(phaseEl.textContent).toBe('步骤 2/20 · 正在等待模型响应');
     });
 });
+
+describe('v2.4 D: subagent-scoped limit does not stop the parent notice', () => {
+    test('syncNotices ignores agent-limit{scope:subagent} (child card shows it) and still shows the parent limit', () => {
+        const { AgentUi } = setupAgentUi();
+        const ui = {
+            notices: new FakeElement('div'),
+            noticeCount: 0,
+            limitShown: false
+        };
+        const request = { requestId: 'req-d', agentState: {} };
+        const childLimit = {
+            limit: { kind: 'budget_exceeded', scope: 'subagent', subagentId: 'sa-1' },
+            notices: []
+        };
+        AgentUi.syncNotices(ui, request, childLimit);
+        expect(ui.notices.children).toHaveLength(0);
+        expect(ui.limitShown).toBe(false);
+        // The parent's own limit still renders once.
+        const parentLimit = {
+            limit: { kind: 'budget_exceeded' },
+            notices: []
+        };
+        AgentUi.syncNotices(ui, request, parentLimit);
+        expect(ui.limitShown).toBe(true);
+        expect(ui.notices.children).toHaveLength(1);
+        expect(ui.notices.children[0].dataset.code).toBe('limit_budget_exceeded');
+        // Second call does not duplicate.
+        AgentUi.syncNotices(ui, request, parentLimit);
+        expect(ui.notices.children).toHaveLength(1);
+    });
+});

@@ -224,6 +224,9 @@ function buildRunSummary(parsed, runId) {
     let lastAssistantText = '';
     let lastFinalAssistantText = '';
     let lastTodos = null;
+    // v2.4 D: bounded subagent summary (start/end records written by the
+    // parent run) so a recovered message still shows the child cards.
+    const subagentSummaries = new Map();
 
     const ensureStep = number => {
         const step = Number.isInteger(Number(number)) && Number(number) > 0 ? Number(number) : (currentStep || 1);
@@ -354,6 +357,41 @@ function buildRunSummary(parsed, runId) {
                 if (boundedTodos) lastTodos = boundedTodos;
                 break;
             }
+            case 'subagent-start': {
+                const subagentId = typeof record.subagentId === 'string' ? record.subagentId.slice(0, 80) : '';
+                if (!subagentId) break;
+                subagentSummaries.set(subagentId, {
+                    subagentId,
+                    name: typeof record.name === 'string' ? record.name.slice(0, 80) : '',
+                    depth: Number.isInteger(Number(record.depth)) ? Math.max(0, Math.min(16, Number(record.depth))) : 1,
+                    status: 'running',
+                    task: typeof record.task === 'string' ? record.task.slice(0, 500) : '',
+                    ...(record.permissionMode ? { permissionMode: String(record.permissionMode).slice(0, 20) } : {}),
+                    ...(record.permissionTightened === true ? { permissionTightened: true } : {}),
+                    ...(record.parentPermissionMode ? { parentPermissionMode: String(record.parentPermissionMode).slice(0, 20) } : {}),
+                    ...(typeof record.runId === 'string' && record.runId ? { runId: record.runId.slice(0, 80) } : {})
+                });
+                break;
+            }
+            case 'subagent-end': {
+                const subagentId = typeof record.subagentId === 'string' ? record.subagentId.slice(0, 80) : '';
+                if (!subagentId) break;
+                const previous = subagentSummaries.get(subagentId) || { subagentId, name: '', depth: 1, task: '' };
+                subagentSummaries.set(subagentId, {
+                    ...previous,
+                    ...(typeof record.name === 'string' && record.name ? { name: record.name.slice(0, 80) } : {}),
+                    status: typeof record.status === 'string' ? record.status.slice(0, 40) : 'completed',
+                    ...(typeof record.stopReason === 'string' ? { stopReason: record.stopReason.slice(0, 40) } : {}),
+                    durationMs: Number.isFinite(Number(record.durationMs)) ? Math.max(0, Number(record.durationMs)) : 0,
+                    usage: {
+                        total_tokens: Number(record.usage && record.usage.total_tokens) || 0
+                    },
+                    ...(typeof record.diagnostic === 'string' && record.diagnostic ? { diagnostic: record.diagnostic.slice(0, 500) } : {}),
+                    ...(record.truncated === true ? { truncated: true } : {}),
+                    ...(typeof record.runId === 'string' && record.runId ? { runId: record.runId.slice(0, 80) } : {})
+                });
+                break;
+            }
             default:
                 break;
         }
@@ -398,6 +436,24 @@ function buildRunSummary(parsed, runId) {
     else finalText = lastAssistantText;
 
     const bounded = boundSummarySteps(steps);
+    // v2.4 D: child cards in a recovered message. A child still marked running
+    // when the parent ended is reported as interrupted (parent_interrupted) or
+    // cancelled, never left spinning.
+    let subagents = null;
+    if (subagentSummaries.size) {
+        const fallbackStatus = runStatus === 'interrupted' ? 'interrupted'
+            : (runStatus === 'cancelled' ? 'cancelled' : 'error');
+        subagents = Array.from(subagentSummaries.values()).map(item => (
+            item.status === 'running' || !item.status ? { ...item, status: fallbackStatus } : item
+        ));
+        while (Buffer.byteLength(JSON.stringify(subagents), 'utf8') > 4096) {
+            if (subagents.length > 1) { subagents.pop(); continue; }
+            const only = subagents[0];
+            if (only.diagnostic) { delete only.diagnostic; continue; }
+            if (only.task && only.task.length > 1) { only.task = only.task.slice(0, Math.floor(only.task.length / 2)); continue; }
+            break;
+        }
+    }
     const agent = {
         runId,
         status: runStatus,
@@ -418,6 +474,7 @@ function buildRunSummary(parsed, runId) {
         } : {}),
         ...(usageTotal ? { usageTotal } : {}),
         ...(lastTodos ? { todos: lastTodos } : {}),
+        ...(subagents ? { subagents } : {}),
         steps: bounded.steps,
         ...(bounded.truncated ? { stepsTruncated: true } : {})
     };
@@ -600,6 +657,29 @@ class RunStore {
         let marked = 0;
         if (markStale) {
             let changed = false;
+            // v2.4 D (AC-22): parent/child reconciliation. Every stale running
+            // run is marked interrupted; a child whose parent is already
+            // interrupted (or is being interrupted in this same pass) records
+            // run-end{status:'interrupted', reason:'parent_interrupted'}.
+            const staleIds = new Set();
+            for (const [runId, entry] of Object.entries(index.runs)) {
+                if (!entry || entry.status !== 'running' || this.activeRunIds.has(runId)) continue;
+                staleIds.add(runId);
+            }
+            const hasInterruptedAncestor = runId => {
+                let entry = index.runs[runId];
+                let guard = 0;
+                while (entry && guard++ < 16) {
+                    const parentId = entry.parentRunId || null;
+                    if (!parentId) return false;
+                    const parent = index.runs[parentId];
+                    if (!parent) return false;
+                    if (parent.status === 'interrupted' || staleIds.has(parentId)) return true;
+                    if (parent.status !== 'running') return false;
+                    entry = parent;
+                }
+                return false;
+            };
             for (const [runId, entry] of Object.entries(index.runs)) {
                 if (!entry || entry.status !== 'running' || this.activeRunIds.has(runId)) continue;
                 const parsed = this._parseRunFile(runId);
@@ -618,8 +698,10 @@ class RunStore {
                                 }));
                             }
                         }
+                        const parentInterrupted = hasInterruptedAncestor(runId);
                         lines.push(JSON.stringify({
-                            type: 'run-end', status: 'interrupted', endedAt: Date.now(), ts: Date.now()
+                            type: 'run-end', status: 'interrupted', endedAt: Date.now(), ts: Date.now(),
+                            ...(parentInterrupted ? { reason: 'parent_interrupted' } : {})
                         }));
                         fs.appendFileSync(this._runFile(runId), lines.join('\n') + '\n', 'utf8');
                     } catch (_) { /* index still records the interrupted state */ }
@@ -1112,6 +1194,39 @@ class RunStore {
             if (summary.agent.usageTotal && !message.agent.usageTotal) {
                 message.agent.usageTotal = summary.agent.usageTotal;
                 updated = true;
+            }
+            // v2.4 D (AC-22): child cards in the recovered message follow the
+            // parent's terminal state. Existing compact fields (outputPreview,
+            // diagnostic) are preserved; only status/stopReason/usage/duration
+            // are refreshed from the run records.
+            if (Array.isArray(summary.agent.subagents) && summary.agent.subagents.length) {
+                const existing = Array.isArray(message.agent.subagents) ? message.agent.subagents.slice() : [];
+                let subagentChanged = false;
+                for (const recovered of summary.agent.subagents) {
+                    const index = existing.findIndex(item => item && item.subagentId === recovered.subagentId);
+                    if (index === -1) {
+                        existing.push(recovered);
+                        subagentChanged = true;
+                        continue;
+                    }
+                    const current = existing[index];
+                    const next = {
+                        ...current,
+                        status: recovered.status || current.status,
+                        ...(recovered.stopReason ? { stopReason: recovered.stopReason } : {}),
+                        ...(recovered.durationMs != null ? { durationMs: recovered.durationMs } : {}),
+                        ...(recovered.usage ? { usage: recovered.usage } : {}),
+                        ...(recovered.runId && !current.runId ? { runId: recovered.runId } : {})
+                    };
+                    if (JSON.stringify(next) !== JSON.stringify(current)) {
+                        existing[index] = next;
+                        subagentChanged = true;
+                    }
+                }
+                if (subagentChanged) {
+                    message.agent.subagents = existing;
+                    updated = true;
+                }
             }
             if (updated) {
                 changed = true;

@@ -377,8 +377,12 @@ async function runAgentLoop(ctx) {
         modelSupportStore, endpoint, resolvedApiKey, resolvedApiKeyForRedaction, startedAt,
         state,
         // v2.4 B: child-run identity + parent-to-child steer queue.
-        subagentId, subagentName, depth, parentRunId, consumeSteerMessages
+        subagentId, subagentName, depth, parentRunId, consumeSteerMessages,
+        // v2.4 D: shared budget pool. Absent when subagents are disabled, so
+        // the default path is byte-for-byte identical to v2.3.0.
+        budget
     } = ctx || {};
+    const budgetPool = budget && budget.pool && typeof budget.pool === 'object' ? budget.pool : null;
     const subagentMeta = subagentId
         ? { subagentId, name: subagentName || '', depth: Number(depth) || 1 }
         : null;
@@ -388,7 +392,7 @@ async function runAgentLoop(ctx) {
         lastUsage = null, lastFinishReason = null, firstTokenLatency = null,
         degraded = false, degradedNoticeSent = false, sandboxFatal = null,
         lastAttemptsUsed = 0, runToolCalls = 0, limitNoticeSent = false, noToolsNoticeSent = false,
-        emittedNoticeCodes, failureStreak, usageTotal, stepSummaries, retryNoticeSent
+        emittedNoticeCodes, failureStreak, usageTotal, stepSummaries, retryNoticeSent, budgetTokensUsed = 0, stepsUsed = 0
     } = runState;
     emittedNoticeCodes = emittedNoticeCodes instanceof Set ? emittedNoticeCodes : new Set();
     failureStreak = failureStreak instanceof Map ? failureStreak : new Map();
@@ -403,6 +407,24 @@ async function runAgentLoop(ctx) {
                 emitter.emit('agent-notice', notice);
                 runStore.appendRecord(run.runId, { type: 'notice', ...notice });
             }
+        };
+        // v2.4 D: over-budget is a first-class terminal state, never a silent
+        // truncation: agent-limit{kind:'budget_exceeded'} + notice + run record.
+        const stopForBudget = (message, extra = {}) => {
+            lastWarning = message;
+            finalText = message;
+            terminalStatus = 'budget_exceeded';
+            if (!limitNoticeSent) {
+                limitNoticeSent = true;
+                emitter.emit('agent-limit', {
+                    kind: 'budget_exceeded',
+                    ...(subagentMeta ? { scope: 'subagent', subagentId: subagentMeta.subagentId } : {}),
+                    ...(extra.limit != null ? { limit: extra.limit } : {})
+                });
+            }
+            const budgetNotice = { level: 'warn', code: 'budget_exceeded', message };
+            emitter.emit('agent-notice', budgetNotice);
+            runStore.appendRecord(run.runId, { type: 'notice', ...budgetNotice });
         };
 
         const finalizeEntry = (entry, result, status, durationMs, options = {}) => {
@@ -477,6 +499,7 @@ async function runAgentLoop(ctx) {
 
         for (let step = 1; step <= maxSteps; step++) {
             throwIfAborted(controller.signal);
+            stepsUsed = step;
             // v2.4 B: messages sent by the parent via send_message are delivered
             // at the step boundary (steer), never mid-step.
             if (typeof consumeSteerMessages === 'function') {
@@ -485,6 +508,21 @@ async function runAgentLoop(ctx) {
                 for (const message of steer) {
                     if (typeof message !== 'string' || !message) continue;
                     history.push({ role: 'user', content: '【来自父任务的补充说明】' + message });
+                }
+            }
+            // v2.4 D: shared budget gates. The parent records its own step in
+            // the pool; a child checks its reserved token budget before
+            // starting another model call. The tool-call budget is enforced
+            // per call (a child that used exactly its budget may still answer
+            // with text; asking for another tool call is what trips it).
+            if (budgetPool && budget) {
+                if (budget.owner === 'parent') {
+                    budgetPool.record('steps', 1);
+                } else if (budget.owner === 'child') {
+                    if (budget.tokenBudget != null && budgetTokensUsed > budget.tokenBudget) {
+                        stopForBudget('子 Agent 超出 token 预算（' + budget.tokenBudget + ' tokens）', { limit: budget.tokenBudget });
+                        break;
+                    }
                 }
             }
             emitter.setStep(step);
@@ -654,6 +692,18 @@ async function runAgentLoop(ctx) {
             lastFinishReason = result.finishReason || lastFinishReason;
             if (result.warning) lastWarning = result.warning;
             addUsage(usageTotal, result.usage);
+            // v2.4 D: token usage is counted once per model call (parent and
+            // each child); the pool never re-adds child totals.
+            if (budgetPool && result.usage && typeof result.usage === 'object') {
+                const totalTokens = Number(result.usage.total_tokens);
+                const tokens = Number.isFinite(totalTokens) && totalTokens > 0
+                    ? totalTokens
+                    : ((Number(result.usage.prompt_tokens) || 0) + (Number(result.usage.completion_tokens) || 0));
+                if (tokens > 0) {
+                    budgetTokensUsed += tokens;
+                    budgetPool.record('tokens', tokens);
+                }
+            }
 
             const calls = attemptState.dropTools ? [] : providersCompat.normalizeToolCalls(result, step);
             runStore.appendRecord(run.runId, {
@@ -742,7 +792,10 @@ async function runAgentLoop(ctx) {
                 }
                 const durationMs = Date.now() - stepStartedAt;
                 finalText = buildStepSkipSummary({ step, maxSteps, lastContent: result.content || '', calls, registry, parsedById });
-                emitter.emit('agent-limit', { kind: 'max_steps', limit: maxSteps });
+                emitter.emit('agent-limit', {
+                    kind: 'max_steps', limit: maxSteps,
+                    ...(subagentMeta ? { scope: 'subagent', subagentId: subagentMeta.subagentId } : {})
+                });
                 emitter.emit('agent-step-end', {
                     runId: run.runId, step, finishReason: result.finishReason || null,
                     usage: result.usage || null, toolCallCount: calls.length, durationMs
@@ -799,10 +852,23 @@ async function runAgentLoop(ctx) {
                     readyError = { code: 'tool_call_limit', message: '本次运行的工具调用数量已达上限（' + MAX_TOOL_CALLS_PER_RUN + '）' };
                     if (!limitNoticeSent) {
                         limitNoticeSent = true;
-                        emitter.emit('agent-limit', { kind: 'max_tool_calls', limit: MAX_TOOL_CALLS_PER_RUN });
+                        emitter.emit('agent-limit', {
+                            kind: 'max_tool_calls', limit: MAX_TOOL_CALLS_PER_RUN,
+                            ...(subagentMeta ? { scope: 'subagent', subagentId: subagentMeta.subagentId } : {})
+                        });
                     }
                 }
+                // v2.4 D: the child run's reserved tool-call budget is enforced
+                // per call; exceeding it stops the child with budget_exceeded.
+                if (!readyError && budget && budget.owner === 'child' && budget.toolCallsLimit != null
+                    && runToolCalls >= budget.toolCallsLimit) {
+                    readyError = {
+                        code: 'budget_exceeded',
+                        message: '子 Agent 超出工具调用预算（' + budget.toolCallsLimit + ' 次）'
+                    };
+                }
                 runToolCalls++;
+                if (budgetPool && budget && budget.owner === 'parent') budgetPool.record('toolCalls', 1);
                 entry.readyError = readyError;
                 entry.permission = definition ? permissions.permissionForTool(definition) : 'auto';
                 entry.target = deriveTarget(definition, entry.parsed, null);
@@ -1103,6 +1169,21 @@ async function runAgentLoop(ctx) {
             }
             stepSummaries.push(stepSummary);
 
+            if (budget && budget.owner === 'child'
+                && entries.some(entry => entry.error && entry.error.code === 'budget_exceeded')) {
+                const durationMs = Date.now() - stepStartedAt;
+                emitter.emit('agent-step-end', {
+                    runId: run.runId, step, finishReason: result.finishReason || null,
+                    usage: result.usage || null, toolCallCount: calls.length, durationMs
+                });
+                runStore.appendRecord(run.runId, {
+                    type: 'step-end', step, finishReason: result.finishReason || null,
+                    usage: result.usage || null, toolCallCount: calls.length, durationMs
+                });
+                stopForBudget('子 Agent 超出工具调用预算（' + budget.toolCallsLimit + ' 次）', { limit: budget.toolCallsLimit });
+                break;
+            }
+
             if (paused) {
                 const durationMs = Date.now() - stepStartedAt;
                 finalText = buildPausedSummary(paused, step);
@@ -1139,7 +1220,7 @@ async function runAgentLoop(ctx) {
             terminalStatus, finalText, lastWarning, lastModel, lastUsage, lastFinishReason,
             firstTokenLatency, degraded, degradedNoticeSent, sandboxFatal, lastAttemptsUsed,
             runToolCalls, limitNoticeSent, noToolsNoticeSent, emittedNoticeCodes, failureStreak,
-            usageTotal, stepSummaries, retryNoticeSent
+            usageTotal, stepSummaries, retryNoticeSent, budgetTokensUsed, stepsUsed
         });
     }
     return { terminalStatus, finalText, usageTotal, stepSummaries, terminalError: null, state: runState };
@@ -1256,6 +1337,9 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
     let runToolCalls = 0;
     let limitNoticeSent = false;
     let noToolsNoticeSent = false;
+    // v2.4 D: shared budget context for the parent loop (null when subagents
+    // are disabled).
+    let loopCtxBudget = null;
     const emittedNoticeCodes = new Set();
     let degraded = false;
     let degradedNoticeSent = false;
@@ -1309,6 +1393,12 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             if (!isValidRunId(continueFromRunId)) throw new Error('继续执行失败：无效的原运行 ID');
             const info = runStore.getRunInfo(continueFromRunId);
             if (!info || !info.header) throw new Error('继续执行失败：找不到原运行记录');
+            // v2.4 D (AC-22): a subagent run is never continuable.
+            if (info.header.parentRunId || (Number(info.header.depth) || 0) > 0) {
+                const subagentContinueError = new Error('继续执行失败：子 Agent 运行不支持继续执行（subagent_not_continuable）');
+                subagentContinueError.code = 'subagent_not_continuable';
+                throw subagentContinueError;
+            }
             if (info.header.chatId !== chatId) throw new Error('继续执行失败：原运行不属于当前对话');
             if (!CONTINUATION_ALLOWED_STATUSES.has(info.status)) {
                 throw new Error('继续执行失败：该运行当前状态不可继续（' + info.status + '）');
@@ -1636,6 +1726,22 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         // v2.4 B: the delegation runtime shares the parent's credentials, model,
         // MCP definitions, broker and workspace; child runs use the same
         // reentrant driver (runAgentLoop) with their own ctx.
+        // v2.4 D: one shared budget pool per root run (steps/toolCalls/tokens);
+        // created only when subagents are enabled so the disabled path is
+        // byte-for-byte identical to v2.3.0.
+        let parentBudgetPool = null;
+        if (delegationAllowed) {
+            const subagentsBudget = require('./subagents/budget');
+            parentBudgetPool = subagentsBudget.createBudgetPool({
+                rootRunId: run.runId,
+                maxSteps,
+                subagentMaxSteps: Number(subagentSettings.subagentMaxSteps) > 0 ? Number(subagentSettings.subagentMaxSteps) : 12,
+                maxSubagents: subagentsBudget.DEFAULT_MAX_SUBAGENTS_PER_ROOT,
+                maxToolCalls: subagentsBudget.MAX_TOOL_CALLS_PER_RUN,
+                tokenLimit: validContextWindow
+            });
+            loopCtxBudget = { pool: parentBudgetPool, owner: 'parent' };
+        }
         if (delegationAllowed) {
             const delegationRuntime = subagentsRuntime.createDelegationRuntime({
                 run, chatId, requestId, providerId, modelName,
@@ -1643,12 +1749,13 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                 emitter, controller, runStore, broker,
                 workspace, getPermissionMode: getEffectivePermissionMode,
                 settings, subagents: subagentSettings, maxToolCallsPerStep, retryMax,
+                maxSteps, budgetPool: parentBudgetPool,
                 shared: {
                     reply, systemPrompt, agentsMd, enableThinking, temperature, top_p,
                     max_tokens, maxTokenParameter, resolvedModelInfo, modelEchoReasoning,
                     reasoningEffort, validContextWindow, explicitMaxTokens, maxResultChars,
                     modelSupportStore, endpoint, apiKey: resolvedApiKey, mcpBridgeDefinitions,
-                    rootRequestId: requestId
+                    rootRequestId: requestId, usageTotal, budgetPool: parentBudgetPool
                 },
                 buildToolSchemas: buildToolSchemasFor,
                 runChildLoop: runAgentLoop
@@ -1758,6 +1865,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             toolSchemas, toolSchemaTokens, currentRunStartIndex,
             modelSupportStore, endpoint, resolvedApiKey, resolvedApiKeyForRedaction, startedAt,
             depth: 0, subagentId: null, parentRunId: null,
+            budget: loopCtxBudget,
             state: runState
         };
         try {
@@ -1807,6 +1915,12 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                         }
                     );
                 } catch (_) { diagnostics = null; }
+            }
+            // v2.4 D: a subagent run is never continuable; keep the explicit
+            // code on the diagnostics (not collapsed to UNKNOWN).
+            if (diagnostics && error?.code === 'subagent_not_continuable') {
+                diagnostics.code = 'subagent_not_continuable';
+                diagnostics.retryable = false;
             }
             terminalDiagnostics = diagnostics;
             // The provider's x-request-id must not clobber the chat requestId

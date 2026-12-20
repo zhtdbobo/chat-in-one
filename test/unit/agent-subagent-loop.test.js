@@ -21,7 +21,7 @@ jest.mock('../../src/js/main/store', () => ({
 }));
 
 const { getStore, getAgentSettings, resolveStoredProvider } = require('../../src/js/main/store');
-const { handleAgentRequest } = require('../../src/js/main/agent/loop');
+const { handleAgentRequest, getActiveAgentRunCount } = require('../../src/js/main/agent/loop');
 const { resetDefaultRunStore, getDefaultRunStore } = require('../../src/js/main/agent/session');
 const { getApprovalBroker, closeAllApprovals } = require('../../src/js/main/agent/approvals');
 const permissionState = require('../../src/js/main/agent/permissionState');
@@ -545,5 +545,174 @@ describe('v2.4 B delegation loop (real handleAgentRequest + loopback model)', ()
         // Both child and grandchild approvals carried subagent metadata.
         const approvals = agent.filter(data => data.type === 'agent-approval-request');
         expect(approvals.map(a => a.tool)).toEqual(['subagent', 'subagent']);
+    });
+});
+
+describe('v2.4 D: concurrency gate, cancellation cascade and depth (real handleAgentRequest)', () => {
+    test('D: a third concurrent spawn returns concurrency_limit (explicit, not queued); parent continues', async () => {
+        // Two children are already active for this root (pre-registered against
+        // the root runId captured from agent-run-start). The parent's next
+        // subagent call must be rejected before any approval card.
+        let seeded = false;
+        script = (body, messages) => {
+            if (!seeded) {
+                seeded = true;
+                const rootRunId = startedRunId;
+                for (const name of ['busy-1', 'busy-2']) {
+                    manager.registerSubagent({
+                        rootRunId, parentRunId: rootRunId, parentRequestId: 'req-sa-conc',
+                        parentController: new AbortController(), name, depth: 1
+                    });
+                }
+            }
+            const hasToolResult = messages.some(message => message.role === 'tool');
+            if (!hasToolResult) {
+                return { toolCalls: [{ id: 'call_sa_conc', name: 'subagent', args: { task: 'CHILD-CONC', name: 'third' } }] };
+            }
+            return { content: 'PARENT-AFTER-CONCURRENCY' };
+        };
+        let startedRunId = null;
+        const events = [];
+        let approvalCount = 0;
+        const broker = getApprovalBroker();
+        const event = {
+            reply: (channel, data) => {
+                events.push({ channel, data });
+                if (channel === 'agent-event' && data && data.type === 'agent-run-start') startedRunId = data.runId;
+                if (channel === 'agent-event' && data && data.type === 'agent-approval-request') {
+                    approvalCount++;
+                    queueMicrotask(() => broker.resolve({ requestId: data.requestId, approvalId: data.approvalId, decision: 'allow_once' }));
+                }
+            }
+        };
+        await handleAgentRequest(event, makePayload({ requestId: 'req-sa-conc' }));
+        const agent = agentEvents(events);
+        const terminal = events.find(item => item.channel === 'stream-end');
+        expect(terminal.data.agentStatus).toBe('completed');
+        expect(terminal.data.finalText).toBe('PARENT-AFTER-CONCURRENCY');
+        // No approval was asked for the rejected spawn.
+        expect(approvalCount).toBe(0);
+        const resultEvent = agent.find(data => data.type === 'agent-tool-result' && data.tool === 'subagent');
+        expect(resultEvent.status).toBe('error');
+        expect(resultEvent.error.code).toBe('concurrency_limit');
+        expect(resultEvent.error.message).toContain('同时运行的子 Agent 已达上限');
+        // No third child run was created.
+        expect(getDefaultRunStore().listRuns({ chatId: 'chat-sa', includeSubagents: true })).toHaveLength(1);
+        expect(agent.some(data => data.type === 'agent-subagent-start')).toBe(false);
+    });
+
+    test('D: aborting the parent cancels a running child (child cancelled, pending approval cancelled, active runs reach 0)', async () => {
+        // Child asks for a write -> approval is left pending (never resolved);
+        // the parent is then aborted, which must cancel the child first.
+        script = (body, messages) => {
+            const last = messages[messages.length - 1] || {};
+            if (last.role === 'user' && messageText(last.content).includes('CHILD-CANCEL')) {
+                const hasToolResult = messages.some(message => message.role === 'tool');
+                if (!hasToolResult) {
+                    return { toolCalls: [{ id: 'call_child_cancel_write', name: 'write_file', args: { path: 'never.txt', content: 'x' } }] };
+                }
+                return { content: 'CHILD-CANCEL-DONE' };
+            }
+            const hasToolResult = messages.some(message => message.role === 'tool');
+            if (!hasToolResult) {
+                return { toolCalls: [{ id: 'call_sa_cancel', name: 'subagent', args: { task: 'CHILD-CANCEL task', name: 'slow-worker' } }] };
+            }
+            return { content: 'PARENT-CANCEL-DONE' };
+        };
+        const events = [];
+        let childApprovalSeen = false;
+        const broker = getApprovalBroker();
+        const event = {
+            reply: (channel, data) => {
+                events.push({ channel, data });
+                if (channel === 'agent-event' && data && data.type === 'agent-approval-request') {
+                    if (data.tool === 'subagent') {
+                        // Allow the launch so the child run starts.
+                        queueMicrotask(() => broker.resolve({ requestId: data.requestId, approvalId: data.approvalId, decision: 'allow_once' }));
+                    } else if (data.tool === 'write_file' && data.subagent) {
+                        // Leave the child's write approval pending.
+                        childApprovalSeen = true;
+                    }
+                }
+            }
+        };
+        const parentPromise = handleAgentRequest(event, makePayload({ requestId: 'req-sa-cancel' }));
+        // Wait until the child's write approval is pending.
+        const deadline = Date.now() + 10000;
+        while (!childApprovalSeen && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+        expect(childApprovalSeen).toBe(true);
+        expect(getActiveAgentRunCount()).toBeGreaterThanOrEqual(1);
+        // User clicks "stop": abort the parent controller.
+        const parentController = global.activeStreamControllers.find(c => c.requestId === 'req-sa-cancel');
+        expect(parentController).toBeTruthy();
+        parentController.abort();
+        await parentPromise;
+        expect(getActiveAgentRunCount()).toBe(0);
+        expect(manager.getActiveSubagentCount()).toBe(0);
+        const agent = agentEvents(events);
+        const startEvent = agent.find(data => data.type === 'agent-subagent-start');
+        expect(startEvent).toBeTruthy();
+        const endEvent = agent.find(data => data.type === 'agent-subagent-end');
+        expect(endEvent).toMatchObject({ name: 'slow-worker', stopReason: 'cancelled', status: 'cancelled' });
+        const childRecords = readRunRecords(startEvent.runId);
+        expect(childRecords.at(-1)).toMatchObject({ type: 'run-end', status: 'cancelled' });
+        // The child write was cancelled and never executed.
+        const childWriteResult = childRecords.find(record => record.type === 'tool-result' && record.tool === 'write_file');
+        expect(childWriteResult.status).toBe('cancelled');
+        expect(fs.existsSync(path.join(workspaceDir, 'never.txt'))).toBe(false);
+        // The parent itself ended cancelled.
+        const terminal = events.find(item => item.channel === 'stream-end');
+        expect(terminal.data.agentStatus).toBe('cancelled');
+        // No residual approval stays pending.
+        expect(broker.has('req-sa-cancel#sa1', 'anything')).toBe(false);
+    });
+
+    test('D: at depth === maxDepth the child run has no delegation tools; a depth-limit spawn is rejected with depth_limit', async () => {
+        getAgentSettings.mockReturnValue(settingsWith({ maxDepth: 2 }));
+        script = (body, messages) => {
+            const last = messages[messages.length - 1] || {};
+            const lastText = messageText(last.content);
+            const hasToolResult = messages.some(message => message.role === 'tool');
+            if (last.role === 'user' && lastText.includes('GRANDCHILD-DEPTH')) return { content: 'GRANDCHILD-DEPTH-DONE' };
+            if (last.role === 'user' && lastText.includes('CHILD-DEPTH')) {
+                if (!hasToolResult) {
+                    return { toolCalls: [{ id: 'call_grand_depth', name: 'subagent', args: { task: 'GRANDCHILD-DEPTH go', name: 'grand' } }] };
+                }
+                return { content: 'CHILD-DEPTH-DONE' };
+            }
+            if (!hasToolResult) {
+                return { toolCalls: [{ id: 'call_sa_depth', name: 'subagent', args: { task: 'CHILD-DEPTH task', name: 'child' } }] };
+            }
+            return { content: 'PARENT-DEPTH-DONE' };
+        };
+        const { events } = await send(makePayload({ requestId: 'req-sa-depth' }), () => 'allow_once');
+        const terminal = events.find(item => item.channel === 'stream-end');
+        expect(terminal.data.finalText).toBe('PARENT-DEPTH-DONE');
+        // Parent (depth 0) and child (depth 1) have delegation tools; the
+        // grandchild (depth 2 = maxDepth) does not.
+        const requestsWithTask = marker => requests.filter(body => (body.messages || []).some(m => m.role === 'user' && messageText(m.content).includes(marker)));
+        const childRequest = requestsWithTask('CHILD-DEPTH task')[0];
+        const grandRequest = requestsWithTask('GRANDCHILD-DEPTH')[0];
+        expect(childRequest).toBeTruthy();
+        expect(grandRequest).toBeTruthy();
+        expect((childRequest.tools || []).map(tool => tool.function.name)).toContain('subagent');
+        expect((grandRequest.tools || []).map(tool => tool.function.name)).not.toContain('subagent');
+        // A depth-limit spawn is rejected with an explicit depth_limit error.
+        const agent = agentEvents(events);
+        const starts = agent.filter(data => data.type === 'agent-subagent-start');
+        expect(starts.map(s => s.name)).toEqual(['child', 'grand']);
+        // No grandchild delegation happened.
+        expect(starts.some(s => s.name === 'great-grandchild')).toBe(false);
+        // A child runtime at depth === maxDepth rejects checkSpawn with depth_limit.
+        const { createDelegationRuntime } = require('../../src/js/main/agent/subagents/runtime');
+        const runtime = createDelegationRuntime({
+            run: { runId: 'run-depth-check', header: { rootRunId: 'run-depth-check' } },
+            chatId: 'chat-sa', requestId: 'req-depth', depth: 2, controller: new AbortController(),
+            runStore: getDefaultRunStore(), broker: getApprovalBroker(), emitter: { emit: () => {} },
+            settings: settingsWith({ maxDepth: 2 }),
+            subagents: { enabled: true, maxConcurrent: 2, maxDepth: 2, subagentMaxSteps: 12, subagentToolCallBudget: 60 },
+            shared: { reply: () => {} }
+        });
+        expect(runtime.checkSpawn({ name: 'too-deep' })).toMatchObject({ ok: false, code: 'depth_limit' });
     });
 });

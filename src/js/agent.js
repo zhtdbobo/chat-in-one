@@ -1137,7 +1137,12 @@ const Agent = {
                 break;
             }
             case 'agent-limit':
-                agent.limit = { kind: data.kind || 'max_steps', limit: data.limit ?? null };
+                agent.limit = {
+                    kind: data.kind || 'max_steps',
+                    limit: data.limit ?? null,
+                    ...(data.scope === 'subagent' ? { scope: 'subagent' } : {}),
+                    ...(data.subagentId ? { subagentId: String(data.subagentId).slice(0, 80) } : {})
+                };
                 if (data.scope === 'subagent' && data.subagentId) {
                     const target = (agent.subagents || []).find(item => item.subagentId === data.subagentId);
                     if (target) target.limitKind = data.kind || 'max_steps';
