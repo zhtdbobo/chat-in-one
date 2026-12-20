@@ -88,13 +88,13 @@ function withTimeout(promise, ms, message) {
     });
 }
 
-function configureModel({ endpoint, modelName = 'm1', providerId = 'p1' }) {
+function configureModel({ endpoint, modelName = 'm1', providerId = 'p1', compat = null }) {
     const store = getStore();
     const settings = JSON.parse(JSON.stringify(store.get('settings')));
     settings.providers = [{
         id: providerId, name: providerId, endpoint, apiKey: 'stored-secret-key',
         models: modelName, visibleModels: modelName,
-        allModels: JSON.stringify([{ id: modelName, context_length: 8192 }])
+        allModels: JSON.stringify([{ id: modelName, context_length: 8192, ...(compat ? { compat } : {}) }])
     }];
     settings.agent = { ...(settings.agent || {}), maxSteps: 20 };
     store.set('settings', settings);
@@ -288,7 +288,7 @@ describe('Agent M4 独立验收', () => {
         await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
         const endpoint = `http://127.0.0.1:${server.address().port}/v1`;
         try {
-            configureModel({ endpoint, modelName: 'kimi-k2.6' });
+            configureModel({ endpoint, modelName: 'kimi-k2.6', compat: { thinkingFormat: 'deepseek' } });
             const result = await startAgentRequest({
                 requestId: 'req-m4-thinking', chatId: 'chat-m4-thinking', modelName: 'kimi-k2.6', endpoint,
                 enableThinking: true, messages: [{ role: 'user', content: '[[m4-thinking]] 思考冲突' }], agent: { maxSteps: 5 }

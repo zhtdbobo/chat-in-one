@@ -10,6 +10,7 @@ const { buildSamplingRequestConfig } = require('../../../modelParameters');
 const { MessageTextBuffer } = require('../../../longText');
 const { redactSecrets } = require('../providerSchema');
 const errors = require('../errors');
+const reasoning = require('../reasoning');
 
 const MAX_TOOL_CALLS_NORMALIZED = 64;
 
@@ -70,16 +71,42 @@ function outputTokenKeyFor(maxTokenParameter) {
 function buildRequestBody(options = {}) {
     const {
         modelName, messages, tools, temperature, top_p, enableThinking,
-        max_tokens, maxTokenParameter, includeTools = true, includeToolChoice = true
+        max_tokens, maxTokenParameter, includeTools = true, includeToolChoice = true,
+        modelInfo, reasoningEffort, suppressReasoning = false, compat
     } = options;
+    const modelCompat = reasoning.normalizeCompat(
+        compat || (modelInfo && typeof modelInfo === 'object' ? modelInfo.compat : null)
+    );
+    let compatMessages = Array.isArray(messages) ? messages : [];
+    if (Object.keys(modelCompat).length) compatMessages = reasoning.applyCompatToMessages(compatMessages, modelCompat);
     const body = {
         model: modelName,
-        messages: Array.isArray(messages) ? messages : [],
+        messages: compatMessages,
         ...buildSamplingRequestConfig(modelName, { temperature, top_p, enableThinking })
     };
-    if (max_tokens > 0) body[outputTokenKeyFor(maxTokenParameter)] = max_tokens;
+    // v2.3 M3: reasoning fields come from the model's reasoningEfforts map and
+    // compat.thinkingFormat (never from a model-name hardcode). `suppressReasoning`
+    // is the degradation rung that removes every reasoning field.
+    if (!suppressReasoning) {
+        const reasoningConfig = reasoning.resolveReasoningConfig({
+            modelInfo: modelInfo && typeof modelInfo === 'object' ? modelInfo : null,
+            compat: modelCompat,
+            reasoningEffort,
+            enableThinking
+        });
+        if (reasoningConfig && reasoningConfig.ok && reasoningConfig.fields) {
+            for (const [key, value] of Object.entries(reasoningConfig.fields)) {
+                if (!Object.prototype.hasOwnProperty.call(body, key)) body[key] = value;
+            }
+        }
+    }
+    if (max_tokens > 0) {
+        const tokenKey = modelCompat.maxTokensField
+            || outputTokenKeyFor(maxTokenParameter);
+        body[tokenKey] = max_tokens;
+    }
     if (includeTools && Array.isArray(tools) && tools.length) {
-        body.tools = tools;
+        body.tools = reasoning.applyCompatToTools(tools, modelCompat);
         if (includeToolChoice !== false) body.tool_choice = 'auto';
     }
     return body;

@@ -153,7 +153,11 @@ function finishChatRequest(data) {
         requestId: request.requestId, providerId: request.providerId, model: data.model || request.modelName,
         mode: 'agent',
         ...(agentSummary ? { agent: agentSummary } : {}),
-        status, warning, error: data.error, usage: data.usageTotal || data.usage, finishReason: data.finishReason,
+        status, warning, error: data.error,
+        // v2.3 M3 AC-4: unified error diagnostics shown on the error card.
+        ...(data.code ? { errorCode: data.code } : {}),
+        ...(data.diagnostics && typeof data.diagnostics === 'object' ? { diagnostics: data.diagnostics } : {}),
+        usage: data.usageTotal || data.usage, finishReason: data.finishReason,
         firstTokenLatency: data.firstTokenLatency ?? request.firstTokenLatency,
         totalDurationMs: data.totalDurationMs ?? Math.max(0, Date.now() - request.startedAt), time: data.time
     };

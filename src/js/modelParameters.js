@@ -125,13 +125,22 @@
     }
 
     const modelOverrideFields = { temperature: 'temperature', top_p: 'topP' };
+    function getConversationReasoningEffort(chat = {}) {
+        const value = chat?.reasoningEffort;
+        return typeof value === 'string' && value.trim() ? value.trim().slice(0, 32) : undefined;
+    }
     function rememberConversationModelOverrides(chat) {
         if (!chat.model) return;
         const values = getConversationNumericOverrides(chat);
         const stored = chat.modelParameterOverrides && typeof chat.modelParameterOverrides === 'object' && !Array.isArray(chat.modelParameterOverrides)
             ? chat.modelParameterOverrides : {};
-        chat.modelParameterOverrides = { ...stored, [chat.model]: Object.fromEntries(Object.keys(modelOverrideFields)
-            .filter(key => values[key] !== undefined).map(key => [key, values[key]])) };
+        const entry = Object.fromEntries(Object.keys(modelOverrideFields)
+            .filter(key => values[key] !== undefined).map(key => [key, values[key]]));
+        // v2.3 M3: the selected reasoning effort is restored per model the same
+        // way as the numeric sampling overrides.
+        const effort = getConversationReasoningEffort(chat);
+        if (effort !== undefined) entry.reasoningEffort = effort;
+        chat.modelParameterOverrides = { ...stored, [chat.model]: entry };
     }
     function changeConversationModel(chat, modelId) {
         if (chat.model === modelId) return false;
@@ -144,6 +153,8 @@
             if (value === undefined) delete chat[field];
             else chat[field] = value;
         }
+        if (typeof saved?.reasoningEffort === 'string' && saved.reasoningEffort.trim()) chat.reasoningEffort = saved.reasoningEffort.trim().slice(0, 32);
+        else delete chat.reasoningEffort;
         delete chat.maxMessageCount;
         delete chat.maxOutputTokens;
         chat.modelSettingsVersion = 2;
@@ -172,15 +183,14 @@
         validateModelParameterOverrides(req);
         if (req.temperature != null) config.temperature = req.temperature;
         if (req.top_p != null) config.top_p = req.top_p;
-        // Thinking remains an explicit UI option; sampling values are never filled in here.
-        if (String(modelName || '').trim().toLowerCase() === 'kimi-k2.6' && req.enableThinking !== false) {
-            config.thinking = { type: 'enabled' };
-        }
+        // v2.3 M3: no model-name hardcoding here. Reasoning/thinking fields are
+        // built by the protocol adapter from the model's reasoningEfforts and
+        // compat.thinkingFormat; sampling values are never filled in here.
         return config;
     }
 
     return { parameterNumber, getProviderModelMetadata, getProviderModelEntries, getProviderModelDirectory,
         getModelDisplayName, getConversationModelMetadata, rememberProviderModelMetadata, getModelParameterInfo, getModelCapabilityInfo,
-        getConversationNumericOverrides, rememberConversationModelOverrides, changeConversationModel,
+        getConversationNumericOverrides, getConversationReasoningEffort, rememberConversationModelOverrides, changeConversationModel,
         validateModelParameterOverrides, buildSamplingRequestConfig };
 });

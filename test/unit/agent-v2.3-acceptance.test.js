@@ -343,12 +343,20 @@ describe('v2.3 静态门禁与数据兼容独立抽查', () => {
         expect(out.code).toBe('api_key_env_forbidden');
     });
 
-    test('v2.3 未实现 M3 的 reason/compat 请求构造与协议发现（无 discovery 模块）', () => {
+    // v2.3 M3（W144）：原「未实现 M3」门禁更新为已实现门禁——discovery 模块
+    // 存在、loop 前置校验推理等级、compat 由适配器应用。
+    test('v2.3 M3 已实现：discovery 模块存在、推理等级前置校验、compat 在适配器应用', () => {
         const llmDir = path.join(SRC, 'js/main/llm');
         const all = fs.readdirSync(llmDir, { recursive: true }).join(',');
-        expect(all).not.toContain('discovery');
+        expect(all).toContain('discovery');
+        expect(all).toContain('reasoning');
         const loopSrc = fs.readFileSync(path.join(SRC, 'js/main/agent/loop.js'), 'utf8');
-        expect(loopSrc.includes('reasoning_effort')).toBe(false);
-        expect(loopSrc.includes('maxTokensField')).toBe(false);
+        expect(loopSrc).toContain('UNSUPPORTED_REASONING_EFFORT');
+        expect(loopSrc).toContain('resolvedModelInfo');
+        const adapterSrc = fs.readFileSync(path.join(SRC, 'js/main/llm/adapters/openaiCompletions.js'), 'utf8');
+        expect(adapterSrc).toContain('resolveReasoningConfig');
+        expect(adapterSrc).toContain('maxTokensField');
+        const modelParametersSrc = fs.readFileSync(path.join(SRC, 'js/modelParameters.js'), 'utf8');
+        expect(modelParametersSrc).not.toContain('kimi-k2.6');
     });
 });

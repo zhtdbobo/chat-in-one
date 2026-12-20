@@ -4,11 +4,13 @@
 // flatten the transcript -> plain answer), plus agentModelSupport memory.
 const openaiCompletions = require('../llm/adapters/openaiCompletions');
 const errors = require('../llm/errors');
+const reasoning = require('../llm/reasoning');
 
 const MAX_TOOL_CALLS_NORMALIZED = openaiCompletions.MAX_TOOL_CALLS_NORMALIZED;
 
-// Models that require reasoning_content to be echoed back with tool calls.
-// Kept empty in v1 (default off); M4 enables entries per verified model.
+// Legacy mutable set kept for backward-compatible exports/tests. v2.3 M3:
+// the authoritative switch is the model-level
+// compat.requiresReasoningContentOnAssistantMessages (default off).
 const ECHO_REASONING_MODELS = new Set();
 
 function outputTokenKeyFor(maxTokenParameter) {
@@ -63,7 +65,12 @@ function assistantToolCallsMessage(content, calls, options = {}) {
     return message;
 }
 
-function shouldEchoReasoning(modelName) {
+function shouldEchoReasoning(modelName, modelInfo = null) {
+    const compat = reasoning.normalizeCompat(
+        modelInfo && typeof modelInfo === 'object' ? modelInfo.compat : null
+    );
+    if (compat.requiresReasoningContentOnAssistantMessages === true) return true;
+    if (compat.requiresReasoningContentOnAssistantMessages === false) return false;
     return ECHO_REASONING_MODELS.has(String(modelName || '').trim().toLowerCase());
 }
 

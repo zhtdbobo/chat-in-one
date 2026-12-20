@@ -767,7 +767,19 @@ function renderMessageItem(role, content, fullMsgObj = null) {
         }
     }
 
-    if (fullMsgObj?.error) htmlContent += '<div class="message-error">❌ ' + escapeHtml(fullMsgObj.error) + '</div>';
+    if (fullMsgObj?.error) {
+        // v2.3 M3 AC-4: error card with Chinese summary + code + requestId +
+        // "复制诊断信息". Falls back to the plain line when AgentUi is absent.
+        if (typeof AgentUi !== 'undefined' && typeof AgentUi.renderErrorCardHtml === 'function') {
+            htmlContent += AgentUi.renderErrorCardHtml(fullMsgObj.error, {
+                code: fullMsgObj.errorCode || (fullMsgObj.diagnostics && fullMsgObj.diagnostics.code) || '',
+                requestId: fullMsgObj.requestId || (fullMsgObj.diagnostics && fullMsgObj.diagnostics.requestId) || '',
+                diagnostics: fullMsgObj.diagnostics || {}
+            });
+        } else {
+            htmlContent += '<div class="message-error">❌ ' + escapeHtml(fullMsgObj.error) + '</div>';
+        }
+    }
     if (fullMsgObj?.warning) htmlContent += '<div class="message-warning">' + escapeHtml(fullMsgObj.warning) + '</div>';
     if (fullMsgObj?.status === 'cancelled') htmlContent += '<div class="tool-status">已停止生成</div>';
 
@@ -1002,6 +1014,10 @@ function sendMessage() {
     let finalSystemPrompt = chat.systemPrompt ?? state.settings.systemPrompt ?? '';
     const overrides = getConversationNumericOverrides(chat);
     const enableThinking = chat.enableThinking ?? (state.settings.enableThinking !== false);
+    // v2.3 M3: the selected reasoning effort (a key of the model's
+    // reasoningEfforts map). Legacy enableThinking stays as the fallback.
+    const reasoningEffort = typeof getConversationReasoningEffort === 'function'
+        ? getConversationReasoningEffort(chat) : undefined;
     const skill = state.activeSkillId && getAllCompanions().find(s => s.id === state.activeSkillId);
     if (skill?.prompt) finalSystemPrompt = skill.prompt;
     const [providerId, modelName] = String(chat.model || '').split('|');
@@ -1044,6 +1060,7 @@ function sendMessage() {
             requestId: generateId(), endpoint: provider.endpoint, providerId, modelName,
             systemPrompt: finalSystemPrompt, messages, chatId: chat.id,
             enableThinking,
+            ...(reasoningEffort ? { reasoningEffort } : {}),
             ...Object.fromEntries(['temperature', 'top_p'].filter(key => overrides[key] !== undefined).map(key => [key, overrides[key]])),
             ...Agent.buildRequestFields(chat, provider, modelName, { agentRunRefs: prepared.runRefs || [] })
         };

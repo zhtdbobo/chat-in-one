@@ -1227,73 +1227,21 @@ function setupIpcHandlers() {
         if (!modelName) return { ok: false, error: 'Missing modelName' };
 
         const credentials = resolveProviderRequest({ providerId, endpoint, apiKey });
-        if (credentials.error) return { ok: false, error: credentials.error };
-        const { endpoint: resolvedEndpoint, apiKey: resolvedKey } = credentials;
-
-        const controller = new AbortController();
-        const timeoutMs = 12000;
-        const t = setTimeout(() => controller.abort(), timeoutMs);
-
-        const start = Date.now();
-        try {
-            const { response: resp, url: usedUrl } = await fetchChatCompletionWithFallback(
-                resolvedEndpoint,
-                {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${resolvedKey}`
-                    },
-                    body: JSON.stringify({
-                        model: modelName,
-                        stream: false,
-                        temperature: 0,
-                        max_tokens: 1,
-                        messages: [{ role: 'user', content: 'ping' }]
-                    })
-                },
-                controller
-            );
-
-            const latencyMs = Date.now() - start;
-            const text = await resp.text();
-
-            if (!resp.ok) {
-                return {
-                    ok: false,
-                    status: resp.status,
-                    latencyMs,
-                    error: require('./llm/providerSchema').redactSecrets(text || `HTTP ${resp.status}`, [resolvedKey, apiKey]).slice(0, 500),
-                    url: usedUrl
-                };
-            }
-
-            let json = null;
-            try { json = JSON.parse(text); } catch (e) { }
-
-            const usedModel = json?.model || modelName;
-            const usage = json?.usage || null;
-            const content = json?.choices?.[0]?.message?.content || json?.choices?.[0]?.delta?.content || '';
-
-            return {
-                ok: true,
-                latencyMs,
-                model: usedModel,
-                usage,
-                sample: content ? String(content).slice(0, 200) : '',
-                url: usedUrl
-            };
-        } catch (err) {
-            const latencyMs = Date.now() - start;
-            const aborted = err?.name === 'AbortError';
-            return {
-                ok: false,
-                latencyMs,
-                error: aborted ? `Timeout after ${timeoutMs}ms` : require('./llm/providerSchema').redactSecrets(err?.message || String(err), [resolvedKey, apiKey])
-            };
-        } finally {
-            clearTimeout(t);
+        if (credentials.error) {
+            const missing = require('./llm/discovery').isMissingCredential(credentials.error);
+            return { ok: false, ...(missing ? { code: 'MISSING_CREDENTIAL' } : {}), error: credentials.error };
         }
+        const { endpoint: resolvedEndpoint, apiKey: resolvedKey } = credentials;
+        // v2.3 M3: structured result via the protocol-aware discovery module
+        // ({ok, code?, status?, requestId?, latencyMs, model, usage?}).
+        return require('./llm/discovery').testProviderConnection({
+            endpoint: resolvedEndpoint,
+            apiKey: resolvedKey,
+            redactKeys: [resolvedKey, apiKey].filter(Boolean),
+            modelName,
+            fetchWithFallback: fetchChatCompletionWithFallback,
+            timeoutMs: 12000
+        });
     });
 
     // One-shot summarization (context compression)
@@ -1382,76 +1330,27 @@ function setupIpcHandlers() {
         if (!endpoint) return { ok: false, error: 'Missing endpoint' };
 
         const credentials = resolveProviderRequest({ providerId, endpoint, apiKey });
-        if (credentials.error) return { ok: false, error: credentials.error };
-        const { endpoint: resolvedEndpoint, apiKey: resolvedKey } = credentials;
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 12000);
-
-        try {
-            // Build model-list URL candidates from the short endpoint
-            const base = resolvedEndpoint
-                .replace(/\/(chat\/completions|completions|complete)\/?$/i, '')
-                .replace(/\/+$/, '');
-            const lower = base.toLowerCase();
-            const candidates = [];
-
-            if (lower.match(/\/v\d+$/i)) {
-                candidates.push(base + '/models');
-                candidates.push(base.replace(/\/v\d+$/i, '') + '/models');
-            } else {
-                candidates.push(base + '/v1/models');
-                candidates.push(base + '/models');
-            }
-
-            let lastError = null;
-            let data = null;
-
-            for (const fetchPath of Array.from(new Set(candidates))) {
-                try {
-                    const resp = await fetch(fetchPath, {
-                        headers: { 'Authorization': 'Bearer ' + resolvedKey },
-                        signal: controller.signal
-                    });
-                    if (!resp.ok) {
-                        lastError = new Error('HTTP ' + resp.status + ' @ ' + fetchPath);
-                        continue;
-                    }
-                    data = await resp.json();
-                    lastError = null;
-                    break;
-                } catch (err) {
-                    if (err?.name === 'AbortError') throw err;
-                    lastError = err;
-                }
-            }
-
-            if (!data || lastError) {
-                return { ok: false, error: lastError ? require('./llm/providerSchema').redactSecrets(lastError.message, [resolvedKey, apiKey]).slice(0, 500) : 'Failed to fetch models' };
-            }
-
-            // Support multiple response formats
-            let models = [];
-            if (data.data && Array.isArray(data.data)) {
-                models = data.data;
-            } else if (Array.isArray(data)) {
-                models = data;
-            } else if (data.models && Array.isArray(data.models)) {
-                models = data.models;
-            } else if (data.object === 'list' && Array.isArray(data.data)) {
-                models = data.data;
-            }
-
-            // Preserve explicitly published provider-wide defaults alongside model-specific metadata.
-            const common = Object.fromEntries(['default_parameters', 'parameter_defaults', 'defaults', 'parameter_limits', 'supported_parameters']
-                .filter(key => data[key] !== undefined).map(key => [key, data[key]]));
-            if (Object.keys(common).length) models = models.map(model => model && typeof model === 'object' ? { ...common, ...model } : model);
-            return { ok: true, models };
-        } catch (err) {
-            const error = err?.name === 'AbortError' ? 'Timeout after 12000ms' : require('./llm/providerSchema').redactSecrets(err.message || String(err), [resolvedKey, apiKey]);
-            return { ok: false, error };
-        } finally {
-            clearTimeout(timeoutId);
+        if (credentials.error) {
+            const missing = require('./llm/discovery').isMissingCredential(credentials.error);
+            if (missing) return { ok: true, models: [], code: 'MISSING_CREDENTIAL' };
+            return { ok: false, error: credentials.error };
         }
+        const { endpoint: resolvedEndpoint, apiKey: resolvedKey } = credentials;
+        // v2.3 M3: protocol-aware discovery (GET {baseURL}/models + Bearer,
+        // 4 MiB body cap, normalized {id,name,contextWindow,maxOutputTokens}).
+        let protocol = 'openai-completions';
+        try {
+            const settings = getStore()?.get('settings');
+            const storedProvider = Array.isArray(settings?.providers)
+                ? settings.providers.find(item => item && item.id === providerId) : null;
+            if (storedProvider && typeof storedProvider.protocol === 'string') protocol = storedProvider.protocol;
+        } catch (_) { /* default protocol */ }
+        return require('./llm/discovery').discoverProviderModels({
+            endpoint: resolvedEndpoint,
+            apiKey: resolvedKey,
+            protocol,
+            timeoutMs: 12000
+        });
     });
 
     // Generic: save arbitrary JSON data to a file via native save dialog

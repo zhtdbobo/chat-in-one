@@ -1489,6 +1489,8 @@ const Agent = {
             ? getAllCompanions().find(item => item.id === state.activeSkillId) : null;
         if (skill?.prompt) systemPrompt = skill.prompt;
         const enableThinking = chat.enableThinking ?? (state.settings.enableThinking !== false);
+        const reasoningEffort = typeof getConversationReasoningEffort === 'function'
+            ? getConversationReasoningEffort(chat) : undefined;
         let prepared;
         try {
             prepared = prepareMessagesForModelWithRefs(chat.messages || [], provider, modelName, false);
@@ -1498,6 +1500,7 @@ const Agent = {
         const request = {
             requestId: generateId(), endpoint: provider.endpoint, providerId, modelName,
             systemPrompt, messages: prepared.messages, chatId: chat.id, enableThinking,
+            ...(reasoningEffort ? { reasoningEffort } : {}),
             ...Object.fromEntries(['temperature', 'top_p'].filter(name => overrides[name] !== undefined).map(name => [name, overrides[name]])),
             ...this.buildRequestFields(chat, provider, modelName, { agentRunRefs: prepared.runRefs || [] }),
             continueFromRunId: key,

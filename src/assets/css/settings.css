@@ -684,6 +684,12 @@
 .model-meta-modalities label { display: inline-flex; align-items: center; gap: 4px; margin: 0; font-size: 12px; font-weight: 400; color: var(--text-primary); white-space: nowrap; }
 .model-meta-modality { width: auto; margin: 0; }
 .model-meta-input, .model-meta-efforts, .model-meta-tools, .model-meta-default-effort { width: 100%; box-sizing: border-box; }
+.model-meta-compat { margin-top: 4px; }
+.model-meta-compat > summary { cursor: pointer; font-size: 12px; color: var(--text-secondary); }
+.model-meta-compat-fields { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; padding: 8px 10px; border: 1px dashed var(--border-subtle); border-radius: 6px; }
+.model-meta-compat-fields select { width: 100%; box-sizing: border-box; }
+.model-meta-compat-check { flex-direction: row; align-items: center; gap: 6px; font-weight: 400; color: var(--text-primary); }
+.model-meta-compat-check input { width: auto; margin: 0; }
 
 
 .provider-model-tools {

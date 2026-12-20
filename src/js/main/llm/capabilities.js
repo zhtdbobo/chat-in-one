@@ -291,6 +291,13 @@ function resolveModelInfo(providerId, modelName, options = {}) {
     }
     const entry = findModelEntry(provider, modelName);
     const info = entry ? normalizeModelInfo(entry, modelName) : emptyModelInfo(modelName);
+    // v2.3 M3: gateway compat switches may be declared on the provider and
+    // overridden per model. Provider-level compat applies to every model of
+    // that provider (still limited to the whitelist).
+    const providerCompat = normalizeCompat(provider && provider.compat);
+    if (Object.keys(providerCompat).length) {
+        info.compat = { ...providerCompat, ...(info.compat || {}) };
+    }
     return {
         providerId: String(providerId || ''),
         modelName: String(modelName || ''),

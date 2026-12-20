@@ -352,6 +352,13 @@ test('cancelling during the model request stops the run, records cancelled and e
 });
 
 test('request body keeps explicit sampling and output-token parameter without defaults', async () => {
+    // v2.3 M3: thinking is driven by model metadata (compat.thinkingFormat),
+    // not by a model-name hardcode.
+    getStore.mockReturnValue({
+        get: key => key === 'agentWorkspaces' ? [workspace()]
+            : (key === 'settings' ? { providers: [{ id: 'prov-1', allModels: JSON.stringify([{ id: 'kimi-k2.6', compat: { thinkingFormat: 'deepseek' } }]) }] } : undefined),
+        set: jest.fn()
+    });
     script = [{ content: 'OK' }];
     await send(makePayload({ temperature: 0, top_p: 0.8, max_tokens: 321, maxTokenParameter: 'max_completion_tokens', modelName: 'kimi-k2.6', enableThinking: true }));
     const body = fetchRoundWithFallback.mock.calls[0][2];
@@ -796,8 +803,14 @@ describe('M4 degradation ladder', () => {
     };
     function installStore(initialSupport = {}) {
         let support = initialSupport;
+        const settings = {
+            providers: [{
+                id: 'prov-1', allModels: JSON.stringify([{ id: 'kimi-k2.6', compat: { thinkingFormat: 'deepseek' } }])
+            }]
+        };
         const store = {
-            get: key => key === 'agentWorkspaces' ? [workspace()] : (key === 'agentModelSupport' ? support : undefined),
+            get: key => key === 'agentWorkspaces' ? [workspace()]
+                : (key === 'agentModelSupport' ? support : (key === 'settings' ? settings : undefined)),
             set: (key, value) => { if (key === 'agentModelSupport') support = value; }
         };
         getStore.mockReturnValue(store);

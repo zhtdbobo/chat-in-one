@@ -825,6 +825,15 @@ function setupEvents() {
 
     // Global event delegation for code block copy buttons
     document.addEventListener('click', (e) => {
+        // v2.3 M3 AC-4: "复制诊断信息" on an error card copies the escaped,
+        // already-redacted diagnostics JSON stored on the card.
+        const errorCopyBtn = e.target.closest('.agent-error-copy');
+        if (errorCopyBtn) {
+            const card = errorCopyBtn.closest('.agent-error-card');
+            const text = card?.dataset?.diagnostics || '';
+            if (text && typeof copyText === 'function') copyText(text, errorCopyBtn);
+            return;
+        }
         const btn = e.target.closest('.code-copy-btn');
         if (btn) {
             const codeEl = btn.parentElement.querySelector('pre code') || btn.parentElement.querySelector('pre');
@@ -1039,15 +1048,78 @@ function getConversationSettingsTargets(chat) {
         const [providerId, modelName] = String(id || '').split('|');
         const provider = (state.settings.providers || []).find(item => item.id === providerId);
         return provider && modelName ? { provider, modelName,
+            metadata: getConversationModelMetadata(provider, modelName),
             info: getModelParameterInfo(getConversationModelMetadata(provider, modelName)) } : null;
     }).filter(Boolean);
+}
+
+// v2.3 M3: reasoning levels come from the model metadata (reasoningEfforts +
+// defaultEffort + compat.thinkingFormat). No model-name hardcoding.
+function getConversationReasoningInfo(targets) {
+    const efforts = {};
+    let defaultEffort = '';
+    let thinkingFormat = '';
+    for (const target of targets || []) {
+        const meta = target.metadata || {};
+        const rawEfforts = meta.reasoningEfforts && typeof meta.reasoningEfforts === 'object' ? meta.reasoningEfforts : {};
+        for (const [key, value] of Object.entries(rawEfforts)) {
+            if (/^[a-z0-9_-]{1,32}$/i.test(key) && typeof value === 'string' && !(key in efforts)) efforts[key] = value;
+        }
+        if (meta.defaultEffort && !defaultEffort) defaultEffort = meta.defaultEffort;
+        const format = meta.compat && typeof meta.compat.thinkingFormat === 'string' ? meta.compat.thinkingFormat : '';
+        if (format && !thinkingFormat) thinkingFormat = format;
+    }
+    return { efforts, defaultEffort, thinkingFormat, hasEfforts: Object.keys(efforts).length > 0 };
+}
+
+function syncConversationReasoningSelect(chat, targets) {
+    const select = document.getElementById('conversation-reasoning-effort');
+    const setting = document.getElementById('reasoning-effort-setting');
+    const info = getConversationReasoningInfo(targets);
+    if (select) {
+        const sameModel = select.dataset && select.dataset.chatModel === String(chat.model || '');
+        const userChoice = sameModel && select.options && select.options.length ? select.value : null;
+        select.textContent = '';
+        const auto = document.createElement('option');
+        auto.value = '';
+        auto.textContent = info.defaultEffort ? '模型默认（' + info.defaultEffort + '）' : '模型默认';
+        select.append(auto);
+        for (const key of Object.keys(info.efforts)) {
+            const option = document.createElement('option');
+            option.value = key;
+            option.textContent = key === 'off' ? 'off（关闭思考）' : key;
+            select.append(option);
+        }
+        const current = userChoice != null
+            ? userChoice
+            : (typeof getConversationReasoningEffort === 'function' ? getConversationReasoningEffort(chat) || '' : '');
+        select.value = current && current in info.efforts ? current : '';
+        if (current && !(current in info.efforts)) {
+            // A stored level the model no longer declares is shown as invalid
+            // so the user can pick a valid one; the main process rejects it too.
+            const invalid = document.createElement('option');
+            invalid.value = current;
+            invalid.textContent = current + '（模型不支持）';
+            select.append(invalid);
+            select.value = current;
+        }
+        if (select.dataset) select.dataset.chatModel = String(chat.model || '');
+    }
+    if (setting) setting.style.display = info.hasEfforts ? '' : 'none';
+    return info;
 }
 
 function updateConversationParameterHints(chat) {
     const targets = getConversationSettingsTargets(chat);
     document.querySelector('.model-override-hint').textContent =
         '温度与 Top P 按模型分别保存；留空使用服务端默认。发送全部历史，输出长度由服务端决定。';
-    document.getElementById('thinking-setting').style.display = targets.some(target => target.modelName.toLowerCase() === 'kimi-k2.6') ? '' : 'none';
+    const reasoningInfo = syncConversationReasoningSelect(chat, targets);
+    // The legacy deep-thinking toggle stays available when the model declares
+    // reasoning levels or uses the deepseek thinking switch.
+    const thinkingSetting = document.getElementById('thinking-setting');
+    if (thinkingSetting) {
+        thinkingSetting.style.display = (reasoningInfo.hasEfforts || reasoningInfo.thinkingFormat === 'deepseek') ? '' : 'none';
+    }
     for (const field of conversationNumberFields) {
         const input = document.getElementById(field.id);
         const hint = document.getElementById(field.id + '-hint');
@@ -1129,8 +1201,6 @@ function openConversationSettings() {
     }
     const thinking = document.getElementById('conversation-enable-thinking');
     thinking.checked = chat.enableThinking ?? (state.settings.enableThinking !== false);
-    document.getElementById('thinking-setting').style.display = getConversationSettingsTargets(chat)
-        .some(target => target.modelName.toLowerCase() === 'kimi-k2.6') ? '' : 'none';
     const agentSettingsEl = document.getElementById('conversation-agent-settings');
     const agentStepsEl = document.getElementById('conversation-agent-max-steps');
     if (agentSettingsEl) agentSettingsEl.style.display = '';
@@ -1203,6 +1273,14 @@ function saveConversationSettings() {
     if (document.getElementById('thinking-setting').style.display !== 'none') {
         chat.enableThinking = document.getElementById('conversation-enable-thinking').checked;
     }
+    // v2.3 M3: the selected reasoning level is saved per model; the main
+    // process validates it against reasoningEfforts before any network I/O.
+    const reasoningSelect = document.getElementById('conversation-reasoning-effort');
+    const reasoningSetting = document.getElementById('reasoning-effort-setting');
+    if (reasoningSelect && (!reasoningSetting || reasoningSetting.style.display !== 'none')) {
+        if (reasoningSelect.value) chat.reasoningEffort = reasoningSelect.value;
+        else delete chat.reasoningEffort;
+    }
     saveChats();
     renderChatList();
     currentChatTitle.textContent = chat.title;
@@ -1213,4 +1291,6 @@ function saveConversationSettings() {
 function resetModelSettings() {
     for (const field of conversationNumberFields) document.getElementById(field.id).value = '';
     document.getElementById('conversation-enable-thinking').checked = state.settings.enableThinking !== false;
+    const reasoningSelect = document.getElementById('conversation-reasoning-effort');
+    if (reasoningSelect) reasoningSelect.value = '';
 }

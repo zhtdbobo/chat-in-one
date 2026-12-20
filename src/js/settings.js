@@ -832,6 +832,86 @@ function renderProviderDetail() {
                 });
                 defaultItem.append(defaultLabel, defaultSelect);
                 form.append(defaultItem);
+                // v2.3 M3: gateway compat switches (collapsed by default; not
+                // configured = request body unchanged). Only the whitelisted
+                // keys are stored; the main process whitelist drops anything else.
+                const compatBox = document.createElement('details');
+                compatBox.className = 'model-meta-compat';
+                const compatSummary = document.createElement('summary');
+                compatSummary.textContent = '兼容性（高级）';
+                compatBox.append(compatSummary);
+                const compatFields = document.createElement('div');
+                compatFields.className = 'model-meta-compat-fields';
+                const ensureCompat = () => {
+                    model.compat = model.compat && typeof model.compat === 'object' && !Array.isArray(model.compat) ? { ...model.compat } : {};
+                    return model.compat;
+                };
+                const commitCompat = compat => {
+                    if (Object.keys(compat).length) model.compat = compat;
+                    else delete model.compat;
+                    saveModelDirectory(models);
+                };
+                const compatSelect = (labelText, key, options) => {
+                    const item = document.createElement('label');
+                    item.className = 'model-meta-field';
+                    const label = document.createElement('span');
+                    label.textContent = labelText;
+                    const select = document.createElement('select');
+                    select.className = 'model-meta-compat-' + key;
+                    for (const [value, text] of options) {
+                        const option = document.createElement('option');
+                        option.value = value;
+                        option.textContent = text;
+                        select.append(option);
+                    }
+                    const current = model.compat && typeof model.compat[key] === 'string' ? model.compat[key] : '';
+                    select.value = options.some(([value]) => value === current) ? current : '';
+                    select.addEventListener('change', () => {
+                        const compat = ensureCompat();
+                        if (select.value) compat[key] = select.value;
+                        else delete compat[key];
+                        commitCompat(compat);
+                    });
+                    item.append(label, select);
+                    return item;
+                };
+                compatFields.append(
+                    compatSelect('输出上限字段（maxTokensField）', 'maxTokensField', [
+                        ['', '默认（跟随接口）'], ['max_tokens', 'max_tokens'], ['max_completion_tokens', 'max_completion_tokens'], ['max_output_tokens', 'max_output_tokens']
+                    ]),
+                    compatSelect('system 消息角色（systemRole）', 'systemRole', [
+                        ['', '默认（system）'], ['system', 'system'], ['developer', 'developer']
+                    ]),
+                    compatSelect('思考参数格式（thinkingFormat）', 'thinkingFormat', [
+                        ['', '不发送（默认）'], ['deepseek', 'deepseek（thinking 开关）']
+                    ])
+                );
+                const compatCheck = (labelText, key) => {
+                    const item = document.createElement('label');
+                    item.className = 'model-meta-field model-meta-compat-check';
+                    const check = document.createElement('input');
+                    check.type = 'checkbox';
+                    check.className = 'model-meta-compat-' + key;
+                    check.checked = model.compat && model.compat[key] === true;
+                    check.addEventListener('change', () => {
+                        const compat = ensureCompat();
+                        if (check.checked) compat[key] = true;
+                        else delete compat[key];
+                        commitCompat(compat);
+                    });
+                    item.append(check, document.createTextNode(labelText));
+                    return item;
+                };
+                compatFields.append(
+                    compatCheck('工具续轮回传 reasoning_content', 'requiresReasoningContentOnAssistantMessages'),
+                    compatCheck('工具结果需要 name 字段', 'requiresToolResultName'),
+                    compatCheck('工具结果后需要 assistant 消息', 'requiresAssistantAfterToolResult'),
+                    compatCheck('assistant 消息内容不能为 null', 'requiresNonNullAssistantContent'),
+                    compatCheck('思考内容作为普通文本发送', 'requiresThinkingAsText'),
+                    compatCheck('工具定义声明 strict', 'supportsStrictTools')
+                );
+                compatBox.append(compatFields);
+                form.append(compatBox);
                 metaEditHost.append(form);
             };
             metaEditBtn.addEventListener('click', () => {
@@ -899,6 +979,11 @@ function renderProviderDetail() {
 
             if (!result.ok) {
                 throw new Error(result.error || '获取模型列表失败');
+            }
+            // v2.3 M3: missing credentials are a hint, not a failed fetch.
+            if (result.code === 'MISSING_CREDENTIAL') {
+                showNotification('请先填写 API Key 再获取模型列表', 'warning');
+                return;
             }
 
             const models = result.models || [];
@@ -1106,10 +1191,24 @@ function renderProviderDetail() {
                         }
                         showNotification("连接成功：" + line, "success");
                     } else {
-                        const errLine = `FAIL · latency=${res?.latencyMs ?? '—'}ms · ${res?.status ? 'HTTP ' + res.status + ' · ' : ''}${res?.error || 'Unknown error'}`;
+                        // v2.3 M3: structured failure (code + requestId + copy diagnostics).
+                        const errLine = `FAIL · latency=${res?.latencyMs ?? '—'}ms · ${res?.code ? res.code + ' · ' : ''}${res?.status ? 'HTTP ' + res.status + ' · ' : ''}${res?.requestId ? 'requestId=' + res.requestId + ' · ' : ''}${res?.error || 'Unknown error'}`;
                         if (resultEl) {
                             resultEl.className = 'provider-test-result fail';
                             resultEl.textContent = errLine;
+                            const copy = document.createElement('button');
+                            copy.type = 'button';
+                            copy.className = 'btn btn-ghost btn-sm provider-test-copy';
+                            copy.textContent = '复制诊断信息';
+                            copy.addEventListener('click', () => {
+                                const diagnostics = JSON.stringify({
+                                    ok: false, code: res?.code || '', status: res?.status || 0,
+                                    requestId: res?.requestId || '', latencyMs: res?.latencyMs ?? null,
+                                    error: String(res?.error || '').slice(0, 500)
+                                }, null, 2);
+                                if (typeof copyText === 'function') copyText(diagnostics, copy);
+                            });
+                            resultEl.append(copy);
                         }
                         showNotification("连接失败：" + errLine, "error");
                     }

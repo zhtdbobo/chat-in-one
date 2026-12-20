@@ -614,6 +614,14 @@ body.light-theme .comparison-header .model-status.streaming {
     overflow-wrap: anywhere;
 }
 .message-warning { border-left: 3px solid #e9a23b; padding: 8px 12px; background: var(--bg-surface-elevated); }
+/* v2.3 M3 AC-4: error card (Chinese summary + code + requestId + copy) */
+.agent-error-card { border-left: 3px solid #e05252; padding: 8px 12px; background: var(--bg-surface-elevated); display: flex; flex-direction: column; gap: 4px; }
+.agent-error-summary { font-weight: 600; color: var(--text-primary); }
+.agent-error-detail { color: var(--text-secondary); overflow-wrap: anywhere; }
+.agent-error-meta { color: var(--text-secondary); font-size: 11px; }
+.agent-error-copy { align-self: flex-start; margin-top: 2px; padding: 2px 8px; font-size: 11px; color: var(--text-secondary); background: transparent; border: 1px solid var(--border-subtle); border-radius: 5px; cursor: pointer; }
+.agent-error-copy:hover { color: var(--text-primary); }
+.model-reasoning-effort { width: 100%; }
 .long-text-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
 .long-text-controls input { width: 72px; padding: 5px; color: var(--text-primary); background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 6px; }
 .long-text-content { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.65; margin: 0; }

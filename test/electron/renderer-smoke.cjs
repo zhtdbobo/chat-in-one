@@ -23,7 +23,8 @@ async function fetchModels(_, request) {
             supported_parameters:['temperature','top_p','max_tokens'],
             default_parameters:{temperature:second?0.4:0.7,top_p:second?0.9:1,max_tokens:second?2048:4096},
             top_provider:{max_completion_tokens:second?16384:32768}},
-        {id:'kimi-k2.6',supported_parameters:['temperature','top_p','max_tokens']},
+        {id:'kimi-k2.6',supported_parameters:['temperature','top_p','max_tokens'],
+            reasoningEfforts:{off:'',low:'low',high:'high'},compat:{thinkingFormat:'deepseek'}},
         {id:'unsupported',supported_parameters:['max_tokens'],default_parameters:null},
         {id:'fixed',parameters:{temperature:{const:1}}}
     ]};
@@ -92,8 +93,36 @@ app.whenReady().then(async()=> {
             const displayNameInput=directoryRow.querySelector('.model-name-input');
             displayNameInput.value='同款模型'; displayNameInput.dispatchEvent(new Event('input'));
             assert(JSON.parse(tempProviders[0].allModels).find(model=>model.id==='same-model').name==='同款模型' && getModelDisplayName(tempProviders[0],'same-model')==='同款模型','the display name is stored without changing the request id');
+            // v2.3 M3 AC-3: model metadata editor saves context window, output
+            // cap, input modalities, reasoning efforts/default and compat switches.
+            const metaToggle=directoryRow.querySelector('.model-meta-edit-toggle');
+            const metaHost=directoryRow.querySelector('.model-meta-edit');
+            assert(metaToggle && metaToggle.textContent==='编辑元数据' && metaToggle.getAttribute('aria-expanded')==='false' && metaHost.hidden,'model metadata editor is collapsed until opened');
+            metaToggle.click();
+            assert(!metaHost.hidden && metaToggle.getAttribute('aria-expanded')==='true','clicking edit metadata opens the editor');
+            const setNumberMeta=(cls,value)=>{const input=metaHost.querySelector('.'+cls);input.value=String(value);input.dispatchEvent(new Event('change'));};
+            setNumberMeta('model-meta-contextWindow',200000);
+            setNumberMeta('model-meta-maxOutputTokens',16000);
+            const imageModality=metaHost.querySelector('input[data-modality="image"]');
+            imageModality.checked=true;imageModality.dispatchEvent(new Event('change'));
+            const effortsInput=metaHost.querySelector('.model-meta-efforts');
+            effortsInput.value='off=\\nlow=low\\nhigh=high';effortsInput.dispatchEvent(new Event('change'));
+            const defaultEffortSelect=metaHost.querySelector('.model-meta-default-effort');
+            defaultEffortSelect.value='high';defaultEffortSelect.dispatchEvent(new Event('change'));
+            const compatMaxTokens=metaHost.querySelector('.model-meta-compat-maxTokensField');
+            compatMaxTokens.value='max_completion_tokens';compatMaxTokens.dispatchEvent(new Event('change'));
+            const compatSystemRole=metaHost.querySelector('.model-meta-compat-systemRole');
+            compatSystemRole.value='developer';compatSystemRole.dispatchEvent(new Event('change'));
+            const compatEcho=metaHost.querySelector('.model-meta-compat-requiresReasoningContentOnAssistantMessages');
+            compatEcho.checked=true;compatEcho.dispatchEvent(new Event('change'));
+            const editedModel=JSON.parse(tempProviders[0].allModels).find(model=>model.id==='same-model');
+            assert(editedModel.contextWindow===200000 && editedModel.maxOutputTokens===16000 && editedModel.inputModalities.join()==='text,image','metadata editor stores context window, output cap and input modalities');
+            assert(editedModel.reasoningEfforts&&editedModel.reasoningEfforts.high==='high' && editedModel.reasoningEfforts.off==='' && editedModel.defaultEffort==='high','metadata editor stores reasoning efforts and default level');
+            assert(editedModel.compat&&editedModel.compat.maxTokensField==='max_completion_tokens' && editedModel.compat.systemRole==='developer' && editedModel.compat.requiresReasoningContentOnAssistantMessages===true,'metadata editor stores compat switches');
             await handleSettingsSave({preventDefault(){}});
             assert(state.settings.enableThinking===false,'global thinking setting saved');
+            const savedModel=JSON.parse(state.settings.providers.find(provider=>provider.id==='p1').allModels).find(model=>model.id==='same-model');
+            assert(savedModel.contextWindow===200000 && savedModel.maxOutputTokens===16000 && savedModel.inputModalities.join()==='text,image' && savedModel.reasoningEfforts.high==='high' && savedModel.defaultEffort==='high' && savedModel.compat.systemRole==='developer','AC-3: model metadata edits persist through settings save');
             state.settings.enableThinking=true;
             const activeChat=state.chats.find(c=>c.id===state.currentChatId);
             const waitForMetadata=async()=>{
@@ -142,6 +171,29 @@ app.whenReady().then(async()=> {
             activeChat.model='p1|kimi-k2.6';openConversationSettings();
             document.getElementById('conversation-enable-thinking').checked=false;saveConversationSettings();
             assert(activeChat.enableThinking===false && state.settings.enableThinking===true,'conversation thinking setting independent');
+            // v2.3 M3 AC-7: the reasoning-effort selector is driven by model
+            // metadata (reasoningEfforts), not by a model-name hardcode.
+            activeChat.model='p1|kimi-k2.6';openConversationSettings();
+            assert(document.getElementById('reasoning-effort-setting').style.display!=='none','models declaring reasoningEfforts show the reasoning selector');
+            const effortSelect=document.getElementById('conversation-reasoning-effort');
+            assert([...effortSelect.options].map(o=>o.value).join(',')==',off,low,high','reasoning selector lists the declared levels');
+            effortSelect.value='high';saveConversationSettings();
+            assert(activeChat.reasoningEffort==='high','selected reasoning level is saved on the chat');
+            openConversationSettings();
+            assert(document.getElementById('conversation-reasoning-effort').value==='high','saved reasoning level reopens as selected');
+            closeConversationSettings();delete activeChat.reasoningEffort;
+            activeChat.model='p1|same-model';openConversationSettings();
+            assert(document.getElementById('reasoning-effort-setting').style.display==='none','models without reasoningEfforts hide the reasoning selector');
+            closeConversationSettings();
+            // v2.3 M3 AC-4: the error card shows the Chinese summary, code,
+            // requestId and a copy-diagnostics button (redacted).
+            const errorCard=renderMessageItem('assistant',{content:''},{role:'assistant',content:{content:''},status:'error',
+                error:'API Error: 429 - too many requests',errorCode:'RATE_LIMIT',requestId:'req-smoke-1',
+                diagnostics:{code:'RATE_LIMIT',status:429,requestId:'req-smoke-1',providerId:'p1',modelName:'same-model',endpointHost:'example.invalid',attempts:2,retryable:true}});
+            const cardEl=errorCard.querySelector('.agent-error-card');
+            assert(cardEl && cardEl.textContent.includes('请求过于频繁') && cardEl.textContent.includes('RATE_LIMIT') && cardEl.textContent.includes('req-smoke-1') && cardEl.querySelector('.agent-error-copy').textContent==='复制诊断信息','AC-4: error card shows Chinese summary, code, requestId and copy diagnostics');
+            assert(!cardEl.dataset.diagnostics.includes('apiKey') && cardEl.dataset.diagnostics.includes('req-smoke-1'),'AC-4: diagnostics text is whitelisted and carries the requestId');
+            activeChat.model='p1|same-model';delete activeChat.reasoningEffort;
             activeChat.model='p1|same-model';activeChat.temperature=0;rememberConversationModelOverrides(activeChat);
             state.settings.providers.find(provider=>provider.id==='p1').visibleModels+=', unsupported';
             renderSearchableModelSelect();openConversationSettings();await waitForMetadata();

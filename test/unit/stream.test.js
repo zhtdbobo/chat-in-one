@@ -23,10 +23,10 @@ describe('Stream Module', () => {
         test('omits sampling parameters when using server defaults', () => {
             expect(buildModelRequestConfig('unknown-model')).toEqual({});
         });
-        test('kimi-k2.6 keeps the thinking option without forcing sampling defaults', () => {
-            expect(buildModelRequestConfig('kimi-k2.6')).toEqual({ thinking: { type: 'enabled' } });
-        });
-        test.each(['kimi-k2-thinking-v1', 'kimi-k2-v1', 'moonshot-v1'])('%s uses server sampling defaults', model => {
+        // v2.3 M3: the kimi-k2.6 thinking hardcode is removed; reasoning fields
+        // are built by the protocol adapter from model metadata, so the shared
+        // sampling helper never injects thinking for any model name.
+        test.each(['kimi-k2.6', 'kimi-k2-thinking-v1', 'kimi-k2-v1', 'moonshot-v1'])('%s uses server sampling defaults', model => {
             expect(buildModelRequestConfig(model)).toEqual({});
         });
         test('preserves explicit temperature and top_p values', () => {
@@ -34,6 +34,7 @@ describe('Stream Module', () => {
         });
         test('disabled thinking does not send a thinking parameter', () => {
             expect(buildModelRequestConfig('kimi-k2.6', { enableThinking: false })).toEqual({});
+            expect(buildModelRequestConfig('kimi-k2.6', { enableThinking: true })).toEqual({});
         });
     });
 

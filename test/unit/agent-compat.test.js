@@ -50,10 +50,21 @@ describe('buildRequestBody', () => {
     test('preserves explicit sampling, thinking and output-token parameter', () => {
         const body = buildRequestBody({
             modelName: 'kimi-k2.6', messages: [], temperature: 0, top_p: 0.5, enableThinking: true,
-            max_tokens: 123, maxTokenParameter: 'max_output_tokens', tools
+            max_tokens: 123, maxTokenParameter: 'max_output_tokens', tools,
+            // v2.3 M3: thinking comes from model metadata (compat.thinkingFormat),
+            // never from a model-name hardcode.
+            modelInfo: { id: 'kimi-k2.6', reasoningEfforts: {}, compat: { thinkingFormat: 'deepseek' } }
         });
         expect(body).toMatchObject({ temperature: 0, top_p: 0.5, thinking: { type: 'enabled' }, max_output_tokens: 123 });
         expect(body).not.toHaveProperty('max_tokens');
+    });
+    test('without model metadata no thinking field is injected for any model name', () => {
+        const body = buildRequestBody({
+            modelName: 'kimi-k2.6', messages: [], temperature: 0, top_p: 0.5, enableThinking: true,
+            max_tokens: 123, maxTokenParameter: 'max_output_tokens', tools
+        });
+        expect(body).not.toHaveProperty('thinking');
+        expect(body).not.toHaveProperty('reasoning_effort');
     });
     test('classifies tool-related provider errors only for 400/422/501', () => {
         expect(classifyProviderError({ status: 400, body: 'tools are not supported' })).toMatchObject({ kind: 'tools-unsupported', toolRelated: true });

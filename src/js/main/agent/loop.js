@@ -334,6 +334,30 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
     // used as a fallback so existing behaviour is preserved.
     const resolvedModelInfo = llmCapabilities.resolveModelInfo(providerId, modelName);
     const modelMetaMissing = !resolvedModelInfo.found;
+    // v2.3 M3: the session reasoning effort is validated against the model's
+    // declared reasoningEfforts before any network I/O. An undeclared level is
+    // rejected with UNSUPPORTED_REASONING_EFFORT (never clamped/aliased).
+    const reasoningEffort = typeof data.reasoningEffort === 'string' ? data.reasoningEffort.trim().slice(0, 32) : '';
+    if (reasoningEffort && !Object.prototype.hasOwnProperty.call(resolvedModelInfo.reasoningEfforts || {}, reasoningEffort)) {
+        // Rejected before any network I/O; reported on the same stream-error
+        // channel the renderer already handles (no run is created).
+        const effortError = new llmErrors.LlmError(
+            '模型「' + String(modelName || '') + '」不支持推理等级「' + reasoningEffort + '」。',
+            'UNSUPPORTED_REASONING_EFFORT',
+            { param: 'reasoning_effort', retryable: false }
+        );
+        event.reply('stream-error', {
+            chatId, requestId, providerId, modelName,
+            error: effortError.message,
+            code: 'UNSUPPORTED_REASONING_EFFORT',
+            retryable: false,
+            diagnostics: llmErrors.diagnosticsOf(effortError, {
+                providerId, modelName, attempts: 0, retryable: false
+            })
+        });
+        return;
+    }
+    const modelEchoReasoning = providersCompat.shouldEchoReasoning(modelName, resolvedModelInfo);
     const rendererContextHint = Number(contextWindowTokens);
     const hintContextWindow = Number.isFinite(rendererContextHint) && rendererContextHint > 0 && rendererContextHint <= 100000000
         ? Math.floor(rendererContextHint) : null;
@@ -817,7 +841,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                 }
             }
             continuationTranscript = runStore.buildTranscript(continueFromRunId, {
-                overrides, maxResultChars, echoReasoning: providersCompat.shouldEchoReasoning(modelName)
+                overrides, maxResultChars, echoReasoning: modelEchoReasoning
             });
             if (rerunCount) {
                 const rerunNotice = {
@@ -840,7 +864,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         const historyResult = context.buildAgentHistory({
             messages, agentRunRefs, chatId, runStore,
             continueFromRunId, continuationTranscript,
-            maxResultChars, echoReasoning: providersCompat.shouldEchoReasoning(modelName)
+            maxResultChars, echoReasoning: modelEchoReasoning
         });
         for (const notice of historyResult.notices || []) {
             emitter.emit('agent-notice', notice);
@@ -970,7 +994,12 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                     enableThinking: attemptState.dropThinking ? false : enableThinking,
                     max_tokens, maxTokenParameter,
                     includeTools: !attemptState.dropTools,
-                    includeToolChoice: !attemptState.dropToolChoice && !attemptState.dropTools
+                    includeToolChoice: !attemptState.dropToolChoice && !attemptState.dropTools,
+                    // v2.3 M3: model-level reasoning effort + compat switches.
+                    modelInfo: resolvedModelInfo,
+                    reasoningEffort: reasoningEffort || undefined,
+                    suppressReasoning: attemptState.dropThinking === true,
+                    compat: resolvedModelInfo.compat || {}
                 });
                 let attemptVisible = false;
                 const attemptEmit = (channel, data) => {
@@ -1037,7 +1066,9 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                     }
                     const classified = sawOutput ? { kind: 'other', toolRelated: false } : providersCompat.classifyProviderError(error);
                     if (!classified.toolRelated) throw llmError;
-                    const hasThinking = !!body && body.thinking != null;
+                    // v2.3 M3: "has thinking" means the request actually carried
+                    // any reasoning field (thinking or reasoning_effort).
+                    const hasThinking = !!body && (body.thinking != null || body.reasoning_effort != null);
                     const hasToolChoice = !!body && Object.prototype.hasOwnProperty.call(body, 'tool_choice');
                     const hasTools = !!body && Array.isArray(body.tools) && body.tools.length > 0;
                     let next = null;
@@ -1197,7 +1228,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
 
             // Assistant tool_calls message precedes the tool results in history.
             history.push(providersCompat.assistantToolCallsMessage(result.content, calls, {
-                reasoning: providersCompat.shouldEchoReasoning(modelName) ? (result.reasoning || '') : ''
+                reasoning: modelEchoReasoning ? (result.reasoning || '') : ''
             }));
 
             // Phase 1: parse/validate all calls and emit one tool-call event each in order.

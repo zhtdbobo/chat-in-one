@@ -91,6 +91,34 @@ const AGENT_ERROR_COPY = Object.freeze({
     tool_call_limit: '工具调用数量超过上限，未执行。'
 });
 
+// v2.3 M3 AC-4: Chinese summaries for the unified model-layer error codes.
+// The error card shows one of these plus the code and the request id.
+const LLM_ERROR_COPY = Object.freeze({
+    AUTH: 'API Key 无效或没有访问权限，请检查服务商配置。',
+    QUOTA: '账户额度不足或计费受限，请检查服务商账户。',
+    RATE_LIMIT: '请求过于频繁，已触发限流，请稍后重试。',
+    INVALID_REQUEST: '请求被服务端拒绝，请检查模型与参数设置。',
+    SERVER: '模型服务端暂时不可用，请稍后重试。',
+    CONTEXT_WINDOW_EXCEEDED: '上下文超出模型窗口上限，请缩短对话或更换模型。',
+    EMPTY_RESPONSE: '模型返回了空响应（没有文本或工具调用）。',
+    INVALID_TOOL_ARGUMENTS: '模型返回的工具参数无效。',
+    MALFORMED_RESPONSE: '服务端返回了无法解析的回复片段，已保留已收到的内容。',
+    STREAM_CLOSED: '服务端连接提前结束，回答可能不完整。',
+    TIMEOUT: '请求超时，已终止。',
+    TRANSPORT: '网络连接失败，请检查网络或 Endpoint。',
+    MISSING_CREDENTIAL: '未配置 API Key，请先在设置页填写。',
+    INVALID_CREDENTIAL: 'API Key 格式或权限无效。',
+    UNKNOWN_MODEL: '服务端不认识该模型 ID，请检查模型目录。',
+    UNSUPPORTED_OPTION: '当前模型或端点不支持所选参数。',
+    UNSUPPORTED_REASONING_EFFORT: '所选推理等级不被该模型支持，请在对话设置中重新选择。',
+    UNSUPPORTED_CONTENT: '当前模型不支持该输入内容（如图片/文件）。',
+    CONTENT_REFUSED: '模型因内容策略拒绝了本次请求。',
+    DISCOVERY_FAILED: '获取模型列表失败，请检查 Endpoint 与网络。',
+    DISCOVERY_UNSUPPORTED: '当前协议不支持自动发现模型。',
+    ABORTED: '请求已取消。',
+    UNKNOWN: '发生未知错误。'
+});
+
 const AGENT_OPEN_STATUSES = new Set(['pending', 'awaiting_approval', 'running', 'error', 'timeout', 'denied', 'unknown', 'interrupted', 'expired']);
 const AGENT_FAILURE_OPEN_STATUSES = new Set(['error', 'timeout', 'denied', 'unknown']);
 const AGENT_PREVIEW_LIMIT = 4000;
@@ -966,6 +994,93 @@ const AgentUi = {
         if (normalized.message) return '执行失败：' + normalized.message;
         if (status === 'error') return '执行失败：未知错误';
         return '';
+    },
+
+    // v2.3 M3 AC-4: error card with Chinese summary + code + requestId +
+    // a "复制诊断信息" button. Diagnostic text only carries whitelisted,
+    // already-redacted fields (never the API key or full endpoint query).
+    buildDiagnosticsText(diagnostics, message) {
+        const source = diagnostics && typeof diagnostics === 'object' ? diagnostics : {};
+        // Defensive redaction for free text: the main process already redacts
+        // the resolved key, but a diagnostic copy must never carry common
+        // credential shapes either.
+        const redact = value => String(value == null ? '' : value)
+            .replace(/Bearer\s+[A-Za-z0-9._\-+/=]{6,}/gi, 'Bearer [redacted]')
+            .replace(/\bsk-[A-Za-z0-9._\-]{6,}/g, '[redacted]')
+            .replace(/(api[_-]?key|authorization|token)\s*[=:]\s*[^\s,;]+/gi, '$1=[redacted]');
+        const safe = {
+            code: String(source.code || ''),
+            status: Number(source.status) || 0,
+            requestId: String(source.requestId || ''),
+            providerId: String(source.providerId || ''),
+            modelName: String(source.modelName || ''),
+            endpointHost: String(source.endpointHost || ''),
+            attempts: Number(source.attempts) || 0,
+            retryable: source.retryable === true,
+            ...(source.param ? { param: String(source.param) } : {}),
+            ...(source.providerRequestId ? { providerRequestId: String(source.providerRequestId) } : {}),
+            ...(message ? { error: redact(String(message).slice(0, 500)) } : {})
+        };
+        try { return JSON.stringify(safe, null, 2); }
+        catch (_) { return '{}'; }
+    },
+
+    createErrorCard(errorText, options = {}) {
+        const diagnostics = options.diagnostics && typeof options.diagnostics === 'object' ? options.diagnostics : {};
+        const code = String(options.code || diagnostics.code || '');
+        const requestId = String(options.requestId || diagnostics.requestId || '');
+        const summary = LLM_ERROR_COPY[code] || (errorText ? '请求失败：' + String(errorText).slice(0, 300) : '请求失败。');
+        const card = agentUiEl('div', 'message-error agent-error-card');
+        card.dataset.code = code;
+        if (requestId) card.dataset.requestId = requestId;
+        const title = agentUiEl('div', 'agent-error-summary', summary);
+        card.appendChild(title);
+        if (errorText && String(errorText) !== summary) {
+            card.appendChild(agentUiEl('div', 'agent-error-detail', String(errorText).slice(0, 500)));
+        }
+        const metaParts = [];
+        if (code) metaParts.push('错误码：' + code);
+        if (requestId) metaParts.push('请求 ID：' + requestId);
+        if (diagnostics.status) metaParts.push('HTTP ' + diagnostics.status);
+        if (diagnostics.attempts) metaParts.push('尝试 ' + diagnostics.attempts + ' 次');
+        if (metaParts.length) card.appendChild(agentUiEl('div', 'agent-error-meta', metaParts.join(' · ')));
+        const copyBtn = agentUiEl('button', 'agent-error-copy', '复制诊断信息');
+        copyBtn.type = 'button';
+        copyBtn.title = '复制已脱敏的诊断信息';
+        copyBtn.addEventListener('click', () => {
+            agentUiCopyText(this.buildDiagnosticsText(diagnostics, errorText), copyBtn);
+        });
+        card.appendChild(copyBtn);
+        return card;
+    },
+
+    // HTML form used by the message renderer (chat.js builds the message with
+    // innerHTML). Every field is escaped; the copy button is bound by the
+    // delegated listener in events.js.
+    renderErrorCardHtml(errorText, options = {}) {
+        const escape = typeof escapeHtml === 'function'
+            ? escapeHtml
+            : value => String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[ch]));
+        const diagnostics = options.diagnostics && typeof options.diagnostics === 'object' ? options.diagnostics : {};
+        const code = String(options.code || diagnostics.code || '');
+        const requestId = String(options.requestId || diagnostics.requestId || '');
+        const summary = LLM_ERROR_COPY[code] || (errorText ? '请求失败：' + String(errorText).slice(0, 300) : '请求失败。');
+        const metaParts = [];
+        if (code) metaParts.push('错误码：' + code);
+        if (requestId) metaParts.push('请求 ID：' + requestId);
+        if (diagnostics.status) metaParts.push('HTTP ' + diagnostics.status);
+        if (diagnostics.attempts) metaParts.push('尝试 ' + diagnostics.attempts + ' 次');
+        const detail = errorText && String(errorText) !== summary
+            ? '<div class="agent-error-detail">' + escape(String(errorText).slice(0, 500)) + '</div>' : '';
+        const diagnosticsText = this.buildDiagnosticsText(diagnostics, errorText);
+        return '<div class="message-error agent-error-card" data-code="' + escape(code) + '"'
+            + (requestId ? ' data-request-id="' + escape(requestId) + '"' : '')
+            + ' data-diagnostics="' + escape(diagnosticsText) + '">'
+            + '<div class="agent-error-summary">' + escape(summary) + '</div>'
+            + detail
+            + (metaParts.length ? '<div class="agent-error-meta">' + escape(metaParts.join(' · ')) + '</div>' : '')
+            + '<button type="button" class="agent-error-copy" title="复制已脱敏的诊断信息">复制诊断信息</button>'
+            + '</div>';
     },
 
     ensureActiveStructure(request) {
