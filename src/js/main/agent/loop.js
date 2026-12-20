@@ -24,6 +24,8 @@ const llmCapabilities = require('../llm/capabilities');
 const llmErrors = require('../llm/errors');
 const llmRetry = require('../llm/retry');
 const sandbox = require('./sandbox');
+const subagentsRuntime = require('./subagents/runtime');
+const subagentsTools = require('./subagents/tools');
 
 const MAX_TOOL_CALLS_PER_RUN = 200;
 const MAX_STEPS_LIMIT = 50;
@@ -172,6 +174,18 @@ function displayArgsFor(toolName, args, source = '') {
             return { ...args, riskTags: risk.tags, riskLevel: risk.level };
         } catch (_) { /* display-only: never fail the call */ }
     }
+    // v2.4 B: delegation tool args carry a full task; display only a bounded
+    // preview (the full task stays in the run log and the approval card).
+    if (toolName === 'subagent') {
+        const task = typeof args.task === 'string' ? args.task : '';
+        return {
+            name: typeof args.name === 'string' ? args.name : '',
+            ...(typeof args.mode === 'string' ? { mode: args.mode } : {}),
+            taskPreview: previewText(task, 500),
+            taskChars: task.length,
+            ...(args.outputSchema ? { outputSchema: true } : {})
+        };
+    }
     return args;
 }
 
@@ -179,6 +193,14 @@ function deriveTarget(definition, parsed, prepared) {
     if (prepared?.target) return prepared.target;
     const args = parsed?.ok ? parsed.args : null;
     if (!args || typeof args !== 'object') return {};
+    if (definition?.name === 'subagent') {
+        return {
+            name: typeof args.name === 'string' ? args.name : '',
+            mode: typeof args.mode === 'string' ? args.mode : '',
+            task: typeof args.task === 'string' ? previewText(args.task, 500) : '',
+            operation: 'subagent'
+        };
+    }
     if (definition?.name === 'run_command' || typeof args.command === 'string') {
         return { command: String(args.command || ''), cwdRelative: typeof args.cwd === 'string' ? args.cwd : '.' };
     }
@@ -198,6 +220,7 @@ function purposeFor(definition, prepared, parsed) {
     else if (typeof target.path === 'string') detail = target.path;
     else if (typeof target.url === 'string') detail = target.url;
     else if (typeof target.command === 'string') detail = target.command.split(/\r?\n/)[0];
+    else if (typeof target.name === 'string') detail = target.name;
     else if (typeof target.relative === 'string') detail = target.relative;
     return detail ? title + '：' + previewText(detail, 160) : '调用' + title;
 }
@@ -309,6 +332,10 @@ function validateApprovalCompleteness(entry) {
             ? typeof args.old_string === 'string' && typeof args.new_string === 'string'
             : typeof args.content === 'string';
         if (!hasSnapshot && !hasPreview) return fail('缺少内容或差异预览');
+    } else if (risk === 'command' && (entry.definition?.source === 'subagent')) {
+        // v2.4 B: delegation tools are ask/command but have no shell command;
+        // they are complete when the target subagent name is present.
+        if (!target.name) return fail('缺少子 Agent 名称');
     } else if (risk === 'command') {
         if (!target.command || !target.cwd) return fail('缺少完整命令或工作目录');
     } else if (risk === 'network') {
@@ -317,6 +344,19 @@ function validateApprovalCompleteness(entry) {
         if (!target.server || !target.tool) return fail('缺少 MCP 服务器或工具名称');
     }
     return { ok: true };
+}
+
+// v2.4 B: builds the model-facing tool schemas for a registry. Only builtin
+// ask tools (and subagent ask tools) get the display-only `purpose` field so
+// the token budget for read-only tools stays unchanged.
+function buildToolSchemasFor(registry) {
+    const approvalToolNames = new Set(registry.list()
+        .filter(definition => {
+            const source = definition.source || 'builtin';
+            return (source === 'builtin' || source === 'subagent') && permissions.permissionForTool(definition) === 'ask';
+        })
+        .map(definition => definition.name));
+    return addPurposeFieldToToolSchemas(registry.toolSchemas(), approvalToolNames);
 }
 
 // v2.4 A: reentrant Agent loop driver. The parent run and (in later phases)
@@ -335,8 +375,13 @@ async function runAgentLoop(ctx) {
         validContextWindow, explicitMaxTokens, maxResultChars,
         toolSchemas, toolSchemaTokens, currentRunStartIndex,
         modelSupportStore, endpoint, resolvedApiKey, resolvedApiKeyForRedaction, startedAt,
-        state
+        state,
+        // v2.4 B: child-run identity + parent-to-child steer queue.
+        subagentId, subagentName, depth, parentRunId, consumeSteerMessages
     } = ctx || {};
+    const subagentMeta = subagentId
+        ? { subagentId, name: subagentName || '', depth: Number(depth) || 1 }
+        : null;
     const runState = state && typeof state === 'object' ? state : {};
     let {
         terminalStatus = null, finalText = null, lastWarning = null, lastModel = modelName,
@@ -432,6 +477,16 @@ async function runAgentLoop(ctx) {
 
         for (let step = 1; step <= maxSteps; step++) {
             throwIfAborted(controller.signal);
+            // v2.4 B: messages sent by the parent via send_message are delivered
+            // at the step boundary (steer), never mid-step.
+            if (typeof consumeSteerMessages === 'function') {
+                let steer = [];
+                try { steer = consumeSteerMessages() || []; } catch (_) { steer = []; }
+                for (const message of steer) {
+                    if (typeof message !== 'string' || !message) continue;
+                    history.push({ role: 'user', content: '【来自父任务的补充说明】' + message });
+                }
+            }
             emitter.setStep(step);
             emitter.emit('agent-step-start', { runId: run.runId, step, maxSteps });
             const stepStartedAt = Date.now();
@@ -724,7 +779,7 @@ async function runAgentLoop(ctx) {
                 entry.definition = registry.lookup(call.name);
                 // M3: take the display-only model purpose out before validation.
                 // MCP tools may legitimately have their own `purpose` argument.
-                entry.modelPurpose = (entry.definition?.source || 'builtin') === 'builtin'
+                entry.modelPurpose = ['builtin', 'subagent'].includes(entry.definition?.source || 'builtin')
                     ? takeToolPurpose(entry.parsed.ok ? entry.parsed.args : null)
                     : '';
                 const definition = entry.definition;
@@ -884,6 +939,7 @@ async function runAgentLoop(ctx) {
                                         operation: entry.operation, impact: entry.impact,
                                         reason: entry.reason,
                                         commandActions: entry.commandActions,
+                                        ...(subagentMeta ? { subagent: subagentMeta } : {}),
                                         emit: emitter.emit
                                     });
                                     entry.approvalId = opened.approvalId;
@@ -897,6 +953,7 @@ async function runAgentLoop(ctx) {
                                         args: prepared.displayArgs || entry.parsed.args,
                                         impact: entry.impact,
                                         reason: entry.reason,
+                                        ...(subagentMeta ? { subagent: subagentMeta } : {}),
                                         ...(entry.call.name === 'run_command' ? {
                                             sandbox: {
                                                 mode: runSandbox.sandboxMode,
@@ -1454,8 +1511,16 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             }
         });
 
+        // v2.4 B (AC-5): delegation tools are injected only when the feature is
+        // enabled, the run is a builtin run below the depth limit and tools are
+        // offered. Default (disabled) leaves every existing tool list unchanged.
+        const subagentSettings = settings.subagents && typeof settings.subagents === 'object'
+            ? settings.subagents
+            : { enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60 };
+        const delegationAllowed = subagentSettings.enabled === true && !noTools && (data.backend == null || data.backend === '' || data.backend === 'builtin');
         // noTools (workspaceSkipped "仅对话") -> no tool schemas and no Agent guidance.
-        const systemContent = noTools ? String(systemPrompt ?? '') : context.buildSystemContent({ systemPrompt, agentsMd });
+        const systemContent = noTools ? String(systemPrompt ?? '')
+            : context.buildSystemContent({ systemPrompt, agentsMd, subagentGuidance: delegationAllowed });
         // A4: MCP servers selected for this chat (chat.mcpServerIds) enter the
         // Agent loop as namespaced tools with default ask permission. One
         // session is created here and reused for every step, closed in finally.
@@ -1532,14 +1597,16 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                 runStore.appendRecord(run.runId, { type: 'notice', ...mcpNotice });
             }
         }
-        const registry = createToolRegistry({ extraTools: mcpBridgeDefinitions });
+        const registry = createToolRegistry({
+            extraTools: [
+                ...mcpBridgeDefinitions,
+                ...(delegationAllowed ? subagentsTools.createSubagentTools() : [])
+            ]
+        });
         // M3: only tools that can actually trigger an approval (ask / MCP)
         // carry the display-only `purpose` field, keeping the tool-schema token
         // budget unchanged for read-only tools.
-        const approvalToolNames = new Set(registry.list()
-            .filter(definition => (definition.source || 'builtin') === 'builtin' && permissions.permissionForTool(definition) === 'ask')
-            .map(definition => definition.name));
-        const toolSchemas = noTools ? [] : addPurposeFieldToToolSchemas(registry.toolSchemas(), approvalToolNames);
+        const toolSchemas = noTools ? [] : buildToolSchemasFor(registry);
         // PA-A6: duplicate/invalid tool definitions are reported as a notice
         // (MCP namespace collisions), never silently dropped.
         const droppedTools = typeof registry.droppedTools === 'function' ? registry.droppedTools() : [];
@@ -1561,6 +1628,27 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             sandboxProjection: runSandbox
         };
         const maxResultChars = settings.toolResultMaxChars || 24000;
+        // v2.4 B: the delegation runtime shares the parent's credentials, model,
+        // MCP definitions, broker and workspace; child runs use the same
+        // reentrant driver (runAgentLoop) with their own ctx.
+        if (delegationAllowed) {
+            const delegationRuntime = subagentsRuntime.createDelegationRuntime({
+                run, chatId, requestId, providerId, modelName,
+                depth: 0, subagentId: null,
+                emitter, controller, runStore, broker,
+                workspace, getPermissionMode: getEffectivePermissionMode,
+                settings, subagents: subagentSettings, maxToolCallsPerStep, retryMax,
+                shared: {
+                    reply, systemPrompt, agentsMd, enableThinking, temperature, top_p,
+                    max_tokens, maxTokenParameter, resolvedModelInfo, modelEchoReasoning,
+                    reasoningEffort, validContextWindow, explicitMaxTokens, maxResultChars,
+                    modelSupportStore, endpoint, apiKey: resolvedApiKey, mcpBridgeDefinitions
+                },
+                buildToolSchemas: buildToolSchemasFor,
+                runChildLoop: runAgentLoop
+            });
+            toolCtx.delegation = delegationRuntime;
+        }
 
         // Continuation: rebuild the old run transcript. Unfinished read-only
         // tool calls (permission auto) may be re-run; write/edit/command keep

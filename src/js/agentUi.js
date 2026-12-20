@@ -11,7 +11,12 @@ const AGENT_TOOL_META = Object.freeze({
     edit_file: { title: '编辑文件', icon: 'ph-pencil-simple' },
     run_command: { title: '执行命令', icon: 'ph-terminal-window' },
     fetch_url: { title: '抓取网页', icon: 'ph-globe' },
-    todo_write: { title: '更新待办清单', icon: 'ph-list-checks' }
+    todo_write: { title: '更新待办清单', icon: 'ph-list-checks' },
+    // v2.4 B: delegation tools (injected only when subagents are enabled).
+    subagent: { title: '启动子 Agent', icon: 'ph-users-three' },
+    list_agents: { title: '列出子 Agent', icon: 'ph-users-three' },
+    send_message: { title: '发送消息给子 Agent', icon: 'ph-chat-teardrop-text' },
+    interrupt_agent: { title: '停止子 Agent', icon: 'ph-prohibit' }
 });
 
 const AGENT_STATUS_LABELS = Object.freeze({
@@ -69,7 +74,11 @@ const AGENT_OPERATION_LABELS = Object.freeze({
     edit: '编辑文件',
     command: '执行命令',
     fetch: '抓取网页',
-    mcp: '调用工具'
+    mcp: '调用工具',
+    // v2.4 B: delegation tool operations
+    subagent: '启动子 Agent',
+    interrupt: '停止子 Agent',
+    message: '发送消息给子 Agent'
 });
 
 const AGENT_ERROR_COPY = Object.freeze({
@@ -3354,6 +3363,14 @@ const AgentUi = {
     // P0-2: a plain-language first line for the approval item, e.g.
     // 「将修改 src/login.js 1 处（+2 −1 行）」.
     buildApprovalSummary(view) {
+        if (view && view.isSubagentSource && view.subagent) {
+            const base = this.buildApprovalSummaryBase(view);
+            return '子 Agent「' + view.subagent.name + '」（第 ' + (view.subagent.depth || 1) + ' 层）请求执行：' + base;
+        }
+        return this.buildApprovalSummaryBase(view);
+    },
+
+    buildApprovalSummaryBase(view) {
         const path = view.relativePath || view.absolutePath || '目标文件';
         const diff = view.normalizedDiff;
         const stats = diff ? '（+' + diff.additions + ' −' + diff.deletions + ' 行）' : '';
@@ -3368,6 +3385,10 @@ const AgentUi = {
                 return '将修改 ' + path + ' ' + Math.max(1, blocks) + ' 处' + stats;
             }
             return '将修改 ' + path + stats;
+        }
+        if (view.tool === 'subagent') {
+            const subagentName = view.subagentName || (view.target && view.target.name) || '';
+            return '启动子 Agent' + (subagentName ? '「' + subagentName + '」' : '');
         }
         if (view.risk === 'command' || view.tool === 'run_command') {
             const line = String(view.command || '').split(/\r?\n/)[0] || '';
@@ -3423,6 +3444,27 @@ const AgentUi = {
         // v2.3 M4: sandbox enforcement facts attached to run_command approvals
         // (partial + unenforced['network','read'] for the Windows backend).
         const sandbox = approval && approval.sandbox && typeof approval.sandbox === 'object' ? approval.sandbox : null;
+        // v2.4 B: child-run approval attribution + subagent launch fields.
+        const subagent = approval && approval.subagent && typeof approval.subagent === 'object'
+            ? {
+                subagentId: String(approval.subagent.subagentId || '').slice(0, 80),
+                name: String(approval.subagent.name || '').slice(0, 80),
+                depth: Number(approval.subagent.depth) || 0
+            }
+            : null;
+        const isSubagentSource = !!(subagent && subagent.name);
+        const isSubagentTool = tool === 'subagent';
+        const subagentName = isSubagentTool ? String(target.name || args.name || '').slice(0, 24) : '';
+        const subagentTask = isSubagentTool
+            ? String(target.task || args.taskPreview || args.task || '').slice(0, 500)
+            : '';
+        const subagentRequestedMode = isSubagentTool ? String(target.requestedMode || args.mode || '') : '';
+        const subagentEffectiveMode = isSubagentTool ? String(target.mode || '') : '';
+        const subagentTightened = isSubagentTool && target.permissionTightened === true;
+        const subagentParentMode = isSubagentTool ? String(target.parentPermissionMode || '') : '';
+        const subagentBudget = isSubagentTool && target.budget && typeof target.budget === 'object'
+            ? { maxSteps: Number(target.budget.maxSteps) || 12, maxToolCalls: Number(target.budget.maxToolCalls) || 60 }
+            : null;
 
         // Paths (write/edit tools), command/cwd, URL or MCP target.
         let relativePath = '';
@@ -3486,6 +3528,8 @@ const AgentUi = {
         let valid = true;
         if (risk === 'write' || tool === 'write_file' || tool === 'edit_file') {
             valid = !!(relativePath || absolutePath) && (hasDiff || content != null || (oldString != null && newString != null));
+        } else if (isSubagentTool) {
+            valid = !!(subagentName && subagentTask);
         } else if (risk === 'command' || tool === 'run_command') {
             valid = !!command.trim();
         } else if (risk === 'network') {
@@ -3517,6 +3561,9 @@ const AgentUi = {
             } else {
                 impact = '将修改工作区内的文件「' + relativeDisplay + '」，请仔细确认。';
             }
+        } else if (isSubagentTool) {
+            const suppliedImpact = approval && typeof approval.impact === 'string' ? approval.impact.trim() : '';
+            impact = suppliedImpact || '将启动子 Agent 执行独立任务；会消耗 token，子 Agent 的写操作与命令仍需逐次确认。';
         } else if (risk === 'command' || tool === 'run_command') {
             if (source === 'external') {
                 const suppliedImpact = approval && typeof approval.impact === 'string' ? approval.impact.trim() : '';
@@ -3561,6 +3608,16 @@ const AgentUi = {
             permissionMode: approval.permissionMode || '',
             reason: reasonText,
             sandbox,
+            subagent,
+            isSubagentSource,
+            isSubagentTool,
+            subagentName,
+            subagentTask,
+            subagentRequestedMode,
+            subagentEffectiveMode,
+            subagentTightened,
+            subagentParentMode,
+            subagentBudget,
             commandActions: Array.isArray(approval.commandActions) ? approval.commandActions : [],
             riskTags,
             risk,
@@ -3628,6 +3685,20 @@ const AgentUi = {
         const summaryEl = agentUiEl('p', 'agent-approval-summary', this.buildApprovalSummary(view));
         summaryEl.dataset.field = 'summary';
         item.appendChild(summaryEl);
+        // v2.4 B: source line for approvals raised by a child run.
+        if (view.isSubagentSource && view.subagent) {
+            const sourceEl = agentUiEl('p', 'agent-approval-subagent');
+            sourceEl.dataset.field = 'subagentSource';
+            sourceEl.dataset.subagentId = view.subagent.subagentId;
+            sourceEl.dataset.subagentName = view.subagent.name;
+            sourceEl.dataset.depth = String(view.subagent.depth || 1);
+            sourceEl.append(agentUiIcon('ph-users-three'));
+            const label = agentUiEl('span', 'agent-approval-subagent-label', '来源：');
+            const name = agentUiEl('span', 'agent-approval-subagent-name',
+                '子 Agent「' + view.subagent.name + '」（第 ' + (view.subagent.depth || 1) + ' 层）');
+            sourceEl.append(label, name);
+            item.appendChild(sourceEl);
+        }
         if (view.isExternal) {
             const engineLabel = typeof externalBackendName === 'function' ? externalBackendName(view.backend) : 'Codex';
             const engineBadge = agentUiEl('span', 'agent-approval-engine-badge', engineLabel);
@@ -3682,6 +3753,22 @@ const AgentUi = {
             } else {
                 this.buildApprovalField(dl, '工作区内路径', 'agent-approval-relpath', 'relativePath', view.relativePath || view.absolutePath);
             }
+        } else if (view.isSubagentTool) {
+            // v2.4 B: delegation launch card fields (no command/diff).
+            this.buildApprovalField(dl, '子 Agent 名称', 'agent-approval-subagent-name', 'subagentName', view.subagentName);
+            const taskDd = this.buildApprovalField(dl, '任务摘要', 'agent-approval-task', 'taskSummary', view.subagentTask);
+            taskDd.style.whiteSpace = 'pre-wrap';
+            const modeLabels = { readonly: '只读', standard: '标准', 'full-auto': '全自动' };
+            const requested = view.subagentRequestedMode
+                ? (modeLabels[view.subagentRequestedMode] || view.subagentRequestedMode)
+                : '未指定（继承父档位）';
+            const tightened = view.subagentTightened
+                ? '（已收紧为' + (modeLabels[view.subagentEffectiveMode] || view.subagentEffectiveMode || '标准') + '）'
+                : '';
+            this.buildApprovalField(dl, '请求档位', 'agent-approval-requested-permission', 'requestedPermission', requested + tightened);
+            const budget = view.subagentBudget || { maxSteps: 12, maxToolCalls: 60 };
+            this.buildApprovalField(dl, '预计预算', 'agent-approval-budget', 'estimatedBudget',
+                '步数 ≤' + budget.maxSteps + ' · 工具调用 ≤' + budget.maxToolCalls + ' · token ≤ 父剩余 50%');
         } else if (view.risk === 'command' || view.tool === 'run_command') {
             const commandField = agentUiEl('div', 'agent-approval-field');
             commandField.appendChild(agentUiEl('dt', '', '完整命令'));

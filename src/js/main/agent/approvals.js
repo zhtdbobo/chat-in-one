@@ -34,13 +34,17 @@ class ApprovalBroker {
     // Opens an approval request and returns { approvalId, promise }. The caller
     // emits agent-approval-request after this returns. `emit` is used for the
     // resolution event (user decision or run cancellation).
-    open({ requestId, runId, step, callId, tool, source, risk, title, target, args, diff, note, emit }) {
+    open({ requestId, runId, step, callId, tool, source, risk, title, target, args, diff, note, emit, subagent }) {
         const approvalId = this.makeId();
         let resolvePromise, rejectPromise;
         const promise = new Promise((resolve, reject) => { resolvePromise = resolve; rejectPromise = reject; });
         // Prevent unhandled rejection if the caller abandons the promise.
         promise.catch(() => {});
         const entry = { approvalId, requestId, runId, step, callId, tool, source, risk, title, target, args, diff, note, emit,
+            // v2.4 B: child-run approval attribution (bounded metadata only).
+            subagent: subagent && typeof subagent === 'object' && subagent.subagentId
+                ? { subagentId: String(subagent.subagentId).slice(0, 80), name: String(subagent.name || '').slice(0, 80), depth: Number(subagent.depth) || 0 }
+                : null,
             feedback: '', resolve: resolvePromise, reject: rejectPromise, createdAt: Date.now() };
         this.pending.set(approvalId, entry);
         return { approvalId, promise, getFeedback: () => entry.feedback || '' };
@@ -107,6 +111,7 @@ class ApprovalBroker {
             entry.emit?.('agent-approval-resolved', {
                 runId: entry.runId, step: entry.step, approvalId: entry.approvalId,
                 callId: entry.callId, decision, by,
+                ...(entry.subagent ? { subagent: entry.subagent } : {}),
                 ...(previewSource ? { feedbackPreview: previewSource.length > 200 ? previewSource.slice(0, 200) + '…' : previewSource } : {})
             });
         } catch (error) {

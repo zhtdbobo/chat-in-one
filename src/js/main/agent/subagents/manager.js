@@ -13,9 +13,27 @@
 const MAX_SUBAGENTS_PER_ROOT = 32;
 const DRAIN_TIMEOUT_MS = 2000;
 
-const nodes = new Map(); // subagentId -> node
+const nodes = new Map(); // key (`${rootRunId}|${subagentId}`) -> node
 const trees = new Map(); // rootRunId -> { order: string[], counter: number }
 const activeControllers = new Set();
+
+function nodeKey(rootRunId, subagentId) {
+    return String(rootRunId || 'root') + '|' + String(subagentId || '');
+}
+
+// Resolves a node by internal key or by subagentId (first match, preferring
+// the given root). subagentId is only unique within one root.
+function resolveNode(subagentId, rootRunId) {
+    if (typeof subagentId !== 'string' || !subagentId) return null;
+    if (nodes.has(subagentId)) return nodes.get(subagentId);
+    if (typeof rootRunId === 'string' && rootRunId && nodes.has(nodeKey(rootRunId, subagentId))) {
+        return nodes.get(nodeKey(rootRunId, subagentId));
+    }
+    for (const node of nodes.values()) {
+        if (node && node.subagentId === subagentId) return node;
+    }
+    return null;
+}
 
 function resetSubagentManager() {
     nodes.clear();
@@ -85,6 +103,7 @@ function registerSubagent(input = {}) {
     let resolveDone;
     const done = new Promise(resolve => { resolveDone = resolve; });
     const node = {
+        key: nodeKey(rootRunId, subagentId),
         subagentId,
         name: typeof input.name === 'string' ? input.name.slice(0, 80) : '',
         depth: Number.isInteger(input.depth) && input.depth >= 0 ? input.depth : 1,
@@ -97,15 +116,24 @@ function registerSubagent(input = {}) {
         status: 'running',
         startedAt: Date.now(),
         endedAt: null,
-        resolveDone
+        resolveDone,
+        // v2.4 B: delegation metadata (bounded) + steer/idle message queues.
+        task: typeof input.task === 'string' ? input.task.slice(0, 2000) : '',
+        permissionMode: typeof input.permissionMode === 'string' ? input.permissionMode : 'standard',
+        outputSchema: input.outputSchema && typeof input.outputSchema === 'object' ? input.outputSchema : null,
+        usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+        durationMs: 0,
+        stopReason: null,
+        steerQueue: [],
+        queuedMessages: []
     };
-    nodes.set(subagentId, node);
-    tree.order.push(subagentId);
+    nodes.set(node.key, node);
+    tree.order.push(node.key);
     return node;
 }
 
 function attachChildRun(subagentId, runId) {
-    const node = nodes.get(subagentId);
+    const node = resolveNode(subagentId);
     if (!node) return false;
     node.runId = typeof runId === 'string' ? runId : null;
     if (node.runId) node.controller.runId = node.runId;
@@ -115,26 +143,89 @@ function attachChildRun(subagentId, runId) {
 // Idempotent terminal transition: resolves the node's done promise once and
 // detaches from the parent signal so long-lived parents do not leak listeners.
 function finishSubagent(subagentId, status = 'completed') {
-    const node = nodes.get(subagentId);
+    const node = resolveNode(subagentId);
     if (!node) return false;
     if (node.finished === true) return false;
     node.finished = true;
     node.status = status || 'completed';
     node.endedAt = Date.now();
+    node.durationMs = Math.max(0, node.endedAt - (node.startedAt || node.endedAt));
     activeControllers.delete(node.controller);
     try { if (typeof node.controller.detachParent === 'function') node.controller.detachParent(); } catch (_) {}
     node.resolveDone();
     return true;
 }
 
+// v2.4 B: records the bounded child result summary on the node (used by
+// list_agents and the parent timeline).
+function setSubagentResult(subagentId, patch = {}) {
+    const node = resolveNode(subagentId);
+    if (!node || !patch || typeof patch !== 'object') return false;
+    if (patch.usage && typeof patch.usage === 'object') {
+        node.usage = {
+            prompt_tokens: Number(patch.usage.prompt_tokens) || 0,
+            completion_tokens: Number(patch.usage.completion_tokens) || 0,
+            total_tokens: Number(patch.usage.total_tokens) || 0
+        };
+    }
+    if (typeof patch.stopReason === 'string') node.stopReason = patch.stopReason;
+    if (Number.isFinite(Number(patch.durationMs))) node.durationMs = Math.max(0, Number(patch.durationMs));
+    if (typeof patch.diagnostic === 'string') node.diagnostic = patch.diagnostic.slice(0, 4096);
+    return true;
+}
+
+function findSubagentByName(rootRunId, name) {
+    if (typeof name !== 'string' || !name) return null;
+    const tree = trees.get(rootRunId);
+    if (tree) {
+        for (const key of tree.order) {
+            const node = nodes.get(key);
+            if (node && node.name === name) return node;
+        }
+    }
+    return null;
+}
+
+// Any node with this name in another root (used to distinguish not_same_tree
+// from unknown_subagent).
+function findSubagentByNameAnywhere(name) {
+    if (typeof name !== 'string' || !name) return null;
+    for (const node of nodes.values()) {
+        if (node && node.name === name) return node;
+    }
+    return null;
+}
+
+// Delivers a message to a node: running children are steered at their next
+// step boundary; anything else is queued (idle queue).
+function deliverSubagentMessage(node, message) {
+    if (!node) return { ok: false, code: 'unknown_subagent' };
+    const text = typeof message === 'string' ? message.slice(0, 2000) : '';
+    if (!text) return { ok: false, code: 'invalid_arguments' };
+    if (node.status === 'running') {
+        node.steerQueue.push(text);
+        return { ok: true, delivery: 'steer' };
+    }
+    node.queuedMessages.push(text);
+    if (node.queuedMessages.length > 32) node.queuedMessages.splice(0, node.queuedMessages.length - 32);
+    return { ok: true, delivery: 'queued' };
+}
+
+function consumeSteerMessages(subagentId) {
+    const node = resolveNode(subagentId);
+    if (!node || !node.steerQueue.length) return [];
+    const messages = node.steerQueue.splice(0, node.steerQueue.length);
+    return messages;
+}
+
 function getSubagent(subagentId) {
-    return nodes.get(subagentId) || null;
+    return resolveNode(subagentId);
 }
 
 function listSubagents(rootRunId) {
     const tree = trees.get(rootRunId);
     if (!tree) return [];
-    return tree.order.map(id => nodes.get(id)).filter(Boolean);
+    return tree.order.map(key => nodes.get(key)).filter(Boolean);
 }
 
 function childrenOf(parentRunId) {
@@ -161,7 +252,7 @@ async function drainDescendants(rootRunId, timeoutMs = DRAIN_TIMEOUT_MS) {
     const tree = trees.get(rootRunId);
     if (!tree) return 0;
     const active = tree.order
-        .map(id => nodes.get(id))
+        .map(key => nodes.get(key))
         .filter(node => node && node.status === 'running')
         .sort((a, b) => b.depth - a.depth);
     if (!active.length) return 0;
@@ -181,7 +272,7 @@ async function drainDescendants(rootRunId, timeoutMs = DRAIN_TIMEOUT_MS) {
     // Anything still running after the grace period is marked cancelled so the
     // tree never reports a running child after its parent is gone.
     for (const node of active) {
-        if (node.status === 'running') finishSubagent(node.subagentId, 'cancelled');
+        if (node.status === 'running') finishSubagent(node.key, 'cancelled');
     }
     return active.length;
 }
@@ -196,6 +287,11 @@ module.exports = {
     registerSubagent,
     attachChildRun,
     finishSubagent,
+    setSubagentResult,
+    findSubagentByName,
+    findSubagentByNameAnywhere,
+    deliverSubagentMessage,
+    consumeSteerMessages,
     getSubagent,
     listSubagents,
     childrenOf,

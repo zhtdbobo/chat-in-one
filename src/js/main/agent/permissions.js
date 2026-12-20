@@ -2,6 +2,7 @@
 // v1 approval decisions are only allow_once / deny (cancelled is produced by
 // run cancellation). There is no session cache, persistent grant or MCP policy.
 const { isProtectedPath, isSameOrInside } = require('./workspaces');
+const { stricterPermissionMode } = require('./permissionState');
 
 const BUILTIN_PERMISSIONS = Object.freeze({
     list_dir: 'auto',
@@ -35,6 +36,43 @@ const PERMISSION_MODES = Object.freeze(['readonly', 'standard', 'full-auto']);
 const READONLY_ALLOWED_TOOLS = Object.freeze(new Set(['list_dir', 'read_file', 'grep', 'fetch_url', 'todo_write']));
 const FULL_AUTO_BUILTIN_TOOLS = Object.freeze(new Set(['write_file', 'edit_file', 'run_command']));
 
+// v2.4 B: subagent delegation tools. They are injected through the registry's
+// extraTools mechanism (never registered as builtin tools) so the builtin
+// allowlists / full-auto auto-approval stay unchanged.
+const SUBAGENT_TOOL_NAMES = Object.freeze(new Set(['subagent', 'list_agents', 'send_message', 'interrupt_agent']));
+
+// v2.4 B (AC-7): permission tightening matrix for a delegated child run.
+//   child = stricter(parentEffective, requested)  and child <= standard
+//   (full-auto is never inherited).
+// Returns { ok:true, mode, permissionTightened, parentPermissionMode } or
+// { ok:false, code:'invalid_arguments', message }.
+function resolveSubagentPermission(parentEffective, requested) {
+    const parent = normalizePermissionMode(parentEffective);
+    const raw = requested === undefined || requested === null || requested === '' ? parent : requested;
+    if (raw !== 'readonly' && raw !== 'standard' && raw !== 'full-auto') {
+        return { ok: false, code: 'invalid_arguments', message: 'mode 只能是 readonly 或 standard' };
+    }
+    if (raw === 'full-auto' && parent !== 'full-auto') {
+        return { ok: false, code: 'invalid_arguments', message: '只有全自动权限的父任务才能请求 full-auto；子 Agent 请求 full-auto 不会被执行' };
+    }
+    let mode = stricterPermissionMode(parent, raw);
+    if (mode === 'full-auto') mode = 'standard';
+    // Tightened = the child ended up stricter than what was requested (a
+    // full-auto parent always tightens, even when the request was full-auto).
+    const permissionTightened = parent === 'full-auto' || raw !== mode;
+    return {
+        ok: true,
+        mode,
+        permissionTightened,
+        parentPermissionMode: parent
+    };
+}
+
+function isSubagentTool(nameOrDefinition) {
+    const name = typeof nameOrDefinition === 'string' ? nameOrDefinition : nameOrDefinition?.name;
+    return typeof name === 'string' && SUBAGENT_TOOL_NAMES.has(name);
+}
+
 // v2.3 M4 (S2): permission presets project the three existing grades onto two
 // orthogonal dimensions (sandboxMode × approvalPolicy). MODES stays unchanged
 // for v2.1.1 compatibility. danger-full-access is NOT a fourth grade: it is a
@@ -60,7 +98,11 @@ function resolvePermissionPreset(mode, options = {}) {
 
 function isReadonlyAllowedTool(nameOrDefinition) {
     const name = typeof nameOrDefinition === 'string' ? nameOrDefinition : nameOrDefinition?.name;
-    return typeof name === 'string' && READONLY_ALLOWED_TOOLS.has(name);
+    if (typeof name !== 'string') return false;
+    // v2.4 B: delegation control tools are allowed in readonly mode because
+    // the child run is itself tightened to readonly (a readonly parent can
+    // still delegate read-only work; `subagent`/`interrupt_agent` remain ask).
+    return READONLY_ALLOWED_TOOLS.has(name) || SUBAGENT_TOOL_NAMES.has(name);
 }
 
 function normalizePermissionMode(mode) {
@@ -185,6 +227,9 @@ module.exports = {
     PERMISSION_MODES,
     READONLY_ALLOWED_TOOLS,
     FULL_AUTO_BUILTIN_TOOLS,
+    SUBAGENT_TOOL_NAMES,
+    resolveSubagentPermission,
+    isSubagentTool,
     SANDBOX_PRESETS,
     resolvePermissionPreset,
     normalizePermissionMode,

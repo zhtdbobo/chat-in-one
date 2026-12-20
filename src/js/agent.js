@@ -8,7 +8,10 @@ const AGENT_DEFAULT_SETTINGS = {
 };
 const AGENT_TOOL_NAMES = {
     list_dir: '列出目录', read_file: '读取文件', write_file: '写入文件', edit_file: '编辑文件',
-    grep: '搜索', fetch_url: '抓取网页', run_command: '执行命令'
+    grep: '搜索', fetch_url: '抓取网页', run_command: '执行命令',
+    // v2.4 B: delegation tools
+    subagent: '启动子 Agent', list_agents: '列出子 Agent',
+    send_message: '发送消息给子 Agent', interrupt_agent: '停止子 Agent'
 };
 const AGENT_DEFAULT_WORKSPACE_ID = 'ws-default';
 const AGENT_DEFAULT_WORKSPACE_NAME = '默认工作区';
