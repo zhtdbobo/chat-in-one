@@ -4,6 +4,14 @@
     padding: 0;
 }
 
+/* The `hidden` attribute must win over component display rules (e.g.
+   `.agent-external-fallback { display:flex }`): otherwise elements that are
+   hidden via `el.hidden = true` still render because class selectors have
+   higher specificity than the UA [hidden] rule. */
+[hidden] {
+    display: none !important;
+}
+
 body {
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
     background-color: var(--bg-base);
