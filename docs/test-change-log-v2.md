@@ -562,3 +562,14 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
 - 本轮后（2026-12-19 01:08:44 终快照，HEAD `48122ec`，含 W109 沙箱最小加固 +12 项）：`npm test -- --ci --runInBand` **40 套件 / 549 项**（客户端 39/517 + 独立验收 32）；`npm run test:external` **13 项**；`test:electron` **60**；`test:agent` **48+3**；`test:stress` **7+1**；`test:agent-only` **27**，全部 exit 0。
 - 审核结论：无删测试、无 `.skip`/`.only`、未放宽既有断言（唯一删除行是工具列表期望加 `todo_write` 的契约更新）；M2 遗留修复测试覆盖充分，但缺内置审批卡 reason/commandActions/feedback 的 Electron E2E、todo 的 Electron E2E，已由独立验收 VM + 真实 loop/RunStore 测试补齐到单元层，E2E 缺口列报告 §8。
 - 独立验收结论：M3 **通过**；AC-20..AC-25 = 通过 5 / 部分通过 1（AC-21，D5）/ 未通过 0 / 未验证 0；M2-S1..S5 与 D1..D4 全部关闭；未修复缺陷 1 条低优先（D5 动作摘要对 `2>&1` 过度抑制）。详见 `docs/agent-v2.2-m3-acceptance-report.md`。
+
+---
+
+## 18. v2.3 独立验收（2026-12-20，HEAD 62bb82e + 工作区 W138 收尾）
+
+- 本轮新增（测试工程师独立验收）：`test/unit/agent-v2.3-acceptance.test.js` **35 项**——M1 元数据/错误码/重试/适配器（10 项）、M2 schema/URL/引用/脱敏/错误码/超时（11 项）、M4 沙箱 S0-S3（6 项）、M5 dsh-acp 后端/ACP（5 项）、静态门禁（3 项）。
+- 客户端 v2.3 新增测试（审核）：`llm-errors/retry/capabilities/adapters/loop-retry.test.js`（M1）、`mcp-v2-schema/credentials/errors/http/v2-ipc.test.js`（M2）、`agent-external-acp.test.js`（M5）、`agent-sandbox.test.js` 21 项（M4）、`agent-v2.3-security-fixes.test.js`（V23-1..4）、llm-errors +2 / mcp-credentials +1。
+- 审核结论：无删测试、无 `.skip`/`.only`（security-fixes 的 `itCompile = canCompile ? test : test.skip` 为环境条件选择，本机 canCompile 时执行）；删除行均为契约更新（dsh-acp 后端列表 2 项、MCP 错误码大写 `MCP_*`、M4 sandbox 语义文案/字段等）且都有对应新断言，非放宽。
+- 最终快照（08:01:43–08:03:14，清 `ELECTRON_RUN_AS_NODE`）：`npm test -- --ci --runInBand` **54 套件 / 759 项**；`npm run test:electron` 60；`npm run test:agent` 48+1+3；`npm run test:stress` 7+1；`npm run test:agent-only` 27；`npm run test:external` 13 —— 全 exit 0（含独立验收 35 项）。
+- 验收期间发现并已修：M4 AGENT_GUIDANCE 第 9 条变长 → `test:agent` `m2:protected-path-policy` context_trimmed 失败（47/48）→ 客户端压回文案后 48/48；安全评审 V23-1..V23-4 应修在复评前已修（复评 §7 确认）。
+- 报告：`docs/agent-v2.3-acceptance-report.md`（结论：通过；AC 30 条 = 通过 24 / 部分 2 / 未通过 0 / 未验证 4）。

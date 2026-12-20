@@ -144,7 +144,7 @@
             <!-- P0 / Phase A: full-auto warning banner (session only) -->
             <div class="agent-full-auto-banner" id="agent-full-auto-banner" role="alert" hidden>
                 <i class="ph ph-warning agent-full-auto-banner-icon" aria-hidden="true"></i>
-                <span class="agent-full-auto-banner-text" id="agent-full-auto-banner-text">全自动 · 本会话 · 写文件/改文件/执行命令不再确认（非沙箱，可访问工作区外与网络，无回滚）</span>
+                <span class="agent-full-auto-banner-text" id="agent-full-auto-banner-text">全自动 · 本会话 · 写文件/改文件/执行命令不再确认（工作区写入沙箱，仅限制工作区写入；读取与网络不受限，不是完整沙箱；无回滚）</span>
                 <button type="button" class="agent-link-btn" id="agent-full-auto-banner-revert">切回标准</button>
             </div>
 
@@ -699,7 +699,7 @@
                 <ul class="agent-full-auto-list" id="agent-full-auto-facts">
                     <li>开启后，本对话在当前工作区内写文件、编辑文件与运行命令不再逐次确认。</li>
                     <li>提示注入风险：网页、文件或工具返回内容中的恶意指令可能诱导模型直接写文件或执行命令，全自动下不会有人工拦截。</li>
-                    <li>run_command 不是沙箱：可访问工作区外的文件，并可访问网络。</li>
+                    <li>run_command 的沙箱仅限制工作区写入（enforcement=partial），读取与网络不受限，不是完整沙箱。</li>
                     <li>无回滚：写入的文件与执行的命令无法自动撤销。</li>
                     <li>仅本会话有效：切换对话、切换权限档、新建对话、重启应用或窗口重新加载后即失效，需要重新确认。</li>
                 </ul>

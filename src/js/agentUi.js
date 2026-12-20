@@ -679,7 +679,7 @@ const AgentUi = {
                 : (mode === 'readonly'
                     ? '只读：只读工具（读文件、列目录、搜索、抓网页）自动执行；写文件、执行命令直接拒绝，不弹审批。'
                     : (mode === 'full-auto'
-                        ? '全自动：本会话内写文件、改文件、执行命令不再逐次确认；非沙箱，可访问工作区外与网络，无回滚；仅本会话有效。'
+                        ? '全自动：本会话内写文件、改文件、执行命令不再逐次确认（工作区写入沙箱，仅限制工作区写入；读取与网络不受限，不是完整沙箱）；无回滚；仅本会话有效。'
                         : '标准：读文件、搜索自动执行；写文件、执行命令、MCP 工具每次都会先问你。'));
         }
     },
@@ -814,7 +814,7 @@ const AgentUi = {
                         return;
                     }
                     if (typeof showNotification === 'function') {
-                        showNotification('已启用全自动：本会话内写文件、改文件、执行命令不再逐次确认（非沙箱，可访问本机）。', 'warning', 5000);
+                        showNotification('已启用全自动：本会话内写文件、改文件、执行命令不再逐次确认（工作区写入沙箱，仅限制工作区写入；读取与网络不受限，不是完整沙箱）。', 'warning', 5000);
                     }
                 });
                 return;
@@ -822,7 +822,7 @@ const AgentUi = {
         }
         this.syncPermissionUi();
         if (typeof showNotification === 'function') {
-            showNotification('已启用全自动：本会话内写文件、改文件、执行命令不再逐次确认（非沙箱，可访问本机）。', 'warning', 5000);
+            showNotification('已启用全自动：本会话内写文件、改文件、执行命令不再逐次确认（工作区写入沙箱，仅限制工作区写入；读取与网络不受限，不是完整沙箱）。', 'warning', 5000);
         }
     },
 
@@ -1075,7 +1075,7 @@ const AgentUi = {
         if (!value) { el.hidden = true; el.textContent = ''; return; }
         agentUiSetText(el, value === 'full-auto' ? '全自动' : '只读');
         el.title = value === 'full-auto'
-            ? '本会话为全自动：写文件、执行命令不再逐次确认（非沙箱，可访问本机）'
+            ? '本会话为全自动：写文件、执行命令不再逐次确认（工作区写入沙箱，仅限制工作区写入）'
             : '本会话为只读：写文件和执行命令会被直接拒绝，不会弹出审批';
         el.hidden = false;
     },
@@ -3403,8 +3403,13 @@ const AgentUi = {
                 impact = '将修改工作区内的文件「' + relativeDisplay + '」，请仔细确认。';
             }
         } else if (risk === 'command' || tool === 'run_command') {
-            impact = '将在沙箱中执行上述命令（仅限制工作区写入，读取与网络不受限制，不是完整沙箱）。';
-            if (riskTags.length) impact += '风险提示（启发式，未拦截）：' + riskTags.join('、');
+            if (source === 'external') {
+                const suppliedImpact = approval && typeof approval.impact === 'string' ? approval.impact.trim() : '';
+                impact = suppliedImpact || '将执行上述命令；命令以当前用户权限运行，可能访问工作区外文件与网络；外部引擎沙箱策略见当前权限档。';
+            } else {
+                impact = '将在沙箱中执行上述命令（仅限制工作区写入，读取与网络不受限制，不是完整沙箱）。';
+                if (riskTags.length) impact += '风险提示（启发式，未拦截）：' + riskTags.join('、');
+            }
         } else if (risk === 'network') {
             let host = url;
             try { host = new URL(url).host || url; } catch (_) {}
@@ -3585,7 +3590,7 @@ const AgentUi = {
                 const modeLabel = sb.mode === 'workspace-write'
                     ? '工作区写入沙箱（仅限制工作区写入）'
                     : (sb.mode === 'read-only'
-                        ? '只读沙箱（所有写入都会被拒绝）'
+                        ? '只读沙箱（工作区写入被拒绝）'
                         : (sb.mode === 'danger-full-access' ? '无沙箱（danger-full-access）' : String(sb.mode)));
                 const parts = [modeLabel];
                 if (sb.enforcement) parts.push('enforcement: ' + sb.enforcement);

@@ -8,9 +8,11 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 
 const HELPER_NAME = 'windows-acl-run.exe';
+const HELPER_MANIFEST_NAME = 'windows-acl-run.manifest.json';
 const COMPILE_TIMEOUT_MS = 60000;
 
 let helperPromise = null;
@@ -35,14 +37,33 @@ function helperSourcePath() {
     return path.join(__dirname, 'helper', 'windows-acl-run.cs');
 }
 
+function defaultHelperDir() {
+    try {
+        const { app } = require('electron');
+        if (app && typeof app.getPath === 'function') {
+            const userData = app.getPath('userData');
+            if (userData) return path.join(userData, 'sandbox-helper');
+        }
+    } catch (_) { /* not running under Electron (unit tests) */ }
+    return path.join(os.tmpdir(), 'chat-in-one-sandbox-helper');
+}
+
 function helperDir() {
-    const dir = process.env.CHAT_IN_ONE_SANDBOX_HELPER_DIR
-        || path.join(os.tmpdir(), 'chat-in-one-sandbox-helper');
-    return dir;
+    // V23-1: the directory override follows the same packaged-build boundary
+    // as CHAT_IN_ONE_SANDBOX_HELPER. Packaged builds always use the fixed
+    // directory under userData; an env var cannot redirect the helper.
+    if (envOverrideAllowed() && process.env.CHAT_IN_ONE_SANDBOX_HELPER_DIR) {
+        return process.env.CHAT_IN_ONE_SANDBOX_HELPER_DIR;
+    }
+    return defaultHelperDir();
 }
 
 function helperExePath() {
     return path.join(helperDir(), HELPER_NAME);
+}
+
+function helperManifestPath() {
+    return path.join(helperDir(), HELPER_MANIFEST_NAME);
 }
 
 function resolveOverride() {
@@ -50,6 +71,55 @@ function resolveOverride() {
     const override = process.env.CHAT_IN_ONE_SANDBOX_HELPER;
     if (!override) return null;
     return override;
+}
+
+function fileSha256(file) {
+    try { return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'); }
+    catch (_) { return ''; }
+}
+
+function readHelperManifest() {
+    try {
+        const parsed = JSON.parse(fs.readFileSync(helperManifestPath(), 'utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+        return parsed;
+    } catch (_) {
+        return null;
+    }
+}
+
+// V23-1: verify the compiled helper against its manifest — size + sha256 of
+// the exe and the sha256 of the current source. mtime alone is not a trust
+// boundary; a tampered/replaced exe is rejected (and recompiled).
+function verifyHelperIntegrity(exePath, sourcePath) {
+    const exe = exePath || helperExePath();
+    const source = sourcePath || helperSourcePath();
+    let stat;
+    try { stat = fs.statSync(exe); } catch (_) { return { ok: false, reason: 'missing' }; }
+    if (!stat.isFile() || stat.size <= 0) return { ok: false, reason: 'not_a_file' };
+    const manifest = readHelperManifest();
+    if (!manifest || typeof manifest.sha256 !== 'string' || typeof manifest.sourceSha256 !== 'string') {
+        return { ok: false, reason: 'manifest_missing' };
+    }
+    if (Number(manifest.size) !== stat.size) return { ok: false, reason: 'size_mismatch' };
+    if (manifest.sha256 !== fileSha256(exe)) return { ok: false, reason: 'sha256_mismatch' };
+    if (manifest.sourceSha256 !== fileSha256(source)) return { ok: false, reason: 'source_changed' };
+    return { ok: true };
+}
+
+function writeHelperManifest(exePath, sourcePath) {
+    const stat = fs.statSync(exePath);
+    const manifest = {
+        version: 1,
+        size: stat.size,
+        sha256: fileSha256(exePath),
+        sourceSha256: fileSha256(sourcePath)
+    };
+    const target = helperManifestPath();
+    const temp = target + '.' + process.pid + '.' + Date.now() + '.tmp';
+    fs.writeFileSync(temp, JSON.stringify(manifest), 'utf8');
+    fs.renameSync(temp, target);
+    return manifest;
 }
 
 function findCsc() {
@@ -133,17 +203,16 @@ async function compileHelper() {
         try { fs.rmSync(temp, { force: true }); } catch (_) {}
         if (!fs.existsSync(target)) throw sandboxUnavailable('无法写入沙箱 helper：' + (error?.message || error));
     }
+    try {
+        writeHelperManifest(target, source);
+    } catch (error) {
+        throw sandboxUnavailable('无法写入沙箱 helper 完整性清单：' + (error?.message || error));
+    }
     return target;
 }
 
 function isFresh(exe, source) {
-    try {
-        const exeStat = fs.statSync(exe);
-        const srcStat = fs.statSync(source);
-        return exeStat.isFile() && exeStat.size > 0 && exeStat.mtimeMs >= srcStat.mtimeMs;
-    } catch (_) {
-        return false;
-    }
+    return verifyHelperIntegrity(exe, source).ok;
 }
 
 // Cheap synchronous availability probe for the run-level projection (no
@@ -164,9 +233,7 @@ function probeHelperAvailable() {
 
 // Resolve (and if needed compile) the helper executable. Cached per process.
 function ensureHelper() {
-    if (process.env.CIO_SBX_DEBUG) console.error('[sbx-dbg] ensureHelper enter cached=', !!helperPromise);
     if (helperPromise) return helperPromise;
-    if (process.env.CIO_SBX_DEBUG) console.error('[sbx-dbg] ensureHelper creating');
     helperPromise = (async () => {
         if (process.platform !== 'win32') throw sandboxUnavailable('当前平台没有可用的 Windows 沙箱后端');
         const override = resolveOverride();
@@ -199,8 +266,12 @@ module.exports = {
     helperSourcePath,
     helperDir,
     helperExePath,
+    helperManifestPath,
+    fileSha256,
+    verifyHelperIntegrity,
     findCsc,
     envOverrideAllowed,
+    resolveOverride,
     ensureHelper,
     probeHelperAvailable,
     runHelper,

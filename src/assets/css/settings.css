@@ -676,6 +676,15 @@
     display: block;
 }
 
+/* v2.3 M1: model metadata editor */
+.model-meta-edit { margin-top: 10px; }
+.model-meta-edit-form { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-surface); }
+.model-meta-field { display: flex; flex-direction: column; gap: 4px; margin: 0; font-size: 12px; font-weight: 500; color: var(--text-secondary); }
+.model-meta-modalities { display: flex; gap: 16px; align-items: center; }
+.model-meta-modalities label { display: inline-flex; align-items: center; gap: 4px; margin: 0; font-size: 12px; font-weight: 400; color: var(--text-primary); white-space: nowrap; }
+.model-meta-modality { width: auto; margin: 0; }
+.model-meta-input, .model-meta-efforts, .model-meta-tools, .model-meta-default-effort { width: 100%; box-sizing: border-box; }
+
 
 .provider-model-tools {
     display: flex;

@@ -125,6 +125,18 @@ test('unavailable safeStorage fails closed on decrypt (returns empty, never plai
     expect(expanded.code).toBe('MCP_CREDENTIALS_UNAVAILABLE');
 });
 
+test('V23-4: saveCredentials fails closed when safeStorage is unavailable (no plaintext write)', () => {
+    encryptionAvailable.value = false;
+    const result = credentials.saveCredentials({ GITHUB_TOKEN: 'ghp_plain_would_leak' });
+    expect(result).toMatchObject({ ok: false, code: 'MCP_CREDENTIALS_UNAVAILABLE' });
+    expect(mockData.mcpCredentials).toEqual({});
+    expect(credentials.hasCredential('GITHUB_TOKEN')).toBe(false);
+    expect(credentials.isSafeStorageAvailable()).toBe(false);
+    // clearing still works, and once available again the save succeeds
+    encryptionAvailable.value = true;
+    expect(credentials.saveCredentials({ GITHUB_TOKEN: 'ghp_plain_would_leak' }).ok).toBe(true);
+});
+
 test('credential reference regex only accepts valid names', () => {
     expect(credentials.extractCredentialRefs('a ${credential:GOOD_NAME} b ${credential:bad-name} ${credential:OTHER}'))
         .toEqual(['GOOD_NAME', 'OTHER']);

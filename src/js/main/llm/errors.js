@@ -166,6 +166,13 @@ function classifyGenericError(error) {
         const code = error.status && error.status >= 400
             ? classifyHttpStatus(error.status, error.body, info)
             : (info.code ? normalizeCode(String(info.code).toUpperCase()) : 'INVALID_REQUEST');
+        // V23-3: providerMessage can echo credentials from the 200 response
+        // body (e.g. an error detail containing Authorization) — redact here
+        // when the caller supplied the apiKey context.
+        const providerMessage = redactSecrets(
+            info.message || '',
+            error.apiKey ? [error.apiKey] : []
+        ).slice(0, MAX_PROVIDER_MESSAGE);
         return new LlmError(message, code, {
             status: error.status,
             body: typeof error.body === 'string' ? error.body : undefined,
@@ -173,7 +180,7 @@ function classifyGenericError(error) {
             errorCode: error.errorCode,
             errorParam: error.errorParam,
             param: error.errorParam || info.param || '',
-            providerMessage: (info.message || '').slice(0, MAX_PROVIDER_MESSAGE)
+            providerMessage
         });
     }
     if (error.status) {
@@ -201,6 +208,16 @@ function toLlmError(error, options = {}) {
         if (redacted !== converted.message) {
             converted.message = redacted;
             converted.failure.message = redacted;
+        }
+        // V23-3: also cover failure.providerMessage for every classification
+        // path (inBand was the one that used to bypass redaction).
+        const failure = converted.failure || {};
+        if (typeof failure.providerMessage === 'string' && failure.providerMessage) {
+            const redactedProviderMessage = redactSecrets(failure.providerMessage, [options.apiKey]);
+            if (redactedProviderMessage !== failure.providerMessage) {
+                converted.failure.providerMessage = redactedProviderMessage;
+                converted.providerMessage = redactedProviderMessage;
+            }
         }
     }
     return converted;

@@ -294,7 +294,7 @@ async function prepareCommand(rawArgs, ctx) {
     const sandboxMode = ctx && ctx.sandboxPolicy && ctx.sandboxPolicy.mode;
     let impact;
     if (sandboxMode === 'read-only') {
-        impact = '将在只读沙箱中执行上述命令（所有写入都会被沙箱拒绝；读取与网络不受限制，不是完整沙箱）。';
+        impact = '将在只读沙箱中执行上述命令（工作区写入被拒绝，enforcement=partial；读取与网络不受限制，不是完整沙箱）。';
     } else if (sandboxMode === 'workspace-write') {
         impact = '将在沙箱中执行上述命令（仅限制工作区写入，enforcement=partial；读取与网络不受限制，不是完整沙箱）。命令可能修改工作区文件，或在本机产生其他影响。';
     } else if (sandboxMode === 'danger-full-access') {

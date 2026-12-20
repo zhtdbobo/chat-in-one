@@ -121,3 +121,35 @@ describe('llm/errors: generic classification & diagnostics', () => {
         });
     });
 });
+
+describe('v2.3 security fix V23-3: inBand providerMessage redaction', () => {
+    test('classifyGenericError inBand branch redacts providerMessage when apiKey is provided', () => {
+        const apiKey = 'sk-inband-echo-123456789';
+        const inBand = new Error('服务端错误：invalid key ' + apiKey);
+        inBand.inBand = true;
+        inBand.status = 200;
+        inBand.body = JSON.stringify({ error: { message: 'rejected key: ' + apiKey, code: 'invalid_api_key' } });
+        inBand.apiKey = apiKey;
+        const converted = classifyGenericError(inBand);
+        expect(converted.code).toBe('INVALID_API_KEY');
+        expect(converted.failure.providerMessage).not.toContain(apiKey);
+        expect(converted.failure.providerMessage).toContain('[redacted]');
+    });
+
+    test('toLlmError re-redacts failure.providerMessage for inBand and all classification paths', () => {
+        const apiKey = 'sk-re-redact-987654321';
+        const inBand = new Error('服务端错误');
+        inBand.inBand = true;
+        inBand.status = 200;
+        inBand.body = JSON.stringify({ error: { message: 'echo ' + apiKey } });
+        const converted = toLlmError(inBand, { apiKey });
+        expect(converted.failure.providerMessage).not.toContain(apiKey);
+        expect(converted.failure.providerMessage).toContain('[redacted]');
+        expect(converted.providerMessage).not.toContain(apiKey);
+
+        const fromHttp = new LlmError('boom', 'SERVER', { providerMessage: 'token=' + apiKey });
+        const rewritten = toLlmError(fromHttp, { apiKey });
+        expect(rewritten.failure.providerMessage).not.toContain(apiKey);
+        expect(rewritten.failure.providerMessage).toContain('[redacted]');
+    });
+});

@@ -795,7 +795,11 @@ function renderProviderDetail() {
                     }
                     if (Object.keys(parsed).length) model.reasoningEfforts = parsed;
                     else delete model.reasoningEfforts;
+                    if (model.defaultEffort && !Object.prototype.hasOwnProperty.call(model.reasoningEfforts || {}, model.defaultEffort)) {
+                        delete model.defaultEffort;
+                    }
                     saveModelDirectory(models);
+                    refreshDefaultOptions();
                 });
                 effortsItem.append(effortsLabel, effortsInput);
                 form.append(effortsItem);

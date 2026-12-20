@@ -13,6 +13,19 @@ const MAX_CREDENTIAL_VALUE_LENGTH = 8192;
 const MAX_CREDENTIALS = 128;
 const MAX_CREDENTIAL_MAP_ENTRIES = 64;
 
+// V23-4: safeStorage must be available before a credential may be written.
+// protectApiKey() silently returns the plaintext when safeStorage is not
+// available, so saveCredentials refuses to store anything in that state.
+function isSafeStorageAvailable() {
+    try {
+        const { safeStorage } = require('electron');
+        return !!(safeStorage && typeof safeStorage.isEncryptionAvailable === 'function'
+            && safeStorage.isEncryptionAvailable() === true);
+    } catch (_) {
+        return false;
+    }
+}
+
 function isValidCredentialName(name) {
     return typeof name === 'string' && CREDENTIAL_NAME_RE.test(name);
 }
@@ -150,12 +163,20 @@ function saveCredentials(map) {
     if (!checked.ok) return checked;
     const names = Object.keys(checked.credentials);
     if (!names.length) return { ok: true, names: [] };
+    // V23-4: fail closed — never write plaintext MCP credentials to disk.
+    if (!isSafeStorageAvailable()) {
+        return { ok: false, code: 'MCP_CREDENTIALS_UNAVAILABLE', error: 'safeStorage 不可用，无法加密保存 MCP 凭据（未写入）' };
+    }
     const existing = readCredentialMap();
     if (Object.keys(existing).length + names.length > MAX_CREDENTIALS) {
         return { ok: false, code: 'invalid_credential', error: '凭据数量超过上限（' + MAX_CREDENTIALS + '）' };
     }
     for (const name of names) {
-        existing[name] = encryptValue(checked.credentials[name]);
+        const encrypted = encryptValue(checked.credentials[name]);
+        if (typeof encrypted !== 'string' || !encrypted.startsWith('safe:v1:')) {
+            return { ok: false, code: 'MCP_CREDENTIALS_UNAVAILABLE', error: 'safeStorage 加密失败，MCP 凭据未写入' };
+        }
+        existing[name] = encrypted;
     }
     if (!writeCredentialMap(existing)) {
         return { ok: false, code: 'mcp_credentials_unavailable', error: '无法写入 MCP 凭据存储' };
@@ -257,6 +278,7 @@ module.exports = {
     MAX_CREDENTIAL_VALUE_LENGTH,
     MAX_CREDENTIALS,
     MAX_CREDENTIAL_MAP_ENTRIES,
+    isSafeStorageAvailable,
     isValidCredentialName,
     credentialRef,
     extractCredentialRefs,
