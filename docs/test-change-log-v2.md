@@ -613,3 +613,10 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
 
 - 本轮后：`npx jest --ci --runInBand` **67 套件 / 932 项**；`npm run test:subagent` main 9 + crash 1 + verify 1；`test:electron` 73；`test:agent` 48+1+3；`test:stress` 7+1；`test:agent-only` 27；`test:external` 13 —— 全部 exit 0。
 - 记录：`docs/agent-v2.4-a-notes.md`、`docs/agent-v2.4-b-notes.md`、`docs/agent-v2.4-c-notes.md`、`docs/agent-v2.4-d-notes.md`。
+
+### 19.5 独立验收（测试工程师，2026-12-20，HEAD `2010ecf` + 工作区）
+
+- 新增 `test/unit/agent-v2.4-acceptance.test.js` **22 项**：开关关闭等价 v2.3.0（无委派工具/事件/记录/投影）、旧设置默认与 clamp、noTools/外部后端不注入、子无委派工具且无 SUBAGENT_GUIDANCE、委派主流程与启动审批字段、子 header/父 header 字段与 listRuns 过滤、工作区继承与模型路径参数被忽略 + 子越界写被拒、outputSchema 失败/成功语义与 output 8000 字截断 + diagnostic 4096 字节脱敏、3×4 权限不变量、只读父下子写被拒且不弹子审批、多子/父审批独立与派生 requestId、token 预算超限 `budget_exceeded` + `agent-limit{scope:'subagent'}`、单根 `subagent_limit` 与重名拒绝、可配 maxConcurrent=1、`shutdownAgentRuns` 取消子与挂起审批、两层嵌套用量汇总不重复、重启对账（父子 interrupted/`parent_interrupted`/子无独立消息/`subagent_not_continuable`）、卡片 9 态与历史还原/状态行/收起全部、schemaVersion=2 与旧 header 兜底不改写。
+- 最终快照（23:43:48–23:45:40，清 `ELECTRON_RUN_AS_NODE`）：`npx jest --ci --runInBand` **68 套件 / 954 项**（客户端 67/932 + 独立验收 22）；`test:subagent` main 9 + crash 1 + verify 1；`test:electron` 73；`test:agent` 48+1+3；`test:stress` 7+1；`test:agent-only` 27；`test:external` 13 —— 全部 exit 0。
+- 审核结论：v2.4 提交内无删测试、无 `.skip`/`.only`；既有断言按新契约更新未被放宽；独立验收补齐了 noTools/外部注入、子越界写、真实 loop 的 outputSchema、token 预算、单根上限、多子审批隔离、`shutdownAgentRuns` 子取消、嵌套用量、重启对账与 `subagent_not_continuable` 的独立证据。
+- 验收结论：**通过**；AC-1..AC-23 = 通过 22 / 部分通过 1（AC-19，单根上限 4 硬编码未配置化）/ 未通过 0 / 未验证 0；无阻断/应修缺陷。报告 `docs/agent-v2.4-acceptance-report.md`。

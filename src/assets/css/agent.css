@@ -1535,6 +1535,7 @@ body.light-theme {
 .agent-subagent-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; border-top: 1px solid var(--border-subtle); min-width: 0; }
 .agent-subagent-section-title { font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 2px; }
 .agent-subagent-task-text, .agent-subagent-output { margin: 0; font-size: 12px; line-height: 1.6; color: var(--text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-subagent-output-note { margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--text-muted); overflow-wrap: anywhere; }
 .agent-subagent-diagnostic { margin: 0; padding: 6px 8px; border: 1px solid var(--agent-warn-border); border-radius: var(--radius-sm); background: var(--agent-warn-bg); color: var(--agent-warn); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent-subagent-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-muted); }
 .agent-subagent-permission { padding: 1px 6px; border: 1px solid var(--border-subtle); border-radius: 999px; }

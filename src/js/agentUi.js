@@ -996,6 +996,13 @@ const AgentUi = {
             }
         }
         if (target.server) return String(target.server) + ' / ' + String(target.tool || call.tool || '');
+        // v2.4 B: delegation tools show the target subagent (name / to).
+        if (tool === 'subagent' || tool === 'interrupt_agent') {
+            return String(target.name || args.name || '').slice(0, 80);
+        }
+        if (tool === 'send_message') {
+            return String(target.to || args.to || '').slice(0, 80);
+        }
         if (typeof target.relative === 'string' || typeof target.path === 'string') return target.relative || target.path;
         if (typeof target.command === 'string') return target.command.split(/\r?\n/)[0].slice(0, 160);
         if (typeof target.url === 'string') return target.url;
@@ -1587,7 +1594,7 @@ const AgentUi = {
 
         // aria-label updates only when status/step changes (avoid live spam).
         const aria = this.buildSubagentAriaLabel({
-            name, status: normalized.status, step, maxSteps, durationMs, totalTokens
+            name, status: normalized.status, step, maxSteps, durationMs, totalTokens, tightened
         });
         if (aria !== card.lastAria) {
             card.lastAria = aria;
@@ -1609,6 +1616,8 @@ const AgentUi = {
                 parts.push(agentUiFormatNumber(info.totalTokens) + ' tokens');
             }
         }
+        // v2.4 UI review: tightened permission is part of the summary's spoken label (spec §2.2).
+        if (info.tightened === true) parts.push('已收紧');
         return parts.join('，');
     },
 
