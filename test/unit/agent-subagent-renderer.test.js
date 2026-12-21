@@ -167,4 +167,43 @@ describe('v2.4 B renderer: subagent approval attribution', () => {
         expect(AgentUi.toolMeta({ tool: 'send_message' }).title).toBe('发送消息给子 Agent');
         expect(AgentUi.toolMeta({ tool: 'interrupt_agent' }).title).toBe('停止子 Agent');
     });
+
+    test('V24-8: a child-run approval prefers the subagent workspace (live card entry, cached map) over the parent/current chat', () => {
+        const { AgentUi } = setupAgentUi();
+        const childApproval = {
+            approvalId: 'ap-8', callId: 'c8', tool: 'run_command', source: 'builtin', risk: 'command',
+            target: { command: 'npm test', cwd: 'C:\\child', cwdRelative: '.', operation: 'command' },
+            subagent: { subagentId: 'sa-1', name: 'writer', depth: 1 }
+        };
+        // Live path: the agent.subagents entry carries the child workspace.
+        const live = AgentUi.createApprovalItem(
+            { requestId: 'req-1' },
+            { workspace: { name: 'parent-ws', path: 'C:\\parent' }, subagents: [{ subagentId: 'sa-1', workspace: { name: 'child-ws' } }] },
+            childApproval
+        );
+        expect(byField(live.element, 'workspace').textContent).toBe('child-ws');
+        // Orphan path: agent.js passes the bounded subagentWorkspaces cache.
+        const orphan = AgentUi.createApprovalItem(
+            { requestId: 'req-1#sa1' },
+            { workspace: { name: 'parent-ws', path: 'C:\\parent' }, subagentWorkspaces: new Map([['sa-1', { name: 'cached-ws' }]]) },
+            childApproval
+        );
+        expect(byField(orphan.element, 'workspace').textContent).toBe('cached-ws');
+        // Without any child workspace info the existing parent workspace is used.
+        const fallback = AgentUi.createApprovalItem(
+            { requestId: 'req-1' },
+            { workspace: { name: 'parent-ws', path: 'C:\\parent' } },
+            childApproval
+        );
+        expect(byField(fallback.element, 'workspace').textContent).toBe('parent-ws');
+        // Parent approvals are unaffected.
+        const parentApproval = { ...childApproval, approvalId: 'ap-9', callId: 'c9' };
+        delete parentApproval.subagent;
+        const parent = AgentUi.createApprovalItem(
+            { requestId: 'req-1' },
+            { workspace: { name: 'parent-ws', path: 'C:\\parent' }, subagents: [{ subagentId: 'sa-1', workspace: { name: 'child-ws' } }] },
+            parentApproval
+        );
+        expect(byField(parent.element, 'workspace').textContent).toBe('parent-ws');
+    });
 });

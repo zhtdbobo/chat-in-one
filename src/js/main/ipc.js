@@ -267,7 +267,7 @@ function setupIpcHandlers() {
             const normalizeSubagentSettings = require('./store').normalizeSubagentSettings;
             const subagents = typeof normalizeSubagentSettings === 'function'
                 ? normalizeSubagentSettings(settings.agent.subagents)
-                : { enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60 };
+                : { enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60, maxSubagentsPerRun: 4 };
             settings.agent = {
                 version: 1,
                 maxSteps: settings.agent.maxSteps,
@@ -369,13 +369,14 @@ function setupIpcHandlers() {
             // v2.3 M1: llmRetryMax is renderer-editable (0–5, clamped); all
             // other agent fields stay main-process owned.
             const retryMaxValue = Number(requested.llmRetryMax ?? base.llmRetryMax ?? 2);
-            // v2.4 A: subagents section is renderer-editable (whitelisted 5
-            // fields, clamped to the documented ranges); unknown fields are
-            // dropped and the rest of the agent settings stay main-owned.
+            // v2.4 A: subagents section is renderer-editable (whitelisted
+            // fields, clamped to the documented ranges; v2.4.x cleanup adds
+            // maxSubagentsPerRun as the 6th field); unknown fields are dropped
+            // and the rest of the agent settings stay main-owned.
             const normalizeSubagentSettings = require('./store').normalizeSubagentSettings;
             const storedSubagents = typeof normalizeSubagentSettings === 'function'
                 ? normalizeSubagentSettings(base.subagents)
-                : { enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60 };
+                : { enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60, maxSubagentsPerRun: 4 };
             const requestedSubagents = requested.subagents && typeof requested.subagents === 'object' && !Array.isArray(requested.subagents)
                 ? requested.subagents : null;
             const nextSubagents = requestedSubagents && typeof normalizeSubagentSettings === 'function'

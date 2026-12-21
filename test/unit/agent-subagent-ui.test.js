@@ -418,6 +418,8 @@ describe('v2.4 C history restore and collapse-all', () => {
         // the selector used by collapse-all includes subagent cards
         const source = fs.readFileSync(path.join(srcRoot, 'js', 'agentUi.js'), 'utf8');
         expect(source).toContain('details.agent-process, details.agent-tool-card, details.agent-todo-panel, details.agent-subagent-card');
+        // v2.4.x cleanup (L-01): the collapse-all title mentions subagent cards too.
+        expect(shell.collapseAllBtn.title).toBe('收起本消息内的全部步骤、工具卡片和子 Agent 卡片');
         expect(ui).toBe(AgentUi);
     });
 
@@ -498,6 +500,10 @@ describe('v2.4 C renderer agent state: subagent events, status line, summary', (
         expect(agent.subagents.find(s => s.subagentId === 'sa-1').limitKind).toBe('budget_exceeded');
         // the parent's own limit is untouched
         expect(agent.limit).toMatchObject({ kind: 'budget_exceeded' });
+        // v2.4.x cleanup (O2): max_steps scoped to a subagent also sets the card limitKind.
+        emit(Agent, { type: 'agent-limit', kind: 'max_steps', scope: 'subagent', subagentId: 'sa-1', limit: 12 });
+        expect(agent.subagents.find(s => s.subagentId === 'sa-1').limitKind).toBe('max_steps');
+        expect(agent.limit).toMatchObject({ kind: 'max_steps', scope: 'subagent', subagentId: 'sa-1' });
     });
 
     test('statusText: awaiting_approval child -> 等待审批（子 Agent「name」）; running children -> 正在等待子 Agent（r/max 运行中）', () => {
@@ -554,6 +560,44 @@ describe('v2.4 C renderer agent state: subagent events, status line, summary', (
         expect(bounded.length).toBeGreaterThanOrEqual(1);
         expect(bounded.length).toBeLessThan(many.length);
     });
+
+    test('V24-8: orphan child approval uses the cached subagent workspace (from agent-subagent-start) and falls back to the parent run-start context', () => {
+        const { c, Agent } = setupRendererAgent();
+        const synced = [];
+        c.AgentUi = { syncApprovals: (request, agent) => synced.push({ request, agent }) };
+        // Parent run-start context (fallback) — child events carry the root requestId,
+        // child approvals carry the derived child requestId (`req-parent#sa1`).
+        Agent.handleOrphanApprovalEvent({
+            type: 'agent-run-start', requestId: 'req-parent', chatId: 'c1',
+            workspace: { id: 'ws-parent', name: '父工作区', path: 'C:\\parent' }
+        });
+        Agent.handleOrphanApprovalEvent({
+            type: 'agent-subagent-start', requestId: 'req-parent', chatId: 'c1', subagentId: 'sa-1',
+            workspace: { id: 'ws-child', name: '子工作区', path: 'C:\\parent' }
+        });
+        Agent.handleOrphanApprovalEvent({
+            type: 'agent-approval-request', requestId: 'req-parent#sa1', chatId: 'c1',
+            approvalId: 'ap-child', callId: 'call-1', tool: 'write_file', risk: 'write',
+            subagent: { subagentId: 'sa-1', name: 'writer', depth: 1 }
+        });
+        expect(synced).toHaveLength(1);
+        expect(synced[0].request).toEqual({ requestId: 'req-parent#sa1', chatId: 'c1' });
+        expect(synced[0].agent.workspace).toMatchObject({ name: '子工作区' });
+        expect(synced[0].agent.subagentWorkspaces.get('sa-1')).toMatchObject({ name: '子工作区' });
+        // A child approval without a cached workspace falls back to the parent
+        // run-start workspace instead of the currently selected chat.
+        Agent.handleOrphanApprovalEvent({
+            type: 'agent-approval-request', requestId: 'req-parent#sa2', chatId: 'c1',
+            approvalId: 'ap-child-2', callId: 'call-2', tool: 'run_command', risk: 'command',
+            subagent: { subagentId: 'sa-2', name: 'runner', depth: 1 }
+        });
+        expect(synced).toHaveLength(2);
+        expect(synced[1].agent.workspace).toMatchObject({ name: '父工作区' });
+        // A resolved approval removes the pending entry from the next sync.
+        Agent.handleOrphanApprovalEvent({ type: 'agent-approval-resolved', requestId: 'req-parent#sa1', approvalId: 'ap-child' });
+        expect(synced).toHaveLength(3);
+        expect(Object.keys(synced[2].agent.approvals)).toEqual([]);
+    });
 });
 
 describe('v2.4 C settings UI: subagent fields render/save/disable', () => {
@@ -570,6 +614,7 @@ describe('v2.4 C settings UI: subagent fields render/save/disable', () => {
         const depth = make('input', 'agent-subagents-max-depth');
         const maxSteps = make('input', 'agent-subagents-max-steps');
         const toolBudget = make('input', 'agent-subagents-tool-budget');
+        const maxSubagents = make('input', 'agent-subagents-max-subagents');
         const settingsModal = make('div', 'settings-modal');
         const document = {
             createElement: tag => new FakeElement(tag),
@@ -613,16 +658,18 @@ describe('v2.4 C settings UI: subagent fields render/save/disable', () => {
         return { c: context, elements, notifications, saved, document };
     }
 
-    test('openSettings backfills the 5 subagent fields and disables number inputs when off', () => {
-        const { c, elements } = loadSettingsWithDom({ enabled: false, maxConcurrent: 3, maxDepth: 2, subagentMaxSteps: 15, subagentToolCallBudget: 80 });
+    test('openSettings backfills the 6 subagent fields and disables number inputs when off', () => {
+        const { c, elements } = loadSettingsWithDom({ enabled: false, maxConcurrent: 3, maxDepth: 2, subagentMaxSteps: 15, subagentToolCallBudget: 80, maxSubagentsPerRun: 6 });
         c.openSettings();
         expect(elements.get('agent-subagents-enabled').checked).toBe(false);
         expect(elements.get('agent-subagents-max-concurrent').value).toBe('3');
         expect(elements.get('agent-subagents-max-depth').value).toBe('2');
         expect(elements.get('agent-subagents-max-steps').value).toBe('15');
         expect(elements.get('agent-subagents-tool-budget').value).toBe('80');
+        expect(elements.get('agent-subagents-max-subagents').value).toBe('6');
         expect(elements.get('agent-subagents-max-concurrent').disabled).toBe(true);
         expect(elements.get('agent-subagents-max-steps').disabled).toBe(true);
+        expect(elements.get('agent-subagents-max-subagents').disabled).toBe(true);
     });
 
     test('missing subagent settings fall back to defaults; toggling enables the inputs', () => {
@@ -633,25 +680,28 @@ describe('v2.4 C settings UI: subagent fields render/save/disable', () => {
         expect(elements.get('agent-subagents-max-depth').value).toBe('1');
         expect(elements.get('agent-subagents-max-steps').value).toBe('12');
         expect(elements.get('agent-subagents-tool-budget').value).toBe('60');
+        expect(elements.get('agent-subagents-max-subagents').value).toBe('4');
         const toggle = elements.get('agent-subagents-enabled');
         toggle.checked = true;
         toggle.listeners.change[0]();
         expect(elements.get('agent-subagents-max-concurrent').disabled).toBe(false);
         expect(elements.get('agent-subagents-tool-budget').disabled).toBe(false);
+        expect(elements.get('agent-subagents-max-subagents').disabled).toBe(false);
     });
 
-    test('handleSettingsSave writes agent.subagents (whitelisted 5 fields); invalid values show a notification and do not save', async () => {
-        const { c, elements, notifications, saved } = loadSettingsWithDom({ enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60 });
+    test('handleSettingsSave writes agent.subagents (whitelisted 6 fields); invalid values show a notification and do not save', async () => {
+        const { c, elements, notifications, saved } = loadSettingsWithDom({ enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60, maxSubagentsPerRun: 4 });
         c.openSettings();
         elements.get('agent-subagents-enabled').checked = true;
         elements.get('agent-subagents-max-concurrent').value = '4';
         elements.get('agent-subagents-max-depth').value = '2';
         elements.get('agent-subagents-max-steps').value = '20';
         elements.get('agent-subagents-tool-budget').value = '100';
+        elements.get('agent-subagents-max-subagents').value = '6';
         await c.handleSettingsSave({ preventDefault() {} });
         expect(saved).toHaveLength(1);
-        expect(saved[0].agent.subagents).toEqual({ enabled: true, maxConcurrent: 4, maxDepth: 2, subagentMaxSteps: 20, subagentToolCallBudget: 100 });
-        expect(c.state.settings.agent.subagents).toEqual({ enabled: true, maxConcurrent: 4, maxDepth: 2, subagentMaxSteps: 20, subagentToolCallBudget: 100 });
+        expect(saved[0].agent.subagents).toEqual({ enabled: true, maxConcurrent: 4, maxDepth: 2, subagentMaxSteps: 20, subagentToolCallBudget: 100, maxSubagentsPerRun: 6 });
+        expect(c.state.settings.agent.subagents).toEqual({ enabled: true, maxConcurrent: 4, maxDepth: 2, subagentMaxSteps: 20, subagentToolCallBudget: 100, maxSubagentsPerRun: 6 });
 
         // invalid concurrency
         c.openSettings();
@@ -677,6 +727,12 @@ describe('v2.4 C settings UI: subagent fields render/save/disable', () => {
         await c.handleSettingsSave({ preventDefault() {} });
         expect(saved).toHaveLength(1);
         expect(notifications.at(-1).message).toBe('子 Agent 工具调用上限必须是 1 到 200 的整数。');
+        // invalid max subagents per run
+        c.openSettings();
+        elements.get('agent-subagents-max-subagents').value = '9';
+        await c.handleSettingsSave({ preventDefault() {} });
+        expect(saved).toHaveLength(1);
+        expect(notifications.at(-1).message).toBe('子 Agent 单次任务累计上限必须是 1 到 8 的整数。');
     });
 });
 

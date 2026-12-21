@@ -446,11 +446,12 @@ function detectModelCapabilities(modelId, modelObj = {}) {
 let tempProviders = [];
 let currentProviderIndex = -1;
 
-// v2.4 C: subagent settings UI. The five fields map to settings.agent.subagents
-// (A-phase whitelist: enabled / maxConcurrent / maxDepth / subagentMaxSteps /
-// subagentToolCallBudget). Off = disabled number inputs (values kept).
+// v2.4 C: subagent settings UI. The six fields map to settings.agent.subagents
+// (whitelist: enabled / maxConcurrent / maxDepth / subagentMaxSteps /
+// subagentToolCallBudget / maxSubagentsPerRun). Off = disabled number inputs
+// (values kept).
 const DEFAULT_SUBAGENT_SETTINGS_UI = Object.freeze({
-    enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60
+    enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60, maxSubagentsPerRun: 4
 });
 
 function normalizeSubagentSettingsUi(raw) {
@@ -465,7 +466,8 @@ function normalizeSubagentSettingsUi(raw) {
         maxConcurrent: clamp(source.maxConcurrent, 1, 4, DEFAULT_SUBAGENT_SETTINGS_UI.maxConcurrent),
         maxDepth: clamp(source.maxDepth, 1, 2, DEFAULT_SUBAGENT_SETTINGS_UI.maxDepth),
         subagentMaxSteps: clamp(source.subagentMaxSteps, 1, 50, DEFAULT_SUBAGENT_SETTINGS_UI.subagentMaxSteps),
-        subagentToolCallBudget: clamp(source.subagentToolCallBudget, 1, 200, DEFAULT_SUBAGENT_SETTINGS_UI.subagentToolCallBudget)
+        subagentToolCallBudget: clamp(source.subagentToolCallBudget, 1, 200, DEFAULT_SUBAGENT_SETTINGS_UI.subagentToolCallBudget),
+        maxSubagentsPerRun: clamp(source.maxSubagentsPerRun, 1, 8, DEFAULT_SUBAGENT_SETTINGS_UI.maxSubagentsPerRun)
     };
 }
 
@@ -478,7 +480,8 @@ function syncSubagentSettingsUi(raw) {
         ['agent-subagents-max-concurrent', 'maxConcurrent'],
         ['agent-subagents-max-depth', 'maxDepth'],
         ['agent-subagents-max-steps', 'subagentMaxSteps'],
-        ['agent-subagents-tool-budget', 'subagentToolCallBudget']
+        ['agent-subagents-tool-budget', 'subagentToolCallBudget'],
+        ['agent-subagents-max-subagents', 'maxSubagentsPerRun']
     ];
     for (const [id, key] of fields) {
         const input = document.getElementById(id);
@@ -493,7 +496,10 @@ function bindSubagentSettingsUi() {
     if (!toggle || toggle.__agentSubagentBound) return;
     toggle.__agentSubagentBound = true;
     toggle.addEventListener('change', () => {
-        const fields = ['agent-subagents-max-concurrent', 'agent-subagents-max-depth', 'agent-subagents-max-steps', 'agent-subagents-tool-budget'];
+        const fields = [
+            'agent-subagents-max-concurrent', 'agent-subagents-max-depth', 'agent-subagents-max-steps',
+            'agent-subagents-tool-budget', 'agent-subagents-max-subagents'
+        ];
         for (const id of fields) {
             const input = document.getElementById(id);
             if (input) input.disabled = !toggle.checked;
@@ -1406,13 +1412,14 @@ async function handleSettingsSave(e) {
         const currentAgent = newSettings.agent && typeof newSettings.agent === 'object' ? newSettings.agent : {};
         newSettings.agent = { ...currentAgent, llmRetryMax: agentLlmRetryMax };
     }
-    // v2.4 C: subagent settings (5 whitelisted fields; clamped in main process).
+    // v2.4 C: subagent settings (6 whitelisted fields; clamped in main process).
     const subagentToggle = document.getElementById('agent-subagents-enabled');
     const subagentInputs = [
         ['agent-subagents-max-concurrent', 'maxConcurrent', 1, 4, '子 Agent 并发上限必须是 1 到 4 的整数。'],
         ['agent-subagents-max-depth', 'maxDepth', 1, 2, '子 Agent 深度上限必须是 1 到 2 的整数。'],
         ['agent-subagents-max-steps', 'subagentMaxSteps', 1, 50, '子 Agent 步数上限必须是 1 到 50 的整数。'],
-        ['agent-subagents-tool-budget', 'subagentToolCallBudget', 1, 200, '子 Agent 工具调用上限必须是 1 到 200 的整数。']
+        ['agent-subagents-tool-budget', 'subagentToolCallBudget', 1, 200, '子 Agent 工具调用上限必须是 1 到 200 的整数。'],
+        ['agent-subagents-max-subagents', 'maxSubagentsPerRun', 1, 8, '子 Agent 单次任务累计上限必须是 1 到 8 的整数。']
     ];
     if (subagentToggle || subagentInputs.some(([id]) => document.getElementById(id))) {
         const currentSubagents = normalizeSubagentSettingsUi(

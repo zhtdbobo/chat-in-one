@@ -338,4 +338,104 @@ describe('loop gates: over-budget child terminates, parent continues', () => {
         expect(pool.state.steps).toMatchObject({ reserved: 0 });
         expect(pool.state.steps.used).toBe(pool.limits.steps - 2 + 1);
     });
+
+    test('v2.4.x cleanup: depth-2 grandchild usage is folded into the child and parent exactly once; all runs complete', async () => {
+        getAgentSettings.mockReturnValue(settingsWith({ maxDepth: 2 }));
+        const usages = [
+            { prompt_tokens: 1, completion_tokens: 9, total_tokens: 10 },
+            { prompt_tokens: 2, completion_tokens: 18, total_tokens: 20 },
+            { prompt_tokens: 4, completion_tokens: 36, total_tokens: 40 },
+            { prompt_tokens: 3, completion_tokens: 27, total_tokens: 30 },
+            { prompt_tokens: 5, completion_tokens: 45, total_tokens: 50 }
+        ];
+        const script = (index) => {
+            if (index === 0) return { toolCalls: [{ id: 'p_sa', name: 'subagent', args: { task: 'CHILD-GRAND work', name: 'child' } }] };
+            if (index === 1) return { toolCalls: [{ id: 'c_sa', name: 'subagent', args: { task: 'GRANDCHILD-GRAND work', name: 'grand' } }] };
+            if (index === 2) return { content: 'GRANDCHILD-GRAND-DONE' };
+            if (index === 3) return { content: 'CHILD-GRAND-DONE' };
+            if (index === 4) return { content: 'PARENT-GRAND-DONE' };
+            throw new Error('unexpected model request ' + index);
+        };
+        let index = 0;
+        consumeResponse.mockImplementation(async () => {
+            const step = script(index);
+            const usage = usages[index];
+            index++;
+            return {
+                content: step.content || '', reasoning: '', toolCalls: step.toolCalls || [], usage,
+                model: 'agent-model', finishReason: step.toolCalls ? 'tool_calls' : 'stop'
+            };
+        });
+        const events = [];
+        const broker = getApprovalBroker();
+        const event = {
+            reply: (channel, data) => {
+                events.push({ channel, data });
+                if (channel === 'agent-event' && data && data.type === 'agent-approval-request') {
+                    queueMicrotask(() => broker.resolve({ requestId: data.requestId, approvalId: data.approvalId, decision: 'allow_once' }));
+                }
+            }
+        };
+        await handleAgentRequest(event, makePayload({ requestId: 'req-bud-grand' }));
+        const agent = agentEvents(events);
+        const terminal = events.find(item => item.channel === 'stream-end');
+        expect(terminal.data.agentStatus).toBe('completed');
+        expect(terminal.data.finalText).toBe('PARENT-GRAND-DONE');
+        // grandchild 40 -> child 20+40+30 = 90 -> parent 10+90+50 = 150 (each once).
+        expect(terminal.data.usageTotal).toEqual({ prompt_tokens: 15, completion_tokens: 135, total_tokens: 150 });
+        const ends = agent.filter(data => data.type === 'agent-subagent-end');
+        expect(ends.map(e => e.name)).toEqual(['grand', 'child']);
+        const grandEnd = ends.find(e => e.name === 'grand');
+        const childEnd = ends.find(e => e.name === 'child');
+        expect(grandEnd.usage.total_tokens).toBe(40);
+        expect(childEnd.usage.total_tokens).toBe(90);
+        expect(grandEnd.depth).toBe(2);
+        expect(childEnd.depth).toBe(1);
+        const parentRunId = terminal.data.agentRunId;
+        const parentRecords = readRunRecords(parentRunId);
+        expect(parentRecords.at(-1)).toMatchObject({ type: 'run-end', status: 'completed', usageTotal: { total_tokens: 150 } });
+        const starts = agent.filter(data => data.type === 'agent-subagent-start');
+        const childStart = starts.find(s => s.name === 'child');
+        const grandStart = starts.find(s => s.name === 'grand');
+        expect(readRunRecords(childStart.runId).at(-1)).toMatchObject({ type: 'run-end', status: 'completed', usageTotal: { total_tokens: 90 } });
+        expect(readRunRecords(grandStart.runId).at(-1)).toMatchObject({ type: 'run-end', status: 'completed', usageTotal: { total_tokens: 40 } });
+        // Parent assistant records carry only the parent's own calls (10 + 50).
+        expect(parentRecords.filter(record => record.type === 'assistant').map(record => record.usage && record.usage.total_tokens)).toEqual([10, 50]);
+    });
+
+    test('v2.4.x cleanup (V24-4/O1): root run registers its pool via getBudgetPool (configured maxSubagents) and releases it in finally', async () => {
+        getAgentSettings.mockReturnValue(settingsWith({ maxSubagentsPerRun: 6 }));
+        const getSpy = jest.spyOn(budget, 'getBudgetPool');
+        const releaseSpy = jest.spyOn(budget, 'releaseBudgetPool');
+        try {
+            let index = 0;
+            consumeResponse.mockImplementation(async () => {
+                index++;
+                return {
+                    content: 'POOL-DONE', reasoning: '', toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+                    model: 'agent-model', finishReason: 'stop'
+                };
+            });
+            const events = [];
+            await handleAgentRequest(
+                { reply: (channel, data) => events.push({ channel, data }) },
+                makePayload({ requestId: 'req-bud-pool' })
+            );
+            const terminal = events.find(item => item.channel === 'stream-end');
+            expect(terminal.data.agentStatus).toBe('completed');
+            const runId = terminal.data.agentRunId;
+            expect(getSpy).toHaveBeenCalledWith(runId, expect.objectContaining({ maxSubagents: 6 }));
+            expect(releaseSpy).toHaveBeenCalledWith(runId);
+            // No cached pool survives the root run: a fresh lookup starts empty.
+            const fresh = budget.getBudgetPool(runId, { maxSteps: 7 });
+            expect(fresh.limits.parentMaxSteps).toBe(7);
+            expect(fresh.state.steps.used).toBe(0);
+            budget.releaseBudgetPool(runId);
+            // V24-6: the root's subagent tree/nodes are released as well.
+            expect(manager.listSubagents(runId)).toEqual([]);
+        } finally {
+            getSpy.mockRestore();
+            releaseSpy.mockRestore();
+        }
+    });
 });

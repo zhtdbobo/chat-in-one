@@ -83,7 +83,8 @@ afterEach(() => {
 describe('store: settings.agent.subagents defaults and clamping (AC-4)', () => {
     test('defaults are disabled and the section is frozen', () => {
         expect(DEFAULT_AGENT_SETTINGS.subagents).toEqual({
-            enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60
+            enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60,
+            maxSubagentsPerRun: 4
         });
         expect(Object.isFrozen(DEFAULT_AGENT_SETTINGS.subagents)).toBe(true);
     });
@@ -93,8 +94,9 @@ describe('store: settings.agent.subagents defaults and clamping (AC-4)', () => {
         expect(legacy.subagents).toEqual(DEFAULT_AGENT_SETTINGS.subagents);
         expect(legacy.subagents.enabled).toBe(false);
         expect(normalizeSubagentSettings({
-            enabled: true, maxConcurrent: 99, maxDepth: 0, subagentMaxSteps: 500, subagentToolCallBudget: -3
-        })).toEqual({ enabled: true, maxConcurrent: 4, maxDepth: 1, subagentMaxSteps: 50, subagentToolCallBudget: 1 });
+            enabled: true, maxConcurrent: 99, maxDepth: 0, subagentMaxSteps: 500, subagentToolCallBudget: -3,
+            maxSubagentsPerRun: 99
+        })).toEqual({ enabled: true, maxConcurrent: 4, maxDepth: 1, subagentMaxSteps: 50, subagentToolCallBudget: 1, maxSubagentsPerRun: 8 });
         expect(normalizeSubagentSettings({ enabled: 'yes' }).enabled).toBe(false);
         expect(normalizeSubagentSettings(null)).toEqual(DEFAULT_AGENT_SETTINGS.subagents);
     });
@@ -213,7 +215,7 @@ describe('subagents manager skeleton', () => {
         expect(node.controller.chatId).toBe('chat-1');
         // The child never occupies the per-chat controller slot.
         expect(isChatControllerActive('chat-1')).toBe(false);
-        expect(manager.attachChildRun('sa-1', 'run-child-1')).toBe(true);
+        expect(manager.attachChildRun(node.key, 'run-child-1')).toBe(true);
         expect(node.controller.runId).toBe('run-child-1');
         expect(manager.listSubagents('run-parent').map(item => item.subagentId)).toEqual(['sa-1']);
         expect(manager.childrenOf('run-parent').map(item => item.subagentId)).toEqual(['sa-1']);
@@ -229,7 +231,7 @@ describe('subagents manager skeleton', () => {
         expect(node.controller.signal.aborted).toBe(false);
         parentController.abort();
         expect(node.controller.signal.aborted).toBe(true);
-        manager.finishSubagent('sa-1', 'cancelled');
+        manager.finishSubagent(node.key, 'cancelled');
         expect(manager.getActiveSubagentCount()).toBe(0);
     });
 
@@ -237,12 +239,12 @@ describe('subagents manager skeleton', () => {
         const node = manager.registerSubagent({ rootRunId: 'run-parent', parentRequestId: 'req-1', name: 'a' });
         let resolved = 0;
         node.done.then(() => { resolved++; });
-        expect(manager.finishSubagent(node.subagentId, 'completed')).toBe(true);
-        expect(manager.finishSubagent(node.subagentId, 'error')).toBe(false);
+        expect(manager.finishSubagent(node.key, 'completed')).toBe(true);
+        expect(manager.finishSubagent(node.key, 'error')).toBe(false);
         await node.done;
         await Promise.resolve();
         expect(resolved).toBe(1);
-        expect(manager.getSubagent(node.subagentId).status).toBe('completed');
+        expect(manager.getSubagent(node.key).status).toBe('completed');
     });
 
     test('drainDescendants aborts deepest children first and force-cancels stragglers', async () => {
@@ -255,8 +257,8 @@ describe('subagents manager skeleton', () => {
         const drained = await manager.drainDescendants('run-parent', 30);
         expect(drained).toBe(2);
         expect(order).toEqual(['deep', 'shallow']);
-        expect(manager.getSubagent('sa-1').status).toBe('cancelled');
-        expect(manager.getSubagent('sa-2').status).toBe('cancelled');
+        expect(manager.getSubagent(shallow.key).status).toBe('cancelled');
+        expect(manager.getSubagent(deep.key).status).toBe('cancelled');
         expect(manager.getActiveSubagentCount()).toBe(0);
         // Nothing left: a second drain is a no-op.
         expect(await manager.drainDescendants('run-parent', 30)).toBe(0);

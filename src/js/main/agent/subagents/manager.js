@@ -12,6 +12,11 @@
 
 const MAX_SUBAGENTS_PER_ROOT = 32;
 const DRAIN_TIMEOUT_MS = 2000;
+// v2.4.x cleanup (V24-6): bounded parent→child steer queue. Messages over the
+// limit are rejected explicitly (never silently dropped) so a parent cannot
+// grow one child's queue without bound.
+const MAX_STEER_QUEUE_LENGTH = 16;
+const MAX_STEER_QUEUE_BYTES = 32 * 1024;
 
 const nodes = new Map(); // key (`${rootRunId}|${subagentId}`) -> node
 const trees = new Map(); // rootRunId -> { order: string[], counter: number }
@@ -21,16 +26,16 @@ function nodeKey(rootRunId, subagentId) {
     return String(rootRunId || 'root') + '|' + String(subagentId || '');
 }
 
-// Resolves a node by internal key or by subagentId (first match, preferring
-// the given root). subagentId is only unique within one root.
+// Resolves a node by internal key (`${rootRunId}|${subagentId}`) or by
+// (subagentId + rootRunId). v2.4.x cleanup (V24-5): the old global scan that
+// returned the first node with a matching bare subagentId was removed — the
+// same subagentId (sa-1) exists in every tree, so a bare lookup could cross
+// trees. Callers that only have a subagentId must pass rootRunId.
 function resolveNode(subagentId, rootRunId) {
     if (typeof subagentId !== 'string' || !subagentId) return null;
     if (nodes.has(subagentId)) return nodes.get(subagentId);
     if (typeof rootRunId === 'string' && rootRunId && nodes.has(nodeKey(rootRunId, subagentId))) {
         return nodes.get(nodeKey(rootRunId, subagentId));
-    }
-    for (const node of nodes.values()) {
-        if (node && node.subagentId === subagentId) return node;
     }
     return null;
 }
@@ -203,6 +208,17 @@ function deliverSubagentMessage(node, message) {
     const text = typeof message === 'string' ? message.slice(0, 2000) : '';
     if (!text) return { ok: false, code: 'invalid_arguments' };
     if (node.status === 'running') {
+        if (!Array.isArray(node.steerQueue)) node.steerQueue = [];
+        const textBytes = Buffer.byteLength(text, 'utf8');
+        let queuedBytes = 0;
+        for (const item of node.steerQueue) queuedBytes += Buffer.byteLength(String(item), 'utf8');
+        if (node.steerQueue.length >= MAX_STEER_QUEUE_LENGTH || queuedBytes + textBytes > MAX_STEER_QUEUE_BYTES) {
+            return {
+                ok: false,
+                code: 'steer_queue_full',
+                message: '子 Agent 待处理的补充说明已达上限（' + MAX_STEER_QUEUE_LENGTH + ' 条 / 32KB），请等待其处理后再发送'
+            };
+        }
         node.steerQueue.push(text);
         return { ok: true, delivery: 'steer' };
     }
@@ -218,8 +234,8 @@ function consumeSteerMessages(subagentId) {
     return messages;
 }
 
-function getSubagent(subagentId) {
-    return resolveNode(subagentId);
+function getSubagent(subagentId, rootRunId) {
+    return resolveNode(subagentId, rootRunId);
 }
 
 function listSubagents(rootRunId) {
@@ -277,9 +293,37 @@ async function drainDescendants(rootRunId, timeoutMs = DRAIN_TIMEOUT_MS) {
     return active.length;
 }
 
+// v2.4.x cleanup (V24-6): removes a finished root run's tree and every node
+// (and controller) registered under it, so long sessions do not accumulate
+// ended nodes. Called from the root run's finally after descendants are
+// drained. Any straggler still marked running is finished as cancelled first.
+function releaseRoot(rootRunId) {
+    if (typeof rootRunId !== 'string' || !rootRunId) return false;
+    const tree = trees.get(rootRunId);
+    const keys = new Set(tree ? tree.order : []);
+    for (const [key, node] of Array.from(nodes.entries())) {
+        if (node && node.rootRunId === rootRunId) keys.add(key);
+    }
+    for (const key of keys) {
+        const node = nodes.get(key);
+        if (!node) continue;
+        if (node.status === 'running') {
+            try { node.controller.abort(); } catch (_) {}
+            finishSubagent(key, 'cancelled');
+        } else {
+            activeControllers.delete(node.controller);
+            try { if (typeof node.controller.detachParent === 'function') node.controller.detachParent(); } catch (_) {}
+        }
+        nodes.delete(key);
+    }
+    return trees.delete(rootRunId);
+}
+
 module.exports = {
     MAX_SUBAGENTS_PER_ROOT,
     DRAIN_TIMEOUT_MS,
+    MAX_STEER_QUEUE_LENGTH,
+    MAX_STEER_QUEUE_BYTES,
     resetSubagentManager,
     nextSubagentId,
     deriveChildRequestId,
@@ -298,5 +342,6 @@ module.exports = {
     descendantsOf,
     getActiveSubagentCount,
     getActiveSubagentControllers,
-    drainDescendants
+    drainDescendants,
+    releaseRoot
 };

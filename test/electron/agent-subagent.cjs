@@ -655,7 +655,7 @@ async function main() {
         });
 
         // ------------------------------------------------------------------
-        // 5) Settings page fields (5 fields + disabled when off)
+        // 5) Settings page fields (6 fields + disabled when off)
         // ------------------------------------------------------------------
         await runCheck('settings:subagent-fields', async () => {
             const facts = await exec(`(() => {
@@ -665,13 +665,14 @@ async function main() {
                 const depth = document.getElementById('agent-subagents-max-depth');
                 const maxSteps = document.getElementById('agent-subagents-max-steps');
                 const budget = document.getElementById('agent-subagents-tool-budget');
-                const disabledWhenOn = [concurrent, depth, maxSteps, budget].map(el => el && el.disabled);
+                const maxSubagents = document.getElementById('agent-subagents-max-subagents');
+                const disabledWhenOn = [concurrent, maxSubagents, depth, maxSteps, budget].map(el => el && el.disabled);
                 if (toggle) { toggle.checked = false; toggle.dispatchEvent(new Event('change')); }
-                const disabledWhenOff = [concurrent, depth, maxSteps, budget].map(el => el && el.disabled);
+                const disabledWhenOff = [concurrent, maxSubagents, depth, maxSteps, budget].map(el => el && el.disabled);
                 if (toggle) { toggle.checked = true; toggle.dispatchEvent(new Event('change')); }
                 return {
-                    exists: !!(toggle && concurrent && depth && maxSteps && budget),
-                    values: [concurrent, depth, maxSteps, budget].map(el => el && el.value),
+                    exists: !!(toggle && concurrent && maxSubagents && depth && maxSteps && budget),
+                    values: [concurrent, maxSubagents, depth, maxSteps, budget].map(el => el && el.value),
                     disabledWhenOn,
                     disabledWhenOff,
                     hint: document.getElementById('agent-subagents-hint') ? document.getElementById('agent-subagents-hint').textContent : '',
@@ -680,20 +681,20 @@ async function main() {
                 };
             })()`);
             assert.equal(facts.exists, true, '设置页缺少子 Agent 字段');
-            assert.deepEqual(facts.values, ['2', '1', '12', '60']);
-            assert.deepEqual(facts.disabledWhenOn, [false, false, false, false], '开启时数字输入应可用');
-            assert.deepEqual(facts.disabledWhenOff, [true, true, true, true], '关闭时数字输入应禁用');
+            assert.deepEqual(facts.values, ['2', '4', '1', '12', '60']);
+            assert.deepEqual(facts.disabledWhenOn, [false, false, false, false, false], '开启时数字输入应可用');
+            assert.deepEqual(facts.disabledWhenOff, [true, true, true, true, true], '关闭时数字输入应禁用');
             assert.ok(facts.hint.includes('默认关闭'), 'hint 应说明默认关闭');
             assert.ok(facts.tokenNote.includes('父剩余'), '应有 token 预算说明');
             assert.equal(facts.toggleDescribedBy, 'agent-subagents-hint');
             // Save through the real IPC: subagents section persists.
             const saved = await exec(`(async () => {
-                const payload = { ...state.settings, agent: { ...(state.settings.agent || {}), subagents: { enabled: true, maxConcurrent: 3, maxDepth: 2, subagentMaxSteps: 20, subagentToolCallBudget: 90 } } };
+                const payload = { ...state.settings, agent: { ...(state.settings.agent || {}), subagents: { enabled: true, maxConcurrent: 3, maxDepth: 2, subagentMaxSteps: 20, subagentToolCallBudget: 90, maxSubagentsPerRun: 6 } } };
                 return window.api.saveSettings(payload);
             })()`);
             assert.ok(saved === true || (saved && saved.ok === true), 'saveSettings 应成功: ' + JSON.stringify(saved));
             const stored = store.get('settings');
-            assert.deepEqual(stored.agent.subagents, { enabled: true, maxConcurrent: 3, maxDepth: 2, subagentMaxSteps: 20, subagentToolCallBudget: 90 });
+            assert.deepEqual(stored.agent.subagents, { enabled: true, maxConcurrent: 3, maxDepth: 2, subagentMaxSteps: 20, subagentToolCallBudget: 90, maxSubagentsPerRun: 6 });
             // Restore defaults for cleanliness.
             const reset = await exec(`(async () => {
                 const payload = { ...state.settings, agent: { ...(state.settings.agent || {}), subagents: { enabled: true, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60 } } };
@@ -802,7 +803,7 @@ async function main() {
                 assert.equal(resultEvent.error && resultEvent.error.code, 'concurrency_limit');
                 assert.ok(String(resultEvent.error.message || '').includes('同时运行的子 Agent 已达上限'));
             } finally {
-                for (const node of manager.listSubagents(runStart.runId)) manager.finishSubagent(node.subagentId, 'completed');
+                for (const node of manager.listSubagents(runStart.runId)) manager.finishSubagent(node.key, 'completed');
             }
         });
 

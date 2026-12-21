@@ -317,7 +317,7 @@ describe('Agent M3 独立验收', () => {
         // v2.4 A: subagents section (default disabled) is projected as well.
         expect(exposed.agent).toEqual({
             version: 1, maxSteps: 12, llmRetryMax: 2,
-            subagents: { enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60 }
+            subagents: { enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60, maxSubagentsPerRun: 4 }
         });
         expect(exposed.agent).not.toHaveProperty('allowPrivateNetworkFetch');
         expect(exposed.agent).not.toHaveProperty('commandTimeoutMs');
@@ -357,7 +357,7 @@ describe('Agent M3 独立验收', () => {
         const exposedAgain = getSettings(trustedEvent());
         expect(exposedAgain.agent).toEqual({
             version: 1, maxSteps: 1, llmRetryMax: 2,
-            subagents: { enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60 }
+            subagents: { enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60, maxSubagentsPerRun: 4 }
         });
     });
 

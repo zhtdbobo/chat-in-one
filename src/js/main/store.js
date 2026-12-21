@@ -26,7 +26,10 @@ const DEFAULT_AGENT_SETTINGS = Object.freeze({
         maxConcurrent: 2,
         maxDepth: 1,
         subagentMaxSteps: 12,
-        subagentToolCallBudget: 60
+        subagentToolCallBudget: 60,
+        // v2.4.x cleanup (O1 / AC-19): per-root cumulative subagent cap
+        // (arch §5.1: default 4, range 1–8).
+        maxSubagentsPerRun: 4
     })
 });
 
@@ -39,7 +42,8 @@ function normalizeSubagentSettings(raw) {
         maxConcurrent: clampNumber(source.maxConcurrent, 1, 4, defaults.maxConcurrent),
         maxDepth: clampNumber(source.maxDepth, 1, 2, defaults.maxDepth),
         subagentMaxSteps: clampNumber(source.subagentMaxSteps, 1, 50, defaults.subagentMaxSteps),
-        subagentToolCallBudget: clampNumber(source.subagentToolCallBudget, 1, 200, defaults.subagentToolCallBudget)
+        subagentToolCallBudget: clampNumber(source.subagentToolCallBudget, 1, 200, defaults.subagentToolCallBudget),
+        maxSubagentsPerRun: clampNumber(source.maxSubagentsPerRun, 1, 8, defaults.maxSubagentsPerRun)
     };
 }
 

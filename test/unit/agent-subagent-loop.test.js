@@ -444,6 +444,10 @@ describe('v2.4 B delegation loop (real handleAgentRequest + loopback model)', ()
         const endEvent = agent.find(data => data.type === 'agent-subagent-end');
         expect(endEvent).toMatchObject({ name: 'slow', stopReason: 'max_steps', status: 'max_steps' });
         expect(endEvent.diagnostic).toContain('步数上限');
+        // v2.4.x cleanup (O2): the child's max_steps limit event is forwarded
+        // to the root request with scope/subagentId (the parent keeps running).
+        const limitEvent = agent.find(data => data.type === 'agent-limit' && data.kind === 'max_steps');
+        expect(limitEvent).toMatchObject({ kind: 'max_steps', scope: 'subagent', subagentId: 'sa-1', limit: 1 });
         const resultEvent = agent.find(data => data.type === 'agent-tool-result' && data.tool === 'subagent');
         const payload = JSON.parse(resultEvent.outputPreview);
         expect(payload.ok).toBe(false);
@@ -451,6 +455,9 @@ describe('v2.4 B delegation loop (real handleAgentRequest + loopback model)', ()
         expect(payload.diagnostic).toContain('步数上限');
         // Parent continues after the failed child (not aborted by it).
         expect(requests.length).toBeGreaterThanOrEqual(3);
+        // v2.4.x cleanup (V24-6): the finished root's tree/nodes are released.
+        expect(manager.listSubagents(terminal.data.agentRunId)).toEqual([]);
+        expect(manager.getActiveSubagentCount()).toBe(0);
     });
 
     test('C: run-start carries subagents:{maxConcurrent,maxDepth} only when enabled; agent-subagent-update/end carry bounded fields', async () => {
@@ -714,5 +721,55 @@ describe('v2.4 D: concurrency gate, cancellation cascade and depth (real handleA
             shared: { reply: () => {} }
         });
         expect(runtime.checkSpawn({ name: 'too-deep' })).toMatchObject({ ok: false, code: 'depth_limit' });
+    });
+
+    test('v2.4.x cleanup (O1): configured maxSubagentsPerRun caps the cumulative subagents of one root; parent continues', async () => {
+        getAgentSettings.mockReturnValue(settingsWith({ maxSubagentsPerRun: 2 }));
+        script = (body, messages) => {
+            const last = messages[messages.length - 1] || {};
+            const lastText = messageText(last.content);
+            if (last.role === 'user' && lastText.includes('CHILD-CAP-ONE')) return { content: 'CAP-ONE-DONE' };
+            if (last.role === 'user' && lastText.includes('CHILD-CAP-TWO')) return { content: 'CAP-TWO-DONE' };
+            if (last.role === 'user' && lastText.includes('CHILD-CAP-THREE')) return { content: 'CAP-THREE-DONE' };
+            const toolResults = messages.filter(message => message.role === 'tool').length;
+            if (toolResults === 0) {
+                return { toolCalls: [{ id: 'call_cap_1', name: 'subagent', args: { task: 'CHILD-CAP-ONE task', name: 'one' } }] };
+            }
+            if (toolResults === 1) {
+                return { toolCalls: [{ id: 'call_cap_2', name: 'subagent', args: { task: 'CHILD-CAP-TWO task', name: 'two' } }] };
+            }
+            if (toolResults === 2) {
+                return { toolCalls: [{ id: 'call_cap_3', name: 'subagent', args: { task: 'CHILD-CAP-THREE task', name: 'three' } }] };
+            }
+            return { content: 'PARENT-AFTER-CAP' };
+        };
+        let approvalCount = 0;
+        const events = [];
+        const broker = getApprovalBroker();
+        const event = {
+            reply: (channel, data) => {
+                events.push({ channel, data });
+                if (channel === 'agent-event' && data && data.type === 'agent-approval-request') {
+                    approvalCount++;
+                    queueMicrotask(() => broker.resolve({ requestId: data.requestId, approvalId: data.approvalId, decision: 'allow_once' }));
+                }
+            }
+        };
+        await handleAgentRequest(event, makePayload({ requestId: 'req-sa-cap' }));
+        const agent = agentEvents(events);
+        const terminal = events.find(item => item.channel === 'stream-end');
+        expect(terminal.data.agentStatus).toBe('completed');
+        expect(terminal.data.finalText).toBe('PARENT-AFTER-CAP');
+        // Only two children were launched; the third spawn was rejected before
+        // any approval card (subagent_limit) and the parent kept going.
+        expect(approvalCount).toBe(2);
+        expect(agent.filter(data => data.type === 'agent-subagent-start').map(data => data.name)).toEqual(['one', 'two']);
+        const subagentResults = agent.filter(data => data.type === 'agent-tool-result' && data.tool === 'subagent');
+        expect(subagentResults).toHaveLength(3);
+        expect(subagentResults[2].status).toBe('error');
+        expect(subagentResults[2].error.code).toBe('subagent_limit');
+        expect(subagentResults[2].error.message).toContain('2');
+        // The third child never ran.
+        expect(requests.some(body => (body.messages || []).some(m => m.role === 'user' && messageText(m.content).includes('CHILD-CAP-THREE')))).toBe(false);
     });
 });

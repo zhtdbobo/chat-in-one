@@ -15,7 +15,7 @@
 2. **父/子归属区分** — 父步骤「第 N 步」与子卡片「子 Agent」在视觉、图标、文案上的区分；父状态行「正在等待子 Agent（1/2 运行中）」「等待审批（子 Agent「name」）」。
 3. **审批卡归属** — 子 run 发起的写/命令/MCP 审批卡显示来源子 Agent 名称与层级；`subagent` 启动审批卡显示名称/任务摘要/请求档位/预计预算/工作区；与 v2.2/v2.3 的 reason / commandActions / riskTags / sandbox / externalNote 字段共存。
 4. **run 记录查看器** — 子卡片内展开子 run 完整记录（`get-agent-run(childRunId)`）；父记录查看器列出子 Agent 摘要；默认运行列表不列子 run；历史消息重载后嵌套结构与结果还原。
-5. **设置页开关** — `subagents.enabled`（默认关）、并发上限（1–4，默认 2）、深度上限（1–2，默认 1）、子步数上限（12）、工具调用上限（60）、token 预算说明（父剩余 50%）。
+5. **设置页开关** — `subagents.enabled`（默认关）、并发上限（1–4，默认 2）、单次任务累计子 Agent 上限（1–8，默认 4）、深度上限（1–2，默认 1）、子步数上限（12）、工具调用上限（60）、token 预算说明（父剩余 50%）。
 6. **外部引擎说明** — 外部引擎不提供本客户端子 Agent，外部引擎页加一句说明。
 
 ### 0.2 明确不做（范围外）
@@ -94,7 +94,7 @@
     <div class="agent-subagent-task-full"><div class="agent-subagent-section-title">任务</div><p class="agent-subagent-task-text">…完整 task（≤500 字）…</p></div>
     <div class="agent-subagent-badges"><span class="agent-subagent-permission" data-permission-mode="standard">标准</span><span class="agent-subagent-tightened" hidden>已收紧</span><span class="agent-subagent-workspace">工作区：默认工作区</span></div>
     <p class="agent-subagent-tighten-note" hidden>父任务为全自动，子 Agent 已收紧为标准（写操作仍需确认）</p>
-    <div class="agent-subagent-result" hidden><div class="agent-subagent-section-title">结果摘要</div><p class="agent-subagent-output">…outputPreview（≤200 字）…</p><p class="agent-subagent-output-note" hidden>结果较长，仅显示前 200 字（共 N 字符）。完整内容见运行记录。</p></div>
+    <div class="agent-subagent-result" hidden><div class="agent-subagent-section-title">结果摘要</div><p class="agent-subagent-output">…outputPreview（≤200 字）…</p><p class="agent-subagent-output-note" hidden>结果较长，仅显示前 N 字（共 M 字符）。完整内容见运行记录。</p></div>
     <p class="agent-subagent-diagnostic" hidden>…diagnostic（失败/终止原因，脱敏）…</p>
     <div class="agent-subagent-actions"><button type="button" class="btn btn-ghost btn-sm agent-subagent-open-record">查看完整记录</button></div>
     <div class="agent-subagent-record-host" hidden></div>
@@ -110,7 +110,7 @@
 ### 1.4 交互与状态流转
 
 - 默认折叠（`details.open=false`）；用户手动展开/折叠后，后续 `agent-subagent-update/end` 只更新内容，**不重置 `open`**。
-- 「收起全部」按钮选择器增加 `details.agent-subagent-card`（`agentUi.js` L1041），一并收起子卡片及其内嵌子记录；父过程块折叠时子卡片随父折叠（天然嵌套）。
+- 「收起全部」按钮选择器增加 `details.agent-subagent-card`，一并收起子卡片及其内嵌子记录；按钮 `title` 为「收起本消息内的全部步骤、工具卡片和子 Agent 卡片」。父过程块折叠时子卡片随父折叠（天然嵌套）。
 - 运行中卡片实时更新：状态徽标、步数（`第 step/maxSteps 步`）、最近工具（`lastToolTitle`）、耗时（`formatDuration`，缺省「—」）、token（`usage.total_tokens`，缺失不显示）；历史卡片（`history:true`）无 `agent-spin`、无 `.agent-subagent-progress`，`data-history="true"`。
 - 状态变化时更新 summary 的 `aria-label`（仅状态/步数变化，避免每 200ms 刷屏读屏）。
 
@@ -185,8 +185,9 @@
 | 开关关闭（`subagents.enabled=false`） | 无委派工具、无 `agent-subagent-*` 事件、无任何子卡片/子记录/状态行分支，与 v2.3.0 逐项一致 |
 | 开关打开但本次 run 未委派 | 无空卡片；stats 无「子 Agent」后缀；状态行走既有逻辑 |
 | 子 Agent 启动审批被拒 | 不建子 run、无卡片；父时间线只有 `subagent` 工具卡（`denied`）；模型继续 |
-| 超过并发/深度/单根上限 | 不建卡片；父 `subagent` 工具卡显示 `error`（`concurrency_limit`/`depth_limit`/`subagent_limit`），不另加 notice |
-| 子 run 名称/任务超长 | 名称按 24 字截断显示；摘要 ≤60 字 + `…`；完整 task ≤500 字（事件） |
+| 超过并发/深度/单根上限 | 不建卡片；父 `subagent` 工具卡显示 `error`（`concurrency_limit`/`depth_limit`/`subagent_limit`），不另加 notice。单根累计上限可配（`maxSubagentsPerRun`，默认 4，范围 1–8） |
+| 子 run 名称/任务超长 | 名称后端硬上限 24 字（`subagent` 工具参数校验），UI 再按 80 字截断 + CSS 单行省略号（正常数据不受影响）；摘要 ≤60 字 + `…`；完整 task ≤500 字（事件） |
+| 结果摘要截断说明（L-02） | 按实际显示长度提示：`结果较长，仅显示前 <实际显示字数> 字（共 <outputChars> 字符）。完整内容见运行记录。`（`output` 事件上限 2000 字，故实际显示长度 ≤2000；`outputChars` 缺失时省略「（共 N 字符）」） |
 | 旧消息无 `agent.subagents` / 外部引擎消息 | 不渲染子卡片、不报错（外部引擎不会产生子 Agent） |
 | 回滚到 v2.3.0 | 旧渲染层 `default: return` 忽略未知事件；`message.agent.subagents` 未知字段被忽略；含子 Agent 的父消息按普通消息渲染，不崩溃 |
 | 脏数据（缺 id/未知状态/空 task） | 缺 id 忽略；未知状态落 `error` 并保留 `data-raw-status`；空 task 显示「（未提供任务说明）」；单卡 `outputPreview` 先截 200 字 |
@@ -272,6 +273,7 @@
     <p id="agent-subagents-hint" class="agent-subagents-hint">开启后模型可把独立子任务委派给子 Agent，会额外消耗 token；默认关闭。关闭时完全等同 v2.3.0，无委派工具与子 Agent 界面。</p>
   </div>
   <div class="form-group"><label for="agent-subagents-max-concurrent">子 Agent 并发上限（1–4）</label><input type="number" id="agent-subagents-max-concurrent" min="1" max="4" step="1" value="2"><p class="agent-subagents-hint">同一任务内同时运行的子 Agent 数，默认 2；超限直接拒绝，不排队。</p></div>
+  <div class="form-group"><label for="agent-subagents-max-subagents">单次任务累计子 Agent 上限（1–8）</label><input type="number" id="agent-subagents-max-subagents" min="1" max="8" step="1" value="4"><p class="agent-subagents-hint">同一个任务（根 run）内最多可累计启动的子 Agent 数量，默认 4；达到上限后继续委派会被拒绝（subagent_limit）。</p></div>
   <div class="form-group"><label for="agent-subagents-max-depth">子 Agent 深度上限（1–2）</label><input type="number" id="agent-subagents-max-depth" min="1" max="2" step="1" value="1"><p class="agent-subagents-hint">1 = 只允许一层子 Agent；2 = 允许子 Agent 再委派。默认 1。</p></div>
   <div class="form-group"><label for="agent-subagents-max-steps">子 Agent 步数上限（1–50）</label><input type="number" id="agent-subagents-max-steps" min="1" max="50" step="1" value="12"></div>
   <div class="form-group"><label for="agent-subagents-tool-budget">子 Agent 工具调用上限（1–200）</label><input type="number" id="agent-subagents-tool-budget" min="1" max="200" step="1" value="60"></div>
@@ -279,10 +281,10 @@
 </div>
 ```
 
-- 开关关闭时 4 个数字输入 `disabled`（值保留，不重置）；开启时恢复可用。`#agent-subagents-enabled` 的 `aria-describedby="agent-subagents-hint"`。
-- 保存（`handleSettingsSave()` L1209）：读取 5 项，校验并提示后写入 `newSettings.agent = { ...currentAgent, subagents: { enabled, maxConcurrent, maxDepth, subagentMaxSteps, subagentToolCallBudget } }`；非法值不保存并 `showNotification`（沿用 maxSteps/llmRetryMax 风格）：`子 Agent 并发上限必须是 1 到 4 的整数。`、`子 Agent 深度上限必须是 1 到 2 的整数。`、`子 Agent 步数上限必须是 1 到 50 的整数。`、`子 Agent 工具调用上限必须是 1 到 200 的整数。`
-- 打开设置（`openSettings()` L449）：从 `state.settings.agent.subagents` 回填；缺失走默认 `{ enabled:false, maxConcurrent:2, maxDepth:1, subagentMaxSteps:12, subagentToolCallBudget:60 }`。
-- 主进程（`ipc.js`）：`get-settings` 投影 `settings.agent` 增 `subagents`（只回这 5 个字段）；`save-settings` 白名单接受 `subagents` 段并 clamp 到同一范围，其余 Agent 字段仍主进程独占。
+- 开关关闭时 5 个数字输入 `disabled`（值保留，不重置）；开启时恢复可用。`#agent-subagents-enabled` 的 `aria-describedby="agent-subagents-hint"`。
+- 保存（`handleSettingsSave()`）：读取 6 项，校验并提示后写入 `newSettings.agent = { ...currentAgent, subagents: { enabled, maxConcurrent, maxDepth, subagentMaxSteps, subagentToolCallBudget, maxSubagentsPerRun } }`；非法值不保存并 `showNotification`（沿用 maxSteps/llmRetryMax 风格）：`子 Agent 并发上限必须是 1 到 4 的整数。`、`子 Agent 深度上限必须是 1 到 2 的整数。`、`子 Agent 步数上限必须是 1 到 50 的整数。`、`子 Agent 工具调用上限必须是 1 到 200 的整数。`、`子 Agent 单次任务累计上限必须是 1 到 8 的整数。`
+- 打开设置（`openSettings()`）：从 `state.settings.agent.subagents` 回填；缺失走默认 `{ enabled:false, maxConcurrent:2, maxDepth:1, subagentMaxSteps:12, subagentToolCallBudget:60, maxSubagentsPerRun:4 }`。
+- 主进程（`ipc.js`）：`get-settings` 投影 `settings.agent` 增 `subagents`（只回这 6 个字段）；`save-settings` 白名单接受 `subagents` 段并 clamp 到同一范围，其余 Agent 字段仍主进程独占。`maxSubagentsPerRun` 由 v2.4.x 清理批次新增（O1 / AC-19）。
 - 外部引擎页（`#tab-external`，现 L631-641）末尾加一条 `.external-engine-note`：「外部引擎使用自身的 multi-agent 能力，本客户端不为其注入子 Agent，也不显示子 Agent 卡片。」
 
 ---
@@ -369,7 +371,7 @@
 | `06-subagent-stop-reasons.png` | 终态对照：`error`（执行出错 + diagnostic）、`cancelled`（已停止）、`max_steps`（已达步数上限）、`budget_exceeded`（超出预算） | 各卡片徽标/左边线颜色/诊断行；`data-status` 与 `data-stop-reason` 与 §2.1 一致 |
 | `07-subagent-child-record.png` | 子卡片内展开子 run 记录 | 卡片内嵌 `details.agent-run-record[data-scope="subagent"]`：概览「子 Agent：reviewer（第 1 层）」「父 run：…」「用量：… tokens」，步骤/工具卡；父记录查看器里的「子 Agent」区块与「查看子 run 记录」按钮 |
 | `08-subagent-history.png` | 历史消息还原 | 答案 → 过程块（todo 面板 → 折叠子卡片 → 步骤）→ 运行记录；卡片 `data-history="true"`，无 spinner |
-| `09-settings-subagents.png` | 设置页 Agent 区「子智能体」 | 开关默认关闭 + hint 文案；并发 2 / 深度 1 / 步数 12 / 工具 60 的输入与说明；关闭时数字输入 disabled；外部引擎页新增说明句（可同图注释） |
+| `09-settings-subagents.png` | 设置页 Agent 区「子智能体」 | 开关默认关闭 + hint 文案；并发 2 / 累计上限 4 / 深度 1 / 步数 12 / 工具 60 的输入与说明；关闭时数字输入 disabled；外部引擎页新增说明句（可同图注释） |
 | `10-light-subagent-card.png` | 浅色主题：运行中卡片 + 审批来源行 | `body.light-theme` 下卡片左边线/徽标/文字可读，与深色同构 |
 
 - 每张逐张 `read_image` 检查无溢出/截断；`render-mockups.cjs` 断言 1280×800 并打印 `scrollHeight`。本轮只写规格不出图；mockup 在 C 阶段实现时按此计划产出（README 写场景清单与复现命令）。

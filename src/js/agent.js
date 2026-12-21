@@ -26,6 +26,31 @@ function agentApprovalMap() {
 // such runs must still reach the user instead of being silently ignored.
 const orphanApprovalContexts = new Map();
 const ORPHAN_APPROVAL_CONTEXT_LIMIT = 16;
+// v2.4.x cleanup (V24-8): child approvals arrive on a derived requestId
+// (`${parent}#saN`) that has no agent-run-start context of its own. Cache the
+// bounded workspace snapshot from agent-subagent-start so the approval card
+// (and the orphan safety net) can show the child run's workspace instead of
+// falling back to the currently selected chat's workspace.
+const subagentWorkspaceCache = new Map();
+const SUBAGENT_WORKSPACE_CACHE_LIMIT = 32;
+
+function rememberSubagentWorkspace(subagentId, workspace) {
+    const id = typeof subagentId === 'string' ? subagentId.slice(0, 80) : '';
+    if (!id || !workspace || typeof workspace !== 'object') return;
+    const name = typeof workspace.name === 'string' ? workspace.name.slice(0, 80) : '';
+    if (!name) return;
+    const snapshot = {
+        id: typeof workspace.id === 'string' ? workspace.id.slice(0, 80) : '',
+        name,
+        path: typeof workspace.path === 'string' ? workspace.path.slice(0, 1024) : ''
+    };
+    subagentWorkspaceCache.delete(id);
+    subagentWorkspaceCache.set(id, snapshot);
+    while (subagentWorkspaceCache.size > SUBAGENT_WORKSPACE_CACHE_LIMIT) {
+        const oldest = subagentWorkspaceCache.keys().next().value;
+        subagentWorkspaceCache.delete(oldest);
+    }
+}
 
 function agentText(value) {
     return value == null ? '' : String(value);
@@ -1153,6 +1178,7 @@ const Agent = {
                 // rendering always uses textContent.
                 const subagentId = typeof data.subagentId === 'string' ? data.subagentId.slice(0, 80) : '';
                 if (!subagentId) break;
+                rememberSubagentWorkspace(subagentId, data.workspace);
                 const existing = (agent.subagents || []).find(item => item.subagentId === subagentId);
                 if (existing) break;
                 if (!Array.isArray(agent.subagents)) agent.subagents = [];
@@ -1278,6 +1304,14 @@ const Agent = {
             }
             return;
         }
+        // v2.4.x cleanup (V24-8): remember the child run's workspace snapshot
+        // even when the parent run has no active request record (renderer
+        // reload / raw IPC). Nested subagent events carry the root requestId,
+        // but the cache is keyed by subagentId so child approvals can find it.
+        if (type === 'agent-subagent-start') {
+            rememberSubagentWorkspace(data.subagentId, data.workspace);
+            return;
+        }
         if (type !== 'agent-approval-request' && type !== 'agent-approval-resolved') return;
         const approvals = agentApprovalMap();
         if (type === 'agent-approval-request') {
@@ -1289,9 +1323,17 @@ const Agent = {
             approvals.delete(data.approvalId);
         }
         if (typeof AgentUi === 'undefined' || typeof AgentUi.syncApprovals !== 'function') return;
-        const context = orphanApprovalContexts.get(requestId) || {
-            chatId: typeof data.chatId === 'string' ? data.chatId : '',
-            workspace: null
+        // Child approvals use a derived requestId (`${parent}#saN`): fall back
+        // to the parent's run-start context and prefer the cached workspace of
+        // the subagent named in the approval metadata.
+        const parentRequestId = requestId.includes('#sa') ? requestId.slice(0, requestId.indexOf('#sa')) : requestId;
+        const baseContext = orphanApprovalContexts.get(requestId) || orphanApprovalContexts.get(parentRequestId) || null;
+        const subagentId = data.subagent && typeof data.subagent === 'object' && typeof data.subagent.subagentId === 'string'
+            ? data.subagent.subagentId.slice(0, 80) : '';
+        const cachedWorkspace = subagentId ? subagentWorkspaceCache.get(subagentId) || null : null;
+        const context = {
+            chatId: (baseContext && baseContext.chatId) || (typeof data.chatId === 'string' ? data.chatId : ''),
+            workspace: cachedWorkspace || (baseContext && baseContext.workspace) || null
         };
         const pending = {};
         for (const [approvalId, entry] of approvals) {
@@ -1300,7 +1342,7 @@ const Agent = {
         try {
             AgentUi.syncApprovals(
                 { requestId, chatId: context.chatId },
-                { approvals: pending, workspace: context.workspace || null }
+                { approvals: pending, workspace: context.workspace || null, subagentWorkspaces: subagentWorkspaceCache }
             );
         } catch (error) { console.error('Orphan approval UI sync failed:', error); }
     },

@@ -180,9 +180,9 @@ describe('AC-4/AC-23 关闭开关：无委派工具、无子 Agent 事件/记录
         const store = require('../../src/js/main/store');
         const actual = jest.requireActual('../../src/js/main/store');
         const merged = actual.normalizeAgentSettings({ maxSteps: 10 });
-        expect(merged.subagents).toEqual({ enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60 });
-        expect(actual.normalizeSubagentSettings({ enabled: 'yes', maxConcurrent: 99, maxDepth: 99, subagentMaxSteps: 999, subagentToolCallBudget: 999 }))
-            .toEqual({ enabled: false, maxConcurrent: 4, maxDepth: 2, subagentMaxSteps: 50, subagentToolCallBudget: 200 });
+        expect(merged.subagents).toEqual({ enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60, maxSubagentsPerRun: 4 });
+        expect(actual.normalizeSubagentSettings({ enabled: 'yes', maxConcurrent: 99, maxDepth: 99, subagentMaxSteps: 999, subagentToolCallBudget: 999, maxSubagentsPerRun: 99 }))
+            .toEqual({ enabled: false, maxConcurrent: 4, maxDepth: 2, subagentMaxSteps: 50, subagentToolCallBudget: 200, maxSubagentsPerRun: 8 });
     });
 });
 

@@ -1732,11 +1732,18 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         let parentBudgetPool = null;
         if (delegationAllowed) {
             const subagentsBudget = require('./subagents/budget');
-            parentBudgetPool = subagentsBudget.createBudgetPool({
+            const configuredMaxSubagents = Number(subagentSettings.maxSubagentsPerRun);
+            const maxSubagentsPerRun = Number.isFinite(configuredMaxSubagents) && configuredMaxSubagents >= 1
+                ? Math.min(8, Math.floor(configuredMaxSubagents))
+                : subagentsBudget.DEFAULT_MAX_SUBAGENTS_PER_ROOT;
+            // v2.4.x cleanup (V24-4): the per-root pool is registered in the
+            // module cache and released in this run's finally, so
+            // getBudgetPool/releaseBudgetPool are no longer dead code.
+            parentBudgetPool = subagentsBudget.getBudgetPool(run.runId, {
                 rootRunId: run.runId,
                 maxSteps,
                 subagentMaxSteps: Number(subagentSettings.subagentMaxSteps) > 0 ? Number(subagentSettings.subagentMaxSteps) : 12,
-                maxSubagents: subagentsBudget.DEFAULT_MAX_SUBAGENTS_PER_ROOT,
+                maxSubagents: maxSubagentsPerRun,
                 maxToolCalls: subagentsBudget.MAX_TOOL_CALLS_PER_RUN,
                 tokenLimit: validContextWindow
             });
@@ -1968,6 +1975,19 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                     ...(typeof finalText === 'string' ? { finalText } : {})
                 });
             } catch (error) { console.error('Failed to finish agent run:', error?.message || error); }
+        }
+        // v2.4.x cleanup (V24-4 / V24-6): after the root run is finished and
+        // its descendants were drained above, release the per-root budget pool
+        // cache entry and drop the subagent tree/nodes registered for it.
+        if (run && run.runId) {
+            try {
+                const subagentsBudget = require('./subagents/budget');
+                if (typeof subagentsBudget.releaseBudgetPool === 'function') subagentsBudget.releaseBudgetPool(run.runId);
+            } catch (_) { /* best-effort cleanup */ }
+            try {
+                const subagentManager = require('./subagents/manager');
+                if (typeof subagentManager.releaseRoot === 'function') subagentManager.releaseRoot(run.runId);
+            } catch (_) { /* best-effort cleanup */ }
         }
         if (mcpBridgeSession) {
             try { await mcpBridgeSession.close(); } catch (error) { console.error('Failed to close MCP bridge session:', error?.message || error); }

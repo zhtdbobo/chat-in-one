@@ -73,7 +73,7 @@ describe('v2.4 B manager: duplicate name, gates, tree helpers', () => {
         manager.resetSubagentManager();
         for (const name of ['s1', 's2', 's3', 's4']) {
             const node = manager.registerSubagent({ rootRunId: host.run.runId, parentRunId: host.run.runId, parentRequestId: 'req-1', parentController: host.controller, name, depth: 1 });
-            manager.finishSubagent(node.subagentId, 'completed');
+            manager.finishSubagent(node.key, 'completed');
         }
         expect(runtime.checkSpawn({ name: 's5' })).toMatchObject({ ok: false, code: 'subagent_limit' });
     });
@@ -100,10 +100,10 @@ describe('v2.4 B send_message / interrupt_agent semantics', () => {
         expect(prepared.ok).toBe(true);
         const sent = await executeSendMessage(prepared.args, ctx);
         expect(sent).toEqual({ ok: true, to: 'reviewer', delivery: 'steer' });
-        expect(manager.consumeSteerMessages(node.subagentId)).toEqual(['please check tests']);
-        expect(manager.consumeSteerMessages(node.subagentId)).toEqual([]);
+        expect(manager.consumeSteerMessages(node.key)).toEqual(['please check tests']);
+        expect(manager.consumeSteerMessages(node.key)).toEqual([]);
 
-        manager.finishSubagent(node.subagentId, 'completed');
+        manager.finishSubagent(node.key, 'completed');
         const queued = await executeSendMessage({ to: 'reviewer', message: 'follow-up' }, ctx);
         expect(queued).toEqual({ ok: true, to: 'reviewer', delivery: 'queued' });
         expect(node.queuedMessages).toEqual(['follow-up']);
@@ -132,7 +132,7 @@ describe('v2.4 B send_message / interrupt_agent semantics', () => {
         expect(node.controller.signal.aborted).toBe(true);
         expect(host.broker.cancelRun).toHaveBeenCalledWith(node.requestId);
         // repeat -> already_stopped
-        manager.finishSubagent(node.subagentId, 'cancelled');
+        manager.finishSubagent(node.key, 'cancelled');
         expect(await executeInterruptAgent({ name: 'worker' }, ctx)).toMatchObject({ ok: false, error: { code: 'already_stopped' } });
         expect(await executeInterruptAgent({ name: 'ghost' }, ctx)).toMatchObject({ ok: false, error: { code: 'unknown_subagent' } });
         expect(prepareInterruptAgent({ name: '' })).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
@@ -146,7 +146,7 @@ describe('v2.4 B send_message / interrupt_agent semantics', () => {
             rootRunId, parentRunId: rootRunId, parentRequestId: 'req-1', parentController: host.controller,
             name: 'reviewer', depth: 1, task: 't'.repeat(600)
         });
-        manager.setSubagentResult(node.subagentId, { usage: { total_tokens: 42 }, stopReason: 'completed', durationMs: 12 });
+        manager.setSubagentResult(node.key, { usage: { total_tokens: 42 }, stopReason: 'completed', durationMs: 12 });
         manager.registerSubagent({ rootRunId: 'other-root', parentRunId: 'other-root', parentRequestId: 'req-2', name: 'foreign', depth: 1 });
         expect(prepareListAgents({})).toMatchObject({ ok: true, operation: 'list_agents' });
         const listed = await executeListAgents({}, { delegation: runtime });
@@ -183,5 +183,168 @@ describe('v2.4 B delegation injection conditions (AC-5)', () => {
         expect(withGuidance).toContain('full-auto 不会继承');
         // default guidance length unchanged for existing context_trimmed assertions
         expect(context.AGENT_GUIDANCE.split('\n')).toHaveLength(10);
+    });
+});
+
+describe('v2.4.x cleanup: manager hardening (V24-5/V24-6/V24-7/O1)', () => {
+    test('V24-5: resolveNode no longer scans other trees by bare subagentId; internal key or rootRunId required', () => {
+        const parentA = new AbortController();
+        const a = manager.registerSubagent({
+            rootRunId: 'root-a', parentRunId: 'root-a', parentRequestId: 'req-a',
+            parentController: parentA, name: 'worker', depth: 1
+        });
+        const b = manager.registerSubagent({
+            rootRunId: 'root-b', parentRunId: 'root-b', parentRequestId: 'req-b',
+            parentController: new AbortController(), name: 'worker', depth: 1
+        });
+        expect(a.subagentId).toBe('sa-1');
+        expect(b.subagentId).toBe('sa-1');
+        expect(a.key).toBe('root-a|sa-1');
+        expect(manager.getSubagent('sa-1')).toBeNull();
+        expect(manager.getSubagent('sa-1', 'root-a')).toBe(a);
+        expect(manager.getSubagent('sa-1', 'root-b')).toBe(b);
+        // A bare id can never finish a node in an arbitrary tree.
+        expect(manager.finishSubagent('sa-1', 'completed')).toBe(false);
+        expect(a.status).toBe('running');
+        expect(b.status).toBe('running');
+        expect(manager.finishSubagent(a.key, 'completed')).toBe(true);
+        expect(a.status).toBe('completed');
+        expect(b.status).toBe('running');
+        expect(manager.getSubagent('sa-1', 'root-a').status).toBe('completed');
+        expect(manager.getSubagent('sa-1', 'root-b').status).toBe('running');
+    });
+
+    test('V24-6: steerQueue rejects beyond 16 messages or 32KB (explicit steer_queue_full, never silent drop)', async () => {
+        const { host } = baseHost();
+        const runtime = createDelegationRuntime(host);
+        const rootRunId = host.run.runId;
+        const node = manager.registerSubagent({
+            rootRunId, parentRunId: rootRunId, parentRequestId: 'req-1',
+            parentController: host.controller, name: 'worker', depth: 1
+        });
+        for (let i = 0; i < manager.MAX_STEER_QUEUE_LENGTH; i++) {
+            expect(manager.deliverSubagentMessage(node, 'm' + i)).toEqual({ ok: true, delivery: 'steer' });
+        }
+        const full = manager.deliverSubagentMessage(node, 'one-more');
+        expect(full).toMatchObject({ ok: false, code: 'steer_queue_full' });
+        expect(full.message).toContain('16');
+        expect(node.steerQueue).toHaveLength(16);
+        expect(manager.consumeSteerMessages(node.key)).toHaveLength(16);
+        // Byte ceiling: 5 × 2000 CJK chars = 30,000 UTF-8 bytes; the 6th
+        // (36,000 bytes) is rejected before the 16-message limit is reached.
+        const cjk = '汉'.repeat(2000);
+        for (let i = 0; i < 5; i++) {
+            expect(manager.deliverSubagentMessage(node, cjk)).toMatchObject({ ok: true, delivery: 'steer' });
+        }
+        expect(manager.deliverSubagentMessage(node, cjk)).toMatchObject({ ok: false, code: 'steer_queue_full' });
+        expect(node.steerQueue).toHaveLength(5);
+        const sent = await runtime.sendMessage('worker', cjk);
+        expect(sent).toMatchObject({ ok: false, error: { code: 'steer_queue_full' } });
+        expect(sent.error.message).toContain('32KB');
+        // After consumption the queue accepts messages again.
+        expect(manager.consumeSteerMessages(node.key)).toHaveLength(5);
+        expect(manager.deliverSubagentMessage(node, 'after-drain')).toEqual({ ok: true, delivery: 'steer' });
+    });
+
+    test('V24-6: releaseRoot drops only that root tree/nodes/controllers and cancels stragglers', () => {
+        const a = manager.registerSubagent({
+            rootRunId: 'root-a', parentRunId: 'root-a', parentRequestId: 'req-a',
+            parentController: new AbortController(), name: 'a1', depth: 1
+        });
+        const b = manager.registerSubagent({
+            rootRunId: 'root-b', parentRunId: 'root-b', parentRequestId: 'req-b',
+            parentController: new AbortController(), name: 'b1', depth: 1
+        });
+        expect(manager.getActiveSubagentCount()).toBe(2);
+        expect(manager.releaseRoot('root-a')).toBe(true);
+        expect(manager.listSubagents('root-a')).toEqual([]);
+        expect(a.status).toBe('cancelled');
+        expect(a.controller.signal.aborted).toBe(true);
+        expect(manager.getSubagent(a.key)).toBeNull();
+        expect(manager.getActiveSubagentCount()).toBe(1);
+        expect(manager.listSubagents('root-b')).toEqual([b]);
+        expect(manager.releaseRoot('root-a')).toBe(false);
+        expect(manager.releaseRoot('root-b')).toBe(true);
+        expect(manager.getActiveSubagentCount()).toBe(0);
+        expect(manager.listSubagents('root-b')).toEqual([]);
+    });
+
+    test('V24-7: unexpected error mid-spawn marks node error, releases the reservation and finishes the child run', async () => {
+        const { host } = baseHost();
+        let calls = 0;
+        const goodBuild = host.buildToolSchemas;
+        host.buildToolSchemas = registry => {
+            calls++;
+            if (calls === 1) throw new Error('boom during tool schema build');
+            return goodBuild(registry);
+        };
+        const runtime = createDelegationRuntime(host);
+        const pool = runtime.budgetPool;
+        expect(pool).toBeTruthy();
+        const failed = await runtime.spawn({ name: 'broken', task: 'will fail' });
+        expect(failed).toMatchObject({ ok: false, error: { code: 'subagent_run_failed' } });
+        expect(failed.error.message).toContain('boom during tool schema build');
+        const nodes = manager.listSubagents(host.run.runId);
+        expect(nodes).toHaveLength(1);
+        expect(nodes[0].status).toBe('error');
+        expect(nodes[0].finished).toBe(true);
+        expect(manager.getActiveSubagentCount()).toBe(0);
+        expect(pool.state.steps).toMatchObject({ used: 0, reserved: 0 });
+        expect(pool.state.toolCalls).toMatchObject({ used: 0, reserved: 0 });
+        expect(pool.state.tokens).toMatchObject({ used: 0, reserved: 0 });
+        const childRunId = nodes[0].runId;
+        expect(childRunId).toBeTruthy();
+        const childRun = host.runStore.getRun(childRunId);
+        expect(childRun.ok).toBe(true);
+        expect(childRun.records.at(-1)).toMatchObject({ type: 'run-end', status: 'error' });
+        // The failed spawn does not block a later healthy spawn.
+        const healthy = await runtime.spawn({ name: 'healthy', task: 'ok' });
+        expect(healthy.ok).toBe(true);
+        expect(manager.getActiveSubagentCount()).toBe(0);
+    });
+
+    test('O1: maxSubagentsPerRun is configurable (1–8) and enforced by checkSpawn', () => {
+        const { host } = baseHost({
+            subagents: {
+                enabled: true, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60,
+                maxSubagentsPerRun: 8
+            }
+        });
+        const runtime = createDelegationRuntime(host);
+        const rootRunId = host.run.runId;
+        for (let i = 0; i < 8; i++) {
+            const node = manager.registerSubagent({
+                rootRunId, parentRunId: rootRunId, parentRequestId: 'req-1',
+                parentController: host.controller, name: 'w' + i, depth: 1
+            });
+            manager.finishSubagent(node.key, 'completed');
+        }
+        expect(runtime.checkSpawn({ name: 'w8' })).toMatchObject({ ok: false, code: 'subagent_limit' });
+
+        // Values above the documented range clamp to 8.
+        manager.resetSubagentManager();
+        const clamped = createDelegationRuntime({ ...host, subagents: { ...host.subagents, maxSubagentsPerRun: 99 } });
+        for (let i = 0; i < 8; i++) {
+            const node = manager.registerSubagent({
+                rootRunId, parentRunId: rootRunId, parentRequestId: 'req-1',
+                parentController: host.controller, name: 'c' + i, depth: 1
+            });
+            manager.finishSubagent(node.key, 'completed');
+        }
+        expect(clamped.checkSpawn({ name: 'c8' })).toMatchObject({ ok: false, code: 'subagent_limit' });
+
+        // A smaller configured cap is honoured (2).
+        manager.resetSubagentManager();
+        const two = createDelegationRuntime({ ...host, subagents: { ...host.subagents, maxSubagentsPerRun: 2 } });
+        for (let i = 0; i < 2; i++) {
+            const node = manager.registerSubagent({
+                rootRunId, parentRunId: rootRunId, parentRequestId: 'req-1',
+                parentController: host.controller, name: 't' + i, depth: 1
+            });
+            manager.finishSubagent(node.key, 'completed');
+        }
+        const blocked = two.checkSpawn({ name: 't3' });
+        expect(blocked).toMatchObject({ ok: false, code: 'subagent_limit' });
+        expect(blocked.message).toContain('2');
     });
 });

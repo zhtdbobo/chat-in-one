@@ -620,3 +620,26 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
 - 最终快照（23:43:48–23:45:40，清 `ELECTRON_RUN_AS_NODE`）：`npx jest --ci --runInBand` **68 套件 / 954 项**（客户端 67/932 + 独立验收 22）；`test:subagent` main 9 + crash 1 + verify 1；`test:electron` 73；`test:agent` 48+1+3；`test:stress` 7+1；`test:agent-only` 27；`test:external` 13 —— 全部 exit 0。
 - 审核结论：v2.4 提交内无删测试、无 `.skip`/`.only`；既有断言按新契约更新未被放宽；独立验收补齐了 noTools/外部注入、子越界写、真实 loop 的 outputSchema、token 预算、单根上限、多子审批隔离、`shutdownAgentRuns` 子取消、嵌套用量、重启对账与 `subagent_not_continuable` 的独立证据。
 - 验收结论：**通过**；AC-1..AC-23 = 通过 22 / 部分通过 1（AC-19，单根上限 4 硬编码未配置化）/ 未通过 0 / 未验证 0；无阻断/应修缺陷。报告 `docs/agent-v2.4-acceptance-report.md`。
+
+---
+
+## 20. v2.4.x 遗留清理（2026-12-22，HEAD `3b3000d` + 工作区）
+
+- 性质：v2.5 前质量清理（O1、V24-4..V24-8、L-01..L-03、O2、深度 2 孙 Agent 预算结算）。
+- 新增/扩展（均不删既有断言、无 `.skip`/`.only`）：
+
+| 文件:用例 | 处置 | 原因 |
+|---|---|---|
+| `test/unit/agent-subagent-manager.test.js` +5（8→13） | 新增：V24-5 跨树 `resolveNode` 单测；V24-6 steerQueue 16 条/32KB `steer_queue_full`；V24-6 `releaseRoot`；V24-7 spawn 中途抛错清理；O1 `maxSubagentsPerRun` 1–8/clamp | v2.4.x 清理 |
+| `test/unit/agent-subagent-loop.test.js` +1（13→14）；max_steps 用例 +2 断言 | 新增：O1 `maxSubagentsPerRun:2` 真实 handleAgentRequest 第 3 个 `subagent_limit` 父继续；child max_steps 断言 `agent-limit{scope:'subagent'}`（O2）与 run 结束 `listSubagents` 清零（V24-6） | v2.4.x 清理 |
+| `test/unit/agent-subagent-budget.test.js` +2（6→8） | 新增：深度 2 孙 Agent 用量 40→child 90→parent 150 只记一次；V24-4 getBudgetPool/releaseBudgetPool 接线 | v2.4.x 清理 |
+| `test/unit/agent-subagent-ui.test.js` +1（24→25）；设置页断言 5→6 字段；L-01/ O2 断言 | 新增：V24-8 orphan 审批工作区缓存；设置页 `agent-subagents-max-subagents` 回填/保存/校验；collapse-all title；max_steps limitKind | v2.4.x 清理 |
+| `test/unit/agent-subagent-renderer.test.js` +1（4→5） | 新增：V24-8 审批卡优先子 run workspace（live/缓存/回退/父审批） | v2.4.x 清理 |
+| `test/unit/agent-subagents-a.test.js` | 契约更新：默认/归一化补 `maxSubagentsPerRun`（4，clamp 8）；manager 调用改 `node.key`（V24-5） | 契约同步 |
+| `test/unit/agent-subagent-recovery.test.js` | 契约更新：manager 调用改 `node.key`；设置归一化 5→6 字段（`maxSubagentsPerRun` clamp 8） | 契约同步 |
+| `test/unit/agent-m3-acceptance.test.js` | 契约更新：`exposed.agent` 精确断言补 `maxSubagentsPerRun:4`（2 处） | 新增设置字段 |
+| `test/unit/agent-v2.4-acceptance.test.js` | 契约更新：设置默认/clamp 断言补 `maxSubagentsPerRun` | 新增设置字段 |
+| `test/electron/agent-subagent.cjs` | 契约更新：settings 检查 5→6 字段（`agent-subagents-max-subagents`，values 2/4/1/12/60），deepEqual 加 `maxSubagentsPerRun`；`finishSubagent(node.key)` | 新增设置字段 / V24-5 |
+
+- 最终快照（清 `ELECTRON_RUN_AS_NODE`）：`npx jest --ci --runInBand` **68 套件 / 966 项**（基线 68/956，+10）；`npm run test:subagent` main 9 + crash 1 + verify 1；`test:electron` 73；`test:agent` 48+1+3；`test:stress` 7+1；`test:agent-only` 27；`test:external` 13 —— 全部 exit 0。
+- 详细逐项：`docs/agent-v2.4.x-cleanup-notes.md`。

@@ -273,11 +273,11 @@ describe('gates: concurrency / depth / per-root cap (AC-17/18/19)', () => {
         expect(runtime.checkSpawn({ name: 'c' })).toMatchObject({ ok: false, code: 'concurrency_limit' });
         expect(runtime.checkSpawn({ name: 'a' })).toMatchObject({ ok: false, code: 'duplicate_subagent_name' });
         // Finish both, then fill the per-root cap (4).
-        manager.finishSubagent(a.subagentId, 'completed');
-        manager.finishSubagent(b.subagentId, 'completed');
+        manager.finishSubagent(a.key, 'completed');
+        manager.finishSubagent(b.key, 'completed');
         for (const name of ['d', 'e']) {
             const n = manager.registerSubagent({ rootRunId: run.runId, parentRunId: run.runId, parentRequestId: 'req-gate', parentController: host.controller, name, depth: 1 });
-            manager.finishSubagent(n.subagentId, 'completed');
+            manager.finishSubagent(n.key, 'completed');
         }
         expect(runtime.checkSpawn({ name: 'f' })).toMatchObject({ ok: false, code: 'subagent_limit' });
     });
@@ -383,14 +383,15 @@ describe('AC-23 compatibility and rollback', () => {
         expect(s.listRuns({ chatId: 'chat-future' }).map(r => r.runId)).toEqual([id]);
     });
 
-    test('settings normalisation stays at 5 fields (no new schema field added in D)', () => {
+    test('settings normalisation is 6 fields (v2.4.x adds maxSubagentsPerRun, clamped 1–8)', () => {
         const actual = jest.requireActual('../../src/js/main/store');
         const normalized = actual.normalizeSubagentSettings({
             enabled: true, maxConcurrent: 99, maxDepth: 99, subagentMaxSteps: 99, subagentToolCallBudget: 999,
             maxSubagentsPerRun: 99
         });
         expect(normalized).toEqual({
-            enabled: true, maxConcurrent: 4, maxDepth: 2, subagentMaxSteps: 50, subagentToolCallBudget: 200
+            enabled: true, maxConcurrent: 4, maxDepth: 2, subagentMaxSteps: 50, subagentToolCallBudget: 200,
+            maxSubagentsPerRun: 8
         });
     });
 });

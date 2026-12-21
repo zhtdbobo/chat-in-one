@@ -1196,7 +1196,7 @@ const AgentUi = {
         permBadge.hidden = true;
         const collapseAllBtn = agentUiEl('button', 'agent-link-btn agent-process-collapse-all', '收起全部');
         collapseAllBtn.type = 'button';
-        collapseAllBtn.title = '收起本消息内的全部步骤和工具卡片';
+        collapseAllBtn.title = '收起本消息内的全部步骤、工具卡片和子 Agent 卡片';
         collapseAllBtn.addEventListener('click', event => {
             event.preventDefault();
             event.stopPropagation();
@@ -3926,7 +3926,27 @@ const AgentUi = {
         const toolMeta = this.toolMeta({ tool, source, title: approval && approval.title });
         const displayName = toolMeta.title;
         const workspace = this.findWorkspaceForApproval(request, agent);
-        const workspaceName = (typeof target.workspaceName === 'string' && target.workspaceName) ||
+        // v2.4.x cleanup (V24-8): a child-run approval shows the child run's
+        // workspace (from the cached agent-subagent-start snapshot or the live
+        // agent.subagents entry) instead of falling back to the current chat.
+        const subagentMeta = approval && approval.subagent && typeof approval.subagent === 'object' ? approval.subagent : null;
+        const subagentWorkspaceName = (() => {
+            if (!subagentMeta || !subagentMeta.subagentId) return '';
+            const id = String(subagentMeta.subagentId).slice(0, 80);
+            if (agent && agent.subagentWorkspaces && typeof agent.subagentWorkspaces.get === 'function') {
+                const cached = agent.subagentWorkspaces.get(id);
+                if (cached && typeof cached.name === 'string' && cached.name) return cached.name;
+            }
+            const list = agent && Array.isArray(agent.subagents) ? agent.subagents : [];
+            const entry = list.find(item => item && item.subagentId === id);
+            if (entry && entry.workspace && typeof entry.workspace === 'object'
+                && typeof entry.workspace.name === 'string' && entry.workspace.name) {
+                return entry.workspace.name;
+            }
+            return '';
+        })();
+        const workspaceName = subagentWorkspaceName ||
+            (typeof target.workspaceName === 'string' && target.workspaceName) ||
             (typeof target.workspace === 'string' && target.workspace) ||
             (workspace && workspace.name) || '';
 
