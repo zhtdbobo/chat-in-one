@@ -181,7 +181,7 @@ v2.4.0 之后，Agent 的能力面（工具、MCP、沙箱、子智能体）已�
 
 ### 4.4 D 阶段 v2.4 遗留清理（AC-18..AC-23）
 
-18. **AC-18 单根上限配置化**：给定 `settings.agent.subagents.maxPerRoot`（1–8，默认 4），则设置页可调并持久化，超限返回 `subagent_limit`；旧设置缺字段默认 4；`ipc.js` 白名单与 `agent-m3-acceptance` 断言同步。
+18. **AC-18 单根上限配置化**：给定 `settings.agent.subagents.maxSubagentsPerRun`（1–8，默认 4；PRD 初稿写作 `maxPerRoot`，以架构 §1.2 canonical 名为准），则设置页可调并持久化，超限返回 `subagent_limit`；旧设置缺字段默认 4；`ipc.js` 白名单与 `agent-m3-acceptance` 断言同步。
 19. **AC-19 V24-4..V24-8**：给定安全建议 5 项，则逐项处理并有单测：死代码删除或按语义释放、`resolveNode` 去掉跨树全局回退（补跨树用例）、`steerQueue` 条数/字节上限与 root 结束清理、`spawn` 外层 `try/finally` 清理节点与预算、子审批 orphan 兜底带子 run 的 workspace 快照。
 20. **AC-20 UI 遗留**：给定收起全部按钮，则 title 提及子 Agent 卡片；`docs/ui-v2.4-spec.md` 的 L-02/L-03 口径按实现回写；相关断言同步。
 21. **AC-21 观测补齐**：给定子 run 达 `max_steps`，则发 `agent-limit{scope:'subagent'}`；`agent-subagent-update` 节流事件写入 run JSONL（有界）；旧记录可读。
@@ -195,7 +195,7 @@ v2.4.0 之后，Agent 的能力面（工具、MCP、沙箱、子智能体）已�
 | 数据 | v2.5 变化 | 兼容策略 |
 |---|---|---|
 | 技能文件 | 工作区/用户目录新增 `SKILL.md`（磁盘，不进 chats） | 无技能目录时行为与 v2.4.0 一致；符号链接逃逸拒绝 |
-| `settings.agent` | 新增 `skills.disabled`（技能名列表，可选）与 `subagents.maxPerRoot`（1–8，默认 4） | 只增不改；旧设置缺字段走默认值；`get-settings` 只回投影；不进入导出 |
+| `settings.agent` | 新增 `skills.disabled`（技能名列表，可选）与 `subagents.maxSubagentsPerRun`（1–8，默认 4） | 只增不改；旧设置缺字段走默认值；`get-settings` 只回投影；不进入导出 |
 | 旧 `settings.skills` | 不变 | 原样保留可用；不强制迁移、不丢数据 |
 | run 记录 | `RECORD_TYPES` 新增 `skill-loaded`、`spill`、`pruned`、`context-budget` | 只增不改；旧版本遇到未知 type 忽略；旧 run 无记录可读 |
 | run 目录 | 新增 spill 文件（随 run 清理） | 不进入 chats/导出；删除对话时连带删除 |
@@ -225,7 +225,7 @@ v2.4.0 之后，Agent 的能力面（工具、MCP、沙箱、子智能体）已�
 
 ## 7. 测试要点
 
-1. **单测**：技能 frontmatter 解析/优先级/非法定义/符号链接逃逸/目录上限/`skill` 工具/`disable-model-invocation`/旧搭子兼容；spill 阈值与记录、`read_spill` 越权拒绝与分段、剪枝头尾与代理对安全、重复提醒 3/5/8 与排除项；`agent-context-budget` 事件/记录/阈值；`subagents.maxPerRoot` 配置与 `subagent_limit`；V24-4..V24-8 各自用例（跨树、异常清理、队列上限、workspace 上下文）。
+1. **单测**：技能 frontmatter 解析/优先级/非法定义/符号链接逃逸/目录上限/`skill` 工具/`disable-model-invocation`/旧搭子兼容；spill 阈值与记录、`read_spill` 越权拒绝与分段、剪枝头尾与代理对安全、重复提醒 3/5/8 与排除项；`agent-context-budget` 事件/记录/阈值；`subagents.maxSubagentsPerRun` 配置与 `subagent_limit`；V24-4..V24-8 各自用例（跨树、异常清理、队列上限、workspace 上下文）。
 2. **Electron E2E**：技能目录注入 → 模型调用 `skill` 加载正文；大工具结果落盘 → `read_spill` 取回；上下文压力状态行/运行详情；深度 2 孙 Agent 预算结算（新增 `test:subagent` 用例）。
 3. **回归（发布门槛）**：`npx jest`（68 套件 / 956 项基线只增不减）、`test:subagent` 9+1+1、`test:electron` 73、`test:agent` 48+1+3、`test:stress` 7+1、`agent-only` 27、`test:external` 13；同步更新 `docs/test-change-log-v2.md`。
 4. **安全评审（独立）**：技能路径边界/提示注入、`read_spill` 路径边界、spill 文件清理、V24 修复验证。
