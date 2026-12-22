@@ -151,3 +151,14 @@
   - spill 文件为明文（与 run JSONL 同级，位于 `runsDir/spill`），随 run 删除/保留策略清理；同机其他本地用户/进程若可读该目录可读 spill（与 run JSONL 同一信任边界）；
   - 剪枝把旧工具结果压到 5KB 左右会丢失部分旧输出，模型可读 run 记录/完整结果仅在「查看完整结果」UI（run 记录仍完整，除 2MB 截断），属设计内行为。
 - **发布建议**：V25-1、V25-2 修复并复评后再发 v2.5.0；V25-3..V25-7 可排入 v2.5.x。
+
+## 7. 处理结果（Chief 记录，2026-12-22）
+
+- **V25-1（应修）已修**（`c2b769b`）：`skills.js` 改 `isSameOrInside(rootReal, real)`；`walk` 条目级 try/catch 记 `skill_entry_error`；`loop.js` catch 发 `skill_discovery_failed` warn notice + 记录；单测修正为先建父目录再建 junction 并断言 `skill_path_escape`，另补根内符号链接允许用例。
+- **V25-2（应修）已修**：子 `childSchemas` 过滤 `read_spill`；`loop.js` push 前查重；追加后 `effectiveToolSchemaTokens` 增量更新；补子 run spill 后 tools 唯一性单测。
+- **V25-3（建议）已修**：`spill.js` 新增 `sliceCodePoints`（单次扫描、代理对安全、不整文件 `Array.from`），`eof` 按已消费码点数判断。
+- **V25-4（建议）已修**（Chief，复验后）：`spill.js` 移除跨 run 兄弟目录扫描，跨 run 与不存在统一返回 `invalid_spill_id`（`outside_spill_dir` 仅保留给路径穿越/绝对路径/NUL、`spillDir` 归属失败、realpath 越界）；同步更新两处断言。
+- **V25-5（建议）已修**：`subagentWorkspaceCache` 键改为 `${parentRequestId}|${subagentId}`；UI 用审批 `requestId` 前缀 + `subagentId` 查询，跨对话同名 `sa-1` 不串。
+- **V25-6（建议）已修**：项目技能发现时每 run 发一次 `project_skills_loaded` info notice + 记录；设置页说明补充（README 发布准备补）。
+- **V25-7（建议）已修**：`cleanupSpillDir` 接入 `session.js` 清理路径；`discoverSkills` 缓存命中仅做轻量 stat 校验。
+- **复验**：测试工程师独立复验通过（D1/D2/D3 确认修复，`agent-v2.5-acceptance.test.js` 39 项全绿）；全量 `npx jest --ci --runInBand` **78 套件 / 1091 项全过**；六条 E2E 全 exit 0。

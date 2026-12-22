@@ -148,17 +148,9 @@ function readSpill(runId, id, options = {}) {
     if (!isInsideDir(dir, filePath)) return { ok: false, error: { code: 'outside_spill_dir', message: 'spill 路径越界' } };
     let real;
     try { real = fs.realpathSync.native(filePath); } catch (_) {
-        // A valid id that exists only in another run's spill directory is an
-        // out-of-scope access, not an unknown id.
-        try {
-            const root = path.dirname(dir);
-            for (const name of fs.readdirSync(root)) {
-                if (name === path.basename(dir)) continue;
-                if (fs.existsSync(path.join(root, name, rawId + '.txt'))) {
-                    return { ok: false, error: { code: 'outside_spill_dir', message: '不能读取其他运行的 spill 结果' } };
-                }
-            }
-        } catch (_) {}
+        // V25-4: a spill id that only exists in another run's directory is
+        // reported exactly like an unknown id, so probing cannot learn whether
+        // other runs spilled anything.
         return { ok: false, error: { code: 'invalid_spill_id', message: '未找到该 spill 结果' } };
     }
     if (!isInsideDir(dir, real)) return { ok: false, error: { code: 'outside_spill_dir', message: 'spill 路径越界' } };

@@ -8,9 +8,17 @@
   - `test/unit/agent-v2.5-acceptance.test.js`（29 项：A/B/C/D + 渲染器；**2 项失败 = 2 个缺陷复现**）
   - `test/unit/agent-v2.5-ipc-acceptance.test.js`（4 项：真实主进程 store + 真实 IPC handler）
 
+> **复验状态（2026-12-22 09:15，HEAD `c2b769b`，修复后）**：**结论：通过**。
+> D1、D2、D3 已由客户端开发在 `c2b769b` 修复并经本人独立复验确认；V25-5/V25-6/V25-7 已修并抽查无回归；
+> 最终快照 `npx jest` **78 套件 / 1091 项全部通过**（09:15:11–09:17:01），其余六条命令全部 exit 0。
+> 修复后 AC 四态：**通过 21 条 / 部分通过 2 条（AC-21、AC-22）/ 未通过 0 条 / 未验证 0 条**；遗留：V25-4 未修（建议本轮改，见 §9.4）、AC-21/AC-22 仍部分通过。
+> 下方 §1–§8 为修复前（HEAD `4144db4`）的原始「不通过」记录，保留作历史；修复后详情见 **§9 复验**。
+
 ---
 
 ## 1. 结论
+
+> 历史记录（修复前，HEAD `4144db4`）；最终结论以顶部「复验状态」与 §9 为准。
 
 **不通过**（存在应修缺陷 2 条；其中 D1 直接导致 AC-1 未通过，且使开发单测的符号链接用例实际空跑）。
 
@@ -174,3 +182,71 @@
 3. 发布前同步文档：`README.md`/`AGENTS.md` 测试数字、v2.4 PRD AC-19 说明、roadmap、v2.5 发布说明与发布清单。
 4. 低优先 D3（`eof`）建议随 v2.5.0 一并修复（1 行）；安全评审 V25-3..V25-7 可排 v2.5.x。
 5. 未做打包版与真实模型走查，发布后按发布清单人工验证。
+
+---
+
+## 9. 复验（2026-12-22 09:15，修复后，HEAD `c2b769b`）
+
+### 9.1 复验结论
+
+**通过**。修复提交 `c2b769b`（`fix(v2.5): address acceptance and security review findings (V25-1..V25-3, V25-5..V25-7, UI review fixes) with v2.5 acceptance/security/UI reports`，工作区仅 `?? release-notes-v1.2.5.md`）。
+
+- **D1（V25-1）已修**、**D2（V25-2）已修**、**D3（V25-3）已修**，均经独立复验（不只跑原失败用例，另加独立用例与源码核对，见 §9.2）。
+- **V25-5 / V25-6 / V25-7 已修**，抽查无回归（§9.3）。
+- **V25-4（跨 run 存在性侧信道）未修**：处置建议见 §9.4（建议改为统一 `invalid_spill_id`，需同步 2 处断言，由 Chief 决定是否本轮改）。
+- 修复后 AC 四态：**通过 21 / 部分通过 2（AC-21、AC-22）/ 未通过 0 / 未验证 0**（原 AC-1 由「未通过」转「通过」；AC-3 原已通过，D1 附注解除；AC-21/AC-22 未变）。
+- 缺陷状态：**阻断 0 / 应修 0（D1、D2 已修）/ 低 1 已修（D3）**；遗留观察 O1–O10 见 §5（其中 O4 文档口径、O6 notice code 已由 `c2b769b` 同步文档修复；O3 文档回写、O2 回滚记录与 AC-21/AC-22 未做项仍遗留）。
+- 复验新增独立用例 6 项（`test/unit/agent-v2.5-acceptance.test.js` 29 → 35 项；另一文件 4 项不变，合计 39 项），未改既有断言。
+
+### 9.2 D1/D2/D3 独立复验
+
+| 缺陷 | 修复核对（源码） | 独立复验证据 | 结论 |
+|---|---|---|---|
+| **D1** `skills.js` 符号链接抛错导致技能全部静默失效 | `skills.js:251` 改 `isSameOrInside(rootReal, real)`（全文件已无 `root.realPath`）；`walk` 每个条目包 `try/catch` → `errors.push({code:'skill_entry_error',...})`；根 `walk` 兜底；`loop.js` 的 `catch` 发 `agent-notice{code:'skill_discovery_failed', level:'warn'}` 并写 notice 记录 | ① 原失败用例「AC-1/AC-3 符号链接（junction）逃逸…」转绿：`discoverSkills` 不抛错、`skills=['good']`、`errors` 含 `skill_path_escape`；② 新增 loop 级用例：含 junction 时 `good` 仍注入目录、`skill` 工具存在、`evil` 被 `skill_invalid` notice 忽略、无 `skill_discovery_failed`；③ 新增用例：mock `discoverSkills` 抛错 → `skill_discovery_failed` warn notice + 记录、run 继续完成、不注入目录；④ 开发单测已真实建 junction 并断言 `linked===true`（不再空跑），另新增「根内符号链接允许」「条目错误记 `skill_entry_error`」 | **已修** |
+| **D2** 子 run 首次 spill 后 `read_spill` schema 重复注入 | `runtime.js:475-476` 子 `childSchemas` 过滤 `read_spill`；`loop.js:478-488` push 前检查 `alreadyPresent`，追加后 `effectiveToolSchemaTokens += estimateToolSchemas([readSpillSchema])` 并用于 `fitBudget`/`context-budget` | 原失败用例「AC-7/AC-11 子 run 首次 spill 后 tools 工具名唯一」转绿并加强：`[0]` 父 step1 无 `read_spill`、`[1]` 子 step1 无 `read_spill`、`[2]` 子 spill 后恰好 1 个且工具名唯一、`[3]` 父 step2（未 spill）仍无 `read_spill`；开发新增 `agent-output-loop.test.js` 子 run spill 用例通过 | **已修** |
+| **D3** `read_spill` 的 `eof` 在 emoji 下提前为 true | `spill.js` 新增 `sliceCodePoints`（单次码元扫描 + 代理对判断，不整文件 `Array.from`）；`eof = offset + consumed >= totalChars`（`consumed` 为已消费码点数） | 新增独立用例：`a😀b😀c`（5 码点）`offset 0,limit 4` → `eof:false`、`content:'a😀b😀'`；`offset 4` → `content:'c'`、`eof:true`；`offset 0,limit 5` → 整段 `eof:true`；`offset 9` → `''`、`eof:true`；各切片无孤立代理。原 `agent-spill.test.js` 新增断言通过 | **已修** |
+
+### 9.3 V25-5 / V25-6 / V25-7 与 UI 走查修复抽查
+
+- **V25-5（子审批工作区缓存分键）**：`agent.js` 缓存键 `parentRequestId|subagentId`（`normalizeSubagentParentRequestId` 去尾部 `#saN` 链）；`agentUi.js` 用审批 `requestId` 前缀 + `subagentId` 查 scoped key 并保留裸 key 兼容回退（源码核对 + 独立静态断言）；`agent-subagent-renderer.test.js`（+1：scoped 前缀/嵌套 `#saN`/未知 scope 回退）与 `agent-subagent-ui.test.js`（+1：两对话同名 `sa-1` 不串）通过。
+- **V25-6（项目技能可见提示）**：独立用例：工作区技能存在时 `project_skills_loaded` info notice 每 run 恰好 1 次（含「1 个项目技能」）且写 notice 记录；无技能时不发。`index.html` 技能页说明已同步。
+- **V25-7（清理接入 + 缓存轻量校验）**：`session.js` 三处清理改调 `require('./spill').cleanupSpillDir(runId, this.baseDir)`（源码核对；AC-11 的 `deleteRun`/`deleteRunsForChat`/`cleanupRetention` 清 spill 用例仍通过）；`discoverSkills` 缓存命中只 stat 根/目录/候选文件——独立用例 spy `fs.readdirSync` 验证命中时对 `.chat-in-one` 的 readdir 调用为 0，新增技能目录并推进 mtime 后发现 `['one','two']`。
+- **UI 走查修复未回归**：`test:electron` 73、`test:agent` 48+1+3、`test:agent-only` 27、`test:external` 13、`test:stress` 7+1、`test:subagent` 9+1+1 全部 exit 0；`agent-context-budget.test.js`/`agent-skills-ui.test.js` 的文案断言更新为精确值（合计/剩余加 `tokens`、spill/pruned 标签去重、来源徽标「项目」），未放宽。
+
+### 9.4 V25-4（跨 run 存在性侧信道）处置建议
+
+- **现状**：`spill.js:150-161` 在当前 run 的 spill 目录找不到 `sp-N.txt` 时，会 `readdirSync` 扫描 `spill/` 下其他 run 目录：别的 run 存在同名文件 → 返回 `outside_spill_dir`，否则 `invalid_spill_id`。只泄露 1 bit（「别的 run 是否存在 `sp-N`」），不读内容，低危；`agent-spill.test.js:85` 与我的 `agent-v2.5-acceptance.test.js`（提交版 L433 / 当前 L528）均断言跨 run 返回 `outside_spill_dir`。
+- **建议：改为统一 `invalid_spill_id`（本轮改，小改动）**。理由：删除兄弟目录扫描（约 5 行）即消除跨 run 存在性 oracle；对正常路径零影响；`outside_spill_dir` 仍保留给真正的越界形态——`id` 含 `..`/`/`/`\`/NUL/绝对路径（`spill.js:136-138`、`tools/spill.js:21`）、`options.spillDir` 归属校验失败（`spill.js:143-145`）、`realpath` 后越界（`spill.js:164`）。
+- **需同步修改的断言（仅 2 处）**：
+  1. `test/unit/agent-spill.test.js:85`：`expect(spill.readSpill(RUN, 'sp-9', { runsDir })).toMatchObject({ ok: false, error: { code: 'outside_spill_dir' } })` → 期望码改为 `'invalid_spill_id'`；
+  2. `test/unit/agent-v2.5-acceptance.test.js`（提交版 L433 / 当前 L528）：`expect(spill.readSpill(runId, 'sp-2', { runsDir })).toMatchObject({ ok: false, error: { code: 'outside_spill_dir' } })` → 期望码改为 `'invalid_spill_id'`。
+  - 其余跨 run 断言（`sp-2` 用别的 run 的 `spillDir` 调用 → `outside_spill_dir`）保持不变。
+- **若 Chief 决定本轮不改**：保持现状可接受（低危 1-bit、需模型主动探测且需同机存在其他 run 的 spill 目录），建议登记 v2.5.x 遗留并在下一轮连同上述 2 处断言一起改。
+
+### 9.5 复验复跑结果（最终快照）
+
+环境同 §2（清 `$env:ELECTRON_RUN_AS_NODE=$null`）。时间：**2026-12-22 09:15:11–09:17:01**，HEAD `c2b769b` + 工作区（仅本人 `test/unit/agent-v2.5-acceptance.test.js` 新增 6 项复验用例 + 用户原有 `release-notes-v1.2.5.md`）。
+
+| 命令 | 结果 |
+|---|---|
+| `npx jest --ci --runInBand` | **78 套件 / 1091 项全部通过**，exit 0（客户端 76 套件 / 1052 项 + 独立验收 2 套件 / 39 项；较 `c2b769b` 的 1085 项 +6 为本轮复验新增用例） |
+| `npm run test:subagent` | main **9** + crash 1 + verify 1（`passed:true`） |
+| `npm run test:electron` | **73** |
+| `npm run test:agent` | main **48** + crash 1 + verify **3** |
+| `npm run test:stress` | long-text **7** + agent-stress **1** |
+| `npm run test:agent-only` | **27** |
+| `npm run test:external` | **13** |
+
+- 客户端开发修复新增 8 项（`c2b769b`）：`agent-skills.test.js` +3、`agent-skills-loop.test.js` +2、`agent-output-loop.test.js` +1、`agent-subagent-ui.test.js` +1、`agent-subagent-renderer.test.js` +1；`agent-spill.test.js` 在既有用例内补断言不增项。
+- 复验新增 6 项：loop 级 junction 逃逸、发现失败 `skill_discovery_failed` notice、V25-6 `project_skills_loaded`、V25-7 缓存命中不重枚举、D3 emoji `eof`、V25-5/V25-7/V25-1 源码接线。
+
+### 9.6 修复后 AC 四态与遗留
+
+- **通过 21**：AC-1（修复后通过）、AC-2..AC-20、AC-23；**部分通过 2**：AC-21、AC-22；**未通过 0**；**未验证 0**。
+- 仍遗留（不阻断发布，需发布决策/登记）：
+  - AC-21：`agent-subagent-update` 仍未写 run JSONL（`RECORD_TYPES` 无 `subagent-update`；`agent-v2.4.x-cleanup-notes.md` 第 10 项选择不做）。
+  - AC-22：深度 2 孙 Agent 预算结算为 loop 单测（无 Electron E2E）；v2.3.0 二进制回滚实测与 `docs/release-notes-agent-v2.5.0.md` 未做。
+  - V25-4：跨 run 错误码未统一（见 §9.4 建议）。
+  - O3：`README.md:393`、`AGENTS.md:8` 测试数字（仍 956/68）、`agent-v2.4-prd.md` AC-19 说明、roadmap 未回写（fix-notes 说明 README 留到发布准备）。
+  - O5：`agent-tool-download-btn` 未接 IPC（UI 走查已登记为可接受回退）。
+  - 未做打包版与真实模型走查；v2.5 尚未发布（`package.json` version 仍 `2.4.0`）。

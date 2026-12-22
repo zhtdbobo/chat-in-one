@@ -39,7 +39,7 @@
 | V25-1 / D1 | 已修 | `skills.js:245` 改 `isSameOrInside(rootReal, real)`；条目级 try/catch 记 `skill_entry_error`；根 walk 兜底；`loop.js` catch 发 `skill_discovery_failed` warn notice + 记录。`agent-v2.5-acceptance.test.js` 的 junction 逃逸用例已转绿；开发单测改为真实创建 junction 并断言 `skill_path_escape` + 合法技能仍在；新增根内符号链接允许与条目错误用例。 |
 | V25-2 / D2 | 已修 | 子 `childSchemas` 过滤 `read_spill`；`loop.js` push 前检查已存在，追加后增量更新 `effectiveToolSchemaTokens`（`fitBudget`/`context-budget` 使用）。独立验收「子 run 首次 spill 后 tools 工具名唯一」已转绿；新增 loop 单测。 |
 | V25-3 / D3 | 已修 | `spill.js` 用 `sliceCodePoints`（单次扫描、代理对安全、不整文件 `Array.from`）；`eof` 按已消费码点数判断。`agent-spill.test.js` 新增 emoji `eof` 用例。 |
-| V25-4 | 未改（保留兼容） | 独立验收 `test/unit/agent-v2.5-acceptance.test.js:433` 明确断言跨 run `sp-2` → `outside_spill_dir`；按任务要求不改独立验收断言、保持实现与其一致。跨 run 存在性 1-bit 侧信道仍存在；建议下一轮同步验收断言后统一改为 `invalid_spill_id` 并移除兄弟目录扫描（已在遗留登记）。 |
+| V25-4 | 已修（Chief，复验后） | 按复验建议统一错误码：`spill.js` 移除兄弟目录扫描，跨 run 的 spillId 与不存在统一返回 `invalid_spill_id`（`outside_spill_dir` 仅保留给路径穿越/绝对路径/NUL、`spillDir` 归属失败、realpath 越界）；同步更新 `agent-spill.test.js` 与独立验收 `agent-v2.5-acceptance.test.js` 两处断言。全量 78 套件 / 1091 项通过。 |
 | V25-5 | 已修 | 缓存键 `${parentRequestId}|${subagentId}`（嵌套 requestId 去尾部 `#saN` 链）；UI 用 approval requestId 前缀 + `subagentId` 查 scoped key，并保留裸 key 兼容回退；新增跨对话同名 `sa-1` 渲染器/状态测试。 |
 | V25-6 | 已修 | loop 发现可用项目技能时每 run 发一次 `project_skills_loaded` info notice + notice 记录（无技能不发，systemContent 逐字节一致断言不受影响）；设置页 intro 文案补充说明。README 留到发布准备（按任务允许）。 |
 | V25-7 | 已修 | `cleanupSpillDir` 接入 `session.js` 三个清理路径（生产调用）；`deleteRun` 保留并说明（独立验收 AC-11 直接调用）；`discoverSkills` 缓存命中仅做根/目录/候选文件 stat，避免每 run 完整遍历（新增测试）。 |

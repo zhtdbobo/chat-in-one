@@ -725,3 +725,21 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
   - `npm run test:subagent` main 9 + crash 1 + verify 1；`test:electron` 73；`test:agent` 48+1+3；`test:stress` 7+1；`test:agent-only` 27；`test:external` 13 —— 全部 exit 0。
 - 未做项：V25-4（独立验收 `agent-v2.5-acceptance.test.js:433` 断言跨 run 为 `outside_spill_dir`，本轮不改该测试、保持兼容；侧信道登记下一轮）；U-10/U-11 与 README/发布说明/回滚实测属发布准备。
 - 详细逐项：`docs/agent-v2.5-fix-notes.md`。
+
+---
+
+## 26. v2.5 修复后复验（测试工程师，2026-12-22，HEAD `c2b769b` + 工作区）
+
+- 性质：修复后独立复验（未改 `src/`、未改既有断言、未 git commit）。仅在本人 `test/unit/agent-v2.5-acceptance.test.js` 追加 6 项复验用例（29→35 项；另一文件 `agent-v2.5-ipc-acceptance.test.js` 4 项不变，合计 39 项）；原 2 项缺陷复现用例转绿，未删/未放宽。
+
+| 文件:用例 | 处置 | 原因 |
+|---|---|---|
+| `test/unit/agent-v2.5-acceptance.test.js` +6（29→35） | 新增：① loop 级 junction 逃逸被忽略、合法技能仍注入并提示 `skill_invalid`、无 `skill_discovery_failed`；② `discoverSkills` 抛错时发 `skill_discovery_failed` warn notice + 记录、run 继续；③ V25-6 `project_skills_loaded` 每 run 一次 + 记录、无技能不发；④ V25-7 缓存命中不重枚举（spy `readdirSync` 0 次）且新增技能目录被发现；⑤ V25-3/D3 `a😀b😀c` 的 `eof`/切片无孤立代理；⑥ V25-5/V25-7/V25-1 源码接线（`parentRequestId|subagentId` 分键、`cleanupSpillDir` 接入、无 `root.realPath`、`skill_entry_error`、`effectiveToolSchemaTokens`、子 `childSchemas` 过滤 `read_spill`） | v2.5 修复后复验（D1/D2/D3、V25-5/6/7） |
+| `test/unit/agent-v2.5-acceptance.test.js` 既有用例 | 加强：子 run spill 用例新增断言——父 step1 / 子 step1 无 `read_spill`、子 spill 后恰好 1 个且工具名唯一、父 step2（未 spill）仍无 `read_spill` | 复验 V25-2/D2 |
+| 既有失败用例 2 项 | 转绿（未修改断言）：`AC-1/AC-3 符号链接（junction）逃逸…`、`AC-7/AC-11 子 run 首次 spill 后 tools 工具名唯一…` | D1、D2 已修 |
+
+- 复验结论：**通过**。D1/D2/D3 已修并独立确认；V25-5/V25-6/V25-7 已修抽查无回归；V25-4 未修（建议本轮改统一 `invalid_spill_id`，需同步 `agent-spill.test.js:85` 与本人 `agent-v2.5-acceptance.test.js` 提交版 L433/当前 L528 两处断言，由 Chief 决定）。修复后 AC 四态：通过 21 / 部分通过 2（AC-21、AC-22）/ 未通过 0 / 未验证 0。
+- 最终快照（清 `ELECTRON_RUN_AS_NODE`，2026-12-22 09:15:11–09:17:01，HEAD `c2b769b` + 工作区）：
+  - `npx jest --ci --runInBand`：**78 套件 / 1091 项全部通过**（客户端 76 套件 / 1052 项 + 独立验收 2 套件 / 39 项；较 `c2b769b` 的 1085 项 +6 为本轮复验新增）。
+  - `npm run test:subagent` main 9 + crash 1 + verify 1；`test:electron` 73；`test:agent` 48+1+3；`test:stress` 7+1；`test:agent-only` 27；`test:external` 13 —— 全部 exit 0。
+- 报告：`docs/agent-v2.5-acceptance-report.md` §9（§1–§8 保留修复前「不通过」历史）。

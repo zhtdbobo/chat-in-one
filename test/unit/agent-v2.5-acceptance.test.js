@@ -201,6 +201,101 @@ describe('v2.5 独立验收 A：Skills', () => {
         expect(result.errors.some(error => error.code === 'skill_path_escape')).toBe(true);
     });
 
+    // v2.5 修复复验（V25-1/D1）：符号链接逃逸不再让 loop 静默丢失全部技能；
+    // 合法技能仍注入目录、逃逸条目记 skill_invalid notice（而非 skill_discovery_failed）。
+    test('复验 V25-1：loop 中 junction 逃逸被忽略，合法技能仍注入并提示 skill_invalid，不出现 skill_discovery_failed', async () => {
+        writeWorkspaceSkill('good', { name: 'good', description: 'good-desc' }, 'GOOD-BODY');
+        const outside = path.join(baseDir, 'outside-loop');
+        writeSkillFile(outside, 'evil/SKILL.md', { name: 'evil', description: 'escape' }, 'EVIL-BODY');
+        fs.symlinkSync(path.join(outside, 'evil'), path.join(workspaceDir, '.chat-in-one', 'skills', 'evil'), 'junction');
+
+        consumeResponse.mockResolvedValue(modelStep({ content: 'V251-DONE' }));
+        const { event, events } = eventSend();
+        await handleAgentRequest(event, makePayload({ requestId: 'req-v251', chatId: 'chat-v251' }));
+        const terminal = events.find(item => item.channel === 'stream-end');
+        expect(terminal.data.agentStatus).toBe('completed');
+        const body = JSON.stringify(lastRequestBody(0));
+        expect(body).toContain('- good: good-desc');
+        expect(body).toContain('"name":"skill"');
+        expect(body).not.toContain('- evil:');
+        expect(body).not.toContain('EVIL-BODY');
+        const agent = agentEvents(events);
+        const invalid = agent.filter(data => data.type === 'agent-notice' && data.code === 'skill_invalid');
+        expect(invalid.some(item => String(item.message).includes('evil'))).toBe(true);
+        expect(agent.some(data => data.type === 'agent-notice' && data.code === 'skill_discovery_failed')).toBe(false);
+    });
+
+    // v2.5 修复复验（V25-1）：discoverSkills 抛错时 loop 不再静默，发 warn notice + 记录并继续 run。
+    test('复验 V25-1：技能发现抛错时发 skill_discovery_failed 警告 notice 与记录，run 继续完成', async () => {
+        consumeResponse.mockResolvedValue(modelStep({ content: 'V251-FAIL-DONE' }));
+        const spy = jest.spyOn(skills, 'discoverSkills').mockImplementationOnce(() => { throw new Error('boom'); });
+        try {
+            const { event, events } = eventSend();
+            await handleAgentRequest(event, makePayload({ requestId: 'req-v251-fail', chatId: 'chat-v251-fail' }));
+            const terminal = events.find(item => item.channel === 'stream-end');
+            expect(terminal.data.agentStatus).toBe('completed');
+            expect(terminal.data.finalText).toBe('V251-FAIL-DONE');
+            const agent = agentEvents(events);
+            const notice = agent.find(data => data.type === 'agent-notice' && data.code === 'skill_discovery_failed');
+            expect(notice).toBeTruthy();
+            expect(notice.level).toBe('warn');
+            expect(String(notice.message)).toContain('技能发现失败');
+            const records = readRunRecords(terminal.data.agentRunId);
+            expect(records.some(record => record.type === 'notice' && record.code === 'skill_discovery_failed')).toBe(true);
+            expect(JSON.stringify(lastRequestBody(0))).not.toContain('技能目录');
+            expect(JSON.stringify(lastRequestBody(0))).not.toContain('"name":"skill"');
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
+    // v2.5 修复复验（V25-6）：发现可用项目技能时每 run 一次 project_skills_loaded info notice + 记录；无技能不发。
+    test('复验 V25-6：项目技能加载提示每 run 一次并写 notice 记录；无技能时不发', async () => {
+        writeWorkspaceSkill('review', { name: 'review', description: 'Review code' }, 'BODY');
+        consumeResponse.mockResolvedValue(modelStep({ content: 'V256-DONE' }));
+        let send = eventSend();
+        await handleAgentRequest(send.event, makePayload({ requestId: 'req-v256', chatId: 'chat-v256' }));
+        let agent = agentEvents(send.events);
+        const projectNotices = agent.filter(data => data.type === 'agent-notice' && data.code === 'project_skills_loaded');
+        expect(projectNotices).toHaveLength(1);
+        expect(projectNotices[0].level).toBe('info');
+        expect(String(projectNotices[0].message)).toContain('1 个项目技能');
+        let terminal = send.events.find(item => item.channel === 'stream-end');
+        expect(readRunRecords(terminal.data.agentRunId).some(record => record.type === 'notice' && record.code === 'project_skills_loaded')).toBe(true);
+
+        fs.rmSync(path.join(workspaceDir, '.chat-in-one'), { recursive: true, force: true });
+        skills.refreshSkillCache();
+        consumeResponse.mockReset();
+        fetchRoundWithFallback.mockClear();
+        consumeResponse.mockResolvedValue(modelStep({ content: 'V256-NONE' }));
+        send = eventSend();
+        await handleAgentRequest(send.event, makePayload({ requestId: 'req-v256-none', chatId: 'chat-v256' }));
+        agent = agentEvents(send.events);
+        expect(agent.some(data => data.type === 'agent-notice' && data.code === 'project_skills_loaded')).toBe(false);
+    });
+
+    // v2.5 修复复验（V25-7）：discoverSkills 缓存命中不重新枚举目录，但新增技能目录（mtime 变化）仍被发现。
+    test('复验 V25-7：缓存命中不重枚举目录；新增技能目录后仍被发现', () => {
+        writeWorkspaceSkill('one', { name: 'one', description: 'one' }, 'ONE');
+        const opts = { workspacePath: workspaceDir, userDataDir: path.join(baseDir, 'userData'), appPath: path.join(baseDir, 'app') };
+        const first = skills.discoverSkills(opts);
+        expect(first.skills.map(skill => skill.name)).toEqual(['one']);
+        const spy = jest.spyOn(fs, 'readdirSync');
+        try {
+            const second = skills.discoverSkills(opts);
+            expect(second).toBe(first);
+            expect(spy.mock.calls.filter(call => String(call[0]).includes('.chat-in-one'))).toHaveLength(0);
+        } finally {
+            spy.mockRestore();
+        }
+        writeWorkspaceSkill('two', { name: 'two', description: 'two' }, 'TWO');
+        const rootDir = path.join(workspaceDir, '.chat-in-one', 'skills');
+        const future = new Date(Date.now() + 2000);
+        fs.utimesSync(rootDir, future, future);
+        const third = skills.discoverSkills(opts);
+        expect(third.skills.map(skill => skill.name)).toEqual(['one', 'two']);
+    });
+
     test('AC-2/AC-3 loop：skill 成功写有界 skill-loaded；unknown_skill / skill_not_available / invalid_arguments 返回错误码；全程无审批', async () => {
         writeWorkspaceSkill('review', { name: 'review', description: 'Review code' }, 'FOLLOW-CHECKLIST');
         for (let i = 1; i <= 25; i += 1) {
@@ -430,7 +525,8 @@ describe('v2.5 独立验收 B：工具输出管理', () => {
         expect(spill.readSpill(runId, 'sp-99', { runsDir })).toMatchObject({ ok: false, error: { code: 'invalid_spill_id' } });
         expect(spill.readSpill(runId, '../sp-1', { runsDir })).toMatchObject({ ok: false, error: { code: 'outside_spill_dir' } });
         expect(spill.readSpill(runId, 'C:\\x\\sp-1', { runsDir })).toMatchObject({ ok: false, error: { code: 'outside_spill_dir' } });
-        expect(spill.readSpill(runId, 'sp-2', { runsDir })).toMatchObject({ ok: false, error: { code: 'outside_spill_dir' } });
+        // V25-4: cross-run spill ids are reported as unknown (no existence side channel).
+        expect(spill.readSpill(runId, 'sp-2', { runsDir })).toMatchObject({ ok: false, error: { code: 'invalid_spill_id' } });
         expect(spill.readSpill(runId, 'sp-1', { runsDir, offset: -1 })).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
         expect(spill.readSpill(runId, 'sp-1', { runsDir, limit: 0 })).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
 
@@ -447,6 +543,29 @@ describe('v2.5 独立验收 B：工具输出管理', () => {
         // A spillDir that belongs to another run is refused.
         expect(executeReadSpill({ id: 'sp-2' }, { runId, spillDir: path.join(runsDir, 'spill', otherRunId) }))
             .toMatchObject({ ok: false, error: { code: 'outside_spill_dir' } });
+    });
+
+    // v2.5 修复复验（V25-3/D3）：eof 按已消费码点数计算，含 emoji（代理对）时不再提前为 true。
+    test('复验 V25-3/D3：read_spill 的 eof 在含 emoji 内容下按码点数正确判断', () => {
+        const runId = 'run-emoji00001';
+        const dir = path.join(runsDir, 'spill', runId);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'sp-1.txt'), 'a😀b😀c', 'utf8'); // 5 code points, 7 UTF-16 units
+        const part = spill.readSpill(runId, 'sp-1', { runsDir, offset: 0, limit: 4 });
+        expect(part).toMatchObject({ ok: true, totalChars: 5, eof: false });
+        expect(part.content).toBe('a😀b😀');
+        const rest = spill.readSpill(runId, 'sp-1', { runsDir, offset: 4, limit: 4 });
+        expect(rest).toMatchObject({ ok: true, totalChars: 5, eof: true });
+        expect(rest.content).toBe('c');
+        const whole = spill.readSpill(runId, 'sp-1', { runsDir, offset: 0, limit: 5 });
+        expect(whole).toMatchObject({ ok: true, totalChars: 5, eof: true });
+        expect(whole.content).toBe('a😀b😀c');
+        const past = spill.readSpill(runId, 'sp-1', { runsDir, offset: 9, limit: 2 });
+        expect(past).toMatchObject({ ok: true, eof: true, content: '' });
+        // No lone surrogate in any slice.
+        for (const item of [part, rest, whole, past]) {
+            expect(item.content).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+        }
     });
 
     test('AC-9 剪枝：头 4,096 + 尾 1,024 + 标记、最新一步不剪、配对/tool_call_id 不变、代理对安全、原数组不被修改', () => {
@@ -647,9 +766,15 @@ describe('v2.5 独立验收 B：工具输出管理', () => {
         expect(terminal.data.agentStatus).toBe('completed');
         expect(terminal.data.finalText).toBe('PARENT-DONE');
         // [0]=parent step1, [1]=child step1, [2]=child step2 (after the spill), [3]=parent step2.
+        // 复验 V25-2/D2：spill 之前父/子都不应看到 read_spill schema；spill 后子只多出 1 个；父未 spill 不注入。
+        expect(toolSnapshots[0]).not.toContain('read_spill');
+        expect(toolSnapshots[1]).not.toContain('read_spill');
         const childAfterSpill = toolSnapshots[2];
         expect(childAfterSpill.filter(name => name === 'read_spill')).toHaveLength(1);
         expect(new Set(childAfterSpill).size).toBe(childAfterSpill.length);
+        expect(toolSnapshots[3]).not.toContain('read_spill');
+        // 父 run 的工具列表在子 run spill 后仍保持唯一。
+        expect(new Set(toolSnapshots[3]).size).toBe(toolSnapshots[3].length);
     });
 });
 
@@ -849,6 +974,29 @@ describe('v2.5 独立验收 D：v2.4 遗留清理', () => {
         const uiSource = fs.readFileSync(path.join(srcRoot, 'js', 'agentUi.js'), 'utf8');
         expect(uiSource).toContain('subagentWorkspaceName');
         expect(uiSource).toContain('subagentWorkspaces.get(id)');
+    });
+
+    // v2.5 修复复验（V25-5/V25-7/V25-1）：子审批缓存按 parentRequestId|subagentId 分键；
+    // spill 清理接入 cleanupSpillDir；skills.js 不再有 root.realPath 且条目错误记 skill_entry_error。
+    test('复验 V25-5/V25-7/V25-1 源码接线：缓存分键、cleanupSpillDir 接入、skill_entry_error', () => {
+        const agentSource = fs.readFileSync(path.join(srcRoot, 'js', 'agent.js'), 'utf8');
+        expect(agentSource).toContain('normalizeSubagentParentRequestId');
+        expect(agentSource).toContain("return (parent ? parent + '|' : '') + id;");
+        expect(agentSource).toContain('subagentWorkspaceCacheKey(parentRequestId, subagentId)');
+        const uiSource = fs.readFileSync(path.join(srcRoot, 'js', 'agentUi.js'), 'utf8');
+        expect(uiSource).toContain("parentRequestId + '|' + rawId");
+        const sessionSource = fs.readFileSync(path.join(srcRoot, 'js', 'main', 'agent', 'session.js'), 'utf8');
+        expect(sessionSource).toContain("require('./spill').cleanupSpillDir(runId, this.baseDir)");
+        const skillsSource = fs.readFileSync(path.join(srcRoot, 'js', 'main', 'agent', 'skills.js'), 'utf8');
+        expect(skillsSource).not.toContain('root.realPath');
+        expect(skillsSource).toContain("code: 'skill_entry_error'");
+        expect(skillsSource).toContain('isSameOrInside(rootReal, real)');
+        const loopSource = fs.readFileSync(path.join(srcRoot, 'js', 'main', 'agent', 'loop.js'), 'utf8');
+        expect(loopSource).toContain("code: 'skill_discovery_failed'");
+        expect(loopSource).toContain("code: 'project_skills_loaded'");
+        expect(loopSource).toContain('effectiveToolSchemaTokens');
+        const runtimeSource = fs.readFileSync(path.join(srcRoot, 'js', 'main', 'agent', 'subagents', 'runtime.js'), 'utf8');
+        expect(runtimeSource).toContain("schema.function.name !== 'read_spill'");
     });
 
     test('AC-20 UI 遗留：收起全部 title 提及子 Agent 卡片；ui-v2.4-spec L-02/L-03 口径回写', () => {

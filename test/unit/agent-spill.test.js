@@ -82,7 +82,9 @@ describe('v2.5 B spill: id validation, write, read, cleanup', () => {
         expect(spill.readSpill(RUN, 'sp-2', { runsDir })).toMatchObject({ ok: false, error: { code: 'invalid_spill_id' } });
         fs.mkdirSync(path.join(runsDir, 'spill', OTHER), { recursive: true });
         fs.writeFileSync(path.join(runsDir, 'spill', OTHER, 'sp-9.txt'), 'other-run');
-        expect(spill.readSpill(RUN, 'sp-9', { runsDir })).toMatchObject({ ok: false, error: { code: 'outside_spill_dir' } });
+        // V25-4: a spill id that exists only in another run is reported like an
+        // unknown id (no cross-run existence side channel).
+        expect(spill.readSpill(RUN, 'sp-9', { runsDir })).toMatchObject({ ok: false, error: { code: 'invalid_spill_id' } });
         // a spillDir pointing at another run is rejected as outside scope
         expect(spill.readSpill(RUN, 'sp-2', { spillDir: path.join(runsDir, 'spill', OTHER) })).toMatchObject({ ok: false, error: { code: 'outside_spill_dir' } });
     });
