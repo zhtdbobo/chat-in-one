@@ -11,6 +11,7 @@ const manager = require('./manager');
 const { buildSubagentResult } = require('./result');
 const { createSubagentTools } = require('./tools');
 const { createSkillTool } = require('../tools/skills');
+const spillStore = require('../spill');
 const budgetModule = require('./budget');
 const permissions = require('../permissions');
 const permissionState = require('../permissionState');
@@ -458,6 +459,8 @@ function createDelegationRuntime(host = {}) {
             settings,
             sandboxPolicy: childSandboxPolicy,
             sandboxProjection: childSandbox,
+            runId: childRun.runId,
+            spillDir: (host.runStore && host.runStore.baseDir ? spillStore.spillDirFor(childRun.runId, host.runStore.baseDir) : null) || undefined,
             delegation: childDelegation,
             ...(shared.skillsDirectory ? {
                 skills: {

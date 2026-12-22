@@ -1593,3 +1593,15 @@ body.light-theme {
 .agent-run-record-skill-name { font-weight: 600; }
 .agent-run-record-skill-meta { color: var(--text-muted); }
 .agent-run-record-skill-badge { color: var(--agent-warn); }
+
+/* v2.5 B: tool output management badges + notes */
+.agent-tool-badges { display: inline-flex; align-items: center; gap: 4px; }
+.agent-tool-badge { font-size: 11px; padding: 1px 6px; border: 1px solid var(--border-subtle); border-radius: 999px; }
+.agent-tool-spill-badge { color: var(--agent-info); border-color: var(--agent-info-border); background: var(--agent-info-bg); }
+.agent-tool-pruned-badge { color: var(--agent-warn); border-color: var(--agent-warn-border); background: var(--agent-warn-bg); }
+.agent-tool-repeat-badge { color: var(--agent-neutral); border-color: var(--agent-neutral-border); background: var(--agent-neutral-bg); }
+.agent-tool-spill-info { margin: 6px 0 0; font-size: 12px; color: var(--agent-info); }
+.agent-tool-pruned-note { margin: 6px 0 0; font-size: 12px; color: var(--agent-warn); }
+.agent-tool-repeat-note { margin: 6px 0 0; font-size: 12px; color: var(--text-muted); }
+.agent-tool-spill-id { font-family: monospace; }
+.agent-tool-download-btn { margin-left: 6px; }

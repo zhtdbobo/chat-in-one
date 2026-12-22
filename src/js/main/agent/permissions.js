@@ -13,7 +13,8 @@ const BUILTIN_PERMISSIONS = Object.freeze({
     edit_file: 'ask',
     run_command: 'ask',
     todo_write: 'auto',
-    skill: 'auto'
+    skill: 'auto',
+    read_spill: 'auto'
 });
 
 const BUILTIN_RISKS = Object.freeze({
@@ -25,7 +26,8 @@ const BUILTIN_RISKS = Object.freeze({
     edit_file: 'write',
     run_command: 'command',
     todo_write: 'read',
-    skill: 'read'
+    skill: 'read',
+    read_spill: 'read'
 });
 
 const PATH_TOOLS = new Set(['list_dir', 'read_file', 'grep', 'write_file', 'edit_file']);
@@ -40,7 +42,7 @@ const PATH_TOOLS = new Set(['list_dir', 'read_file', 'grep', 'write_file', 'edit
 // standard: v1 behaviour (readonly auto; write/command ask via broker).
 // full-auto: skip the broker (audit decision auto_full), only for a workspace session.
 const PERMISSION_MODES = Object.freeze(['readonly', 'standard', 'full-auto']);
-const READONLY_ALLOWED_TOOLS = Object.freeze(new Set(['list_dir', 'read_file', 'grep', 'fetch_url', 'todo_write', 'skill']));
+const READONLY_ALLOWED_TOOLS = Object.freeze(new Set(['list_dir', 'read_file', 'grep', 'fetch_url', 'todo_write', 'skill', 'read_spill']));
 const FULL_AUTO_BUILTIN_TOOLS = Object.freeze(new Set(['write_file', 'edit_file', 'run_command']));
 
 // v2.4 B: subagent delegation tools. They are injected through the registry's

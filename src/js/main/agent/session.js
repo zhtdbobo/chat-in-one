@@ -22,7 +22,9 @@ const RECORD_TYPES = new Set([
     // v2.4 A: subagent lifecycle records (written to the parent run only).
     'subagent-start', 'subagent-end',
     // v2.5 A: skill loading record (bounded; absent in old runs is readable).
-    'skill-loaded'
+    'skill-loaded',
+    // v2.5 B: tool output management records.
+    'spill', 'pruned'
 ]);
 const RECOVERABLE_TERMINAL_STATUSES = new Set([
     'completed', 'max_steps', 'cancelled', 'error', 'degraded', 'needs_user', 'interrupted'
@@ -879,6 +881,7 @@ class RunStore {
             const tooOld = entry.updatedAt && now - Number(entry.updatedAt) > maxAgeMs;
             if (!tooMany && !tooOld) return;
             try { fs.unlinkSync(this._runFile(runId)); } catch (_) { /* already missing */ }
+            try { fs.rmSync(path.join(this.baseDir, 'spill', runId), { recursive: true, force: true }); } catch (_) {}
             delete index.runs[runId];
             changed = true;
         });
@@ -899,6 +902,7 @@ class RunStore {
             if (!entry || entry.chatId !== chatId) continue;
             if (this.activeRunIds.has(runId) || entry.status === 'running') continue;
             try { fs.unlinkSync(this._runFile(runId)); } catch (_) { /* already missing */ }
+            try { fs.rmSync(path.join(this.baseDir, 'spill', runId), { recursive: true, force: true }); } catch (_) {}
             delete index.runs[runId];
             removed++;
         }
@@ -912,6 +916,18 @@ class RunStore {
         let removed = 0;
         for (const chatId of Array.isArray(chatIds) ? chatIds : []) removed += this.deleteRunsForChat(chatId);
         return removed;
+    }
+
+    // v2.5 B: delete one run record + its spill directory (if any).
+    deleteRun(runId) {
+        if (!isValidRunId(runId)) return false;
+        try { fs.unlinkSync(this._runFile(runId)); } catch (_) { /* already missing */ }
+        try { fs.rmSync(path.join(this.baseDir, 'spill', runId), { recursive: true, force: true }); } catch (_) {}
+        try {
+            const { index } = this._loadIndexInternal(false);
+            if (index.runs[runId]) { delete index.runs[runId]; this._writeIndex(index); }
+        } catch (_) {}
+        return true;
     }
 
     getRun(runId, options = {}) {
@@ -1270,6 +1286,8 @@ function reconcileAgentRuns() {
     if (result.changed) {
         try { store.set('chats', chats); } catch (error) { console.error('Failed to persist reconciled agent chats:', error.message); }
     }
+    // v2.5 B: optional cleanup of orphan spill dirs (no matching run file).
+    try { require('./spill').cleanupOrphanSpillDirs(); } catch (_) {}
     return result;
 }
 

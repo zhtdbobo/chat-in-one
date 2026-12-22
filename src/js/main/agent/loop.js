@@ -26,6 +26,8 @@ const llmRetry = require('../llm/retry');
 const sandbox = require('./sandbox');
 const subagentsRuntime = require('./subagents/runtime');
 const subagentsTools = require('./subagents/tools');
+const spill = require('./spill');
+const outputPolicy = require('./outputPolicy');
 
 const MAX_TOOL_CALLS_PER_RUN = 200;
 const MAX_STEPS_LIMIT = 50;
@@ -403,6 +405,10 @@ async function runAgentLoop(ctx) {
     stepSummaries = Array.isArray(stepSummaries) ? stepSummaries : [];
     retryNoticeSent = retryNoticeSent instanceof Set ? retryNoticeSent : new Set();
     try {
+        // v2.5 B: one duplicate-call tracker per runAgentLoop invocation (the
+        // parent and each child run own an independent tracker).
+        const repeatCallTracker = new outputPolicy.RepeatCallTracker();
+        let readSpillAvailable = false;
         const emitContextNotices = notices => {
             for (const notice of notices || []) {
                 if (!notice || !notice.code || emittedNoticeCodes.has(notice.code)) continue;
@@ -449,13 +455,62 @@ async function runAgentLoop(ctx) {
             }
             const previewChars = settings.toolOutputPreviewChars || 4000;
             const outputPreview = fullContent.length > previewChars ? fullContent.slice(0, previewChars) + '…' : fullContent;
-            // Truncate long string leaves BEFORE stringify so the model always
-            // receives valid JSON, bounded to toolResultMaxChars.
-            const modelContent = context.serializeToolResultForModel(payload, { maxChars: settings.toolResultMaxChars || 24000 });
             entry.outputChars = fullContent.length;
-            entry.truncated = modelContent.truncated || result.truncated === true;
             entry.outputPreview = outputPreview;
-            entry.modelContent = modelContent.content;
+            // v2.5 B: oversized tool results are spilled to disk first; the
+            // model sees a valid-JSON preview + spillId + read_spill hint.
+            const spillThreshold = Number(settings.toolResultMaxChars) > 0 ? Math.floor(Number(settings.toolResultMaxChars)) : 24000;
+            let spilled = null;
+            if (fullContent.length > spillThreshold) {
+                try {
+                    const spillResult = spill.writeSpill(run.runId, fullContent, { runsDir: runStore.baseDir });
+                    if (spillResult && spillResult.ok) {
+                        spilled = spillResult;
+                        if (!readSpillAvailable) {
+                            try {
+                                const readSpillSchema = buildToolSchemasFor(registry)
+                                    .find(schema => schema && schema.function && schema.function.name === 'read_spill');
+                                if (readSpillSchema) toolSchemas.push(readSpillSchema);
+                                readSpillAvailable = true;
+                            } catch (_) { /* schema becomes available next spill */ }
+                        }
+                        const preview = spill.sliceHeadSafe(fullContent, spill.SPILL_PREVIEW_HEAD_CHARS)
+                            + '…' + spill.sliceTailSafe(fullContent, spill.SPILL_PREVIEW_TAIL_CHARS);
+                        const spillView = {
+                            ok: result.ok === true,
+                            _spilled: true, _modelTruncated: true,
+                            spillId: spillResult.id, totalChars: fullContent.length,
+                            preview,
+                            hint: '完整结果已落盘，可调用 read_spill({id:"' + spillResult.id + '", offset:0, limit:4000}) 分段读取。',
+                            _untrusted: UNTRUSTED_NOTICE,
+                            ...(result.ok === true ? {} : (result.error ? { error: result.error } : {}))
+                        };
+                        entry.modelContent = JSON.stringify(spillView);
+                        entry.truncated = true;
+                        entry.spillId = spillResult.id;
+                        entry.spillChars = fullContent.length;
+                    }
+                } catch (_) { spilled = null; }
+            }
+            if (!spilled) {
+                // Truncate long string leaves BEFORE stringify so the model always
+                // receives valid JSON, bounded to toolResultMaxChars.
+                const modelContent = context.serializeToolResultForModel(payload, { maxChars: settings.toolResultMaxChars || 24000 });
+                entry.truncated = modelContent.truncated || result.truncated === true;
+                entry.modelContent = modelContent.content;
+            }
+            // v2.5 B: duplicate-call reminder (3/5/8 threshold, once each) is
+            // appended to the model-facing content only — never to the stored
+            // content/status/error/decision/failure count.
+            try {
+                const repeat = repeatCallTracker.record(entry.call.name, entry.parsed && entry.parsed.ok ? entry.parsed.args : null);
+                if (repeat) {
+                    entry.modelContent = entry.modelContent + '\n' + repeat.message;
+                    const repeatNotice = { level: 'info', code: 'repeat_tool_call', message: repeat.message, tool: repeat.tool, count: repeat.count };
+                    emitter.emit('agent-notice', repeatNotice);
+                    runStore.appendRecord(run.runId, { type: 'notice', ...repeatNotice });
+                }
+            } catch (_) { /* reminders are best-effort display */ }
             const callId = entry.call.id;
             const error = entry.error;
             emitter.emit('agent-tool-result', {
@@ -466,7 +521,8 @@ async function runAgentLoop(ctx) {
                 outputPreview, truncated: entry.truncated,
                 ...(error ? { error } : {}),
                 ...(result.diff ? { diff: result.diff } : {}),
-                ...(result.exitCode != null ? { exitCode: result.exitCode } : {})
+                ...(result.exitCode != null ? { exitCode: result.exitCode } : {}),
+                ...(spilled ? { spilled: true, spillId: spilled.id, spillChars: fullContent.length } : {})
             });
             runStore.appendRecord(run.runId, {
                 type: 'tool-result', step: entry.step, callId, tool: entry.call.name,
@@ -476,8 +532,16 @@ async function runAgentLoop(ctx) {
                 permissionMode: appliedPermissionMode,
                 durationMs: entry.durationMs, content: fullContent,
                 outputChars: entry.outputChars, truncated: entry.truncated,
-                ...(error ? { error } : {})
+                ...(error ? { error } : {}),
+                ...(spilled ? { spillId: spilled.id, spilled: true, modelChars: entry.modelContent.length } : {})
             });
+            if (spilled) {
+                runStore.appendRecord(run.runId, {
+                    type: 'spill', step: entry.step, callId, spillId: spilled.id,
+                    chars: fullContent.length,
+                    ...(spilled.truncated ? { truncated: true } : {})
+                });
+            }
             // v2.2 M3: todo_write success emits the full snapshot event and a
             // todo-updated run record (display only, no control flow).
             if (entry.call.name === 'todo_write' && result && result.ok === true && Array.isArray(result.items)) {
@@ -548,6 +612,20 @@ async function runAgentLoop(ctx) {
             emitter.emit('agent-step-start', { runId: run.runId, step, maxSteps });
             const stepStartedAt = Date.now();
             runStore.appendRecord(run.runId, { type: 'step-start', step });
+
+            // v2.5 B: deterministic pruning of old (>8KB) tool results before
+            // the context budget is fitted. The latest step is protected; the
+            // message count / tool_call pairing / tool_call_id stay unchanged.
+            const pruned = outputPolicy.pruneOldToolResults(history);
+            if (pruned.count > 0) {
+                history.length = 0;
+                for (const message of pruned.messages) history.push(message);
+                runStore.appendRecord(run.runId, {
+                    type: 'pruned', step, count: pruned.count, freedChars: pruned.freedChars,
+                    ...(Array.isArray(pruned.prunedCallIds) && pruned.prunedCallIds.length
+                        ? { callIds: pruned.prunedCallIds.slice(0, 50) } : {})
+                });
+            }
 
             const fitted = context.fitBudget([{ role: 'system', content: systemContent }, ...history], {
                 contextWindowTokens: validContextWindow,
@@ -1765,7 +1843,13 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         // M3: only tools that can actually trigger an approval (ask / MCP)
         // carry the display-only `purpose` field, keeping the tool-schema token
         // budget unchanged for read-only tools.
-        const toolSchemas = noTools ? [] : buildToolSchemasFor(registry);
+        // v2.5 B: read_spill is registered in the registry from the start (so
+        // its execution definition is always available) but its schema is
+        // withheld until the run actually produces a spill — that keeps the
+        // tool-schema token budget unchanged for runs without spill (and for
+        // tight context-window scenarios).
+        const toolSchemas = noTools ? [] : buildToolSchemasFor(registry)
+            .filter(schema => !schema || !schema.function || schema.function.name !== 'read_spill');
         // PA-A6: duplicate/invalid tool definitions are reported as a notice
         // (MCP namespace collisions), never silently dropped.
         const droppedTools = typeof registry.droppedTools === 'function' ? registry.droppedTools() : [];
@@ -1784,7 +1868,9 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             signal: controller.signal,
             settings,
             sandboxPolicy: runSandboxPolicy,
-            sandboxProjection: runSandbox
+            sandboxProjection: runSandbox,
+            runId: run.runId,
+            spillDir: spill.spillDirFor(run.runId, runStore.baseDir) || undefined
         };
         if (skillsToolAllowed) {
             toolCtx.skills = {

@@ -1123,6 +1123,10 @@ const Agent = {
                 call.outputChars = data.outputChars ?? call.outputChars;
                 call.outputPreview = typeof data.outputPreview === 'string' ? data.outputPreview : '';
                 call.truncated = !!data.truncated;
+                // v2.5 B: spilled tool-result metadata (bounded).
+                call.spilled = data.spilled === true;
+                call.spillId = typeof data.spillId === 'string' ? data.spillId.slice(0, 40) : '';
+                call.spillChars = Number.isFinite(Number(data.spillChars)) ? Number(data.spillChars) : null;
                 call.error = data.error || null;
                 if (data.diff) call.diff = data.diff;
                 if (data.exitCode != null) call.exitCode = data.exitCode;
@@ -1150,6 +1154,16 @@ const Agent = {
                 break;
             case 'agent-notice':
                 agent.notices.push({ level: data.level || 'info', code: data.code || 'notice', message: data.message || '' });
+                if ((data.code === 'repeat_tool_call' || data.code === 'duplicate_tool_call') && data.tool) {
+                    for (let i = agent.toolOrder.length - 1; i >= 0; i -= 1) {
+                        const targetCall = agent.toolCalls[agent.toolOrder[i]];
+                        if (targetCall && targetCall.tool === data.tool) {
+                            targetCall.repeatCount = Number(data.count) || 0;
+                            targetCall.repeatMessage = String(data.message || '').slice(0, 500);
+                            break;
+                        }
+                    }
+                }
                 break;
             case 'agent-todo': {
                 // v2.2 M3: display-only todo snapshot (the full list each time).

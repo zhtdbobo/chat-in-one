@@ -18,7 +18,9 @@ const AGENT_TOOL_META = Object.freeze({
     send_message: { title: '发送消息给子 Agent', icon: 'ph-chat-teardrop-text' },
     interrupt_agent: { title: '停止子 Agent', icon: 'ph-prohibit' },
     // v2.5 A: skills progressive disclosure.
-    skill: { title: '加载技能', icon: 'ph-lightning' }
+    skill: { title: '加载技能', icon: 'ph-lightning' },
+    // v2.5 B: tool output management.
+    read_spill: { title: '读取落盘结果', icon: 'ph-scroll' }
 });
 
 const AGENT_STATUS_LABELS = Object.freeze({
@@ -101,7 +103,9 @@ const AGENT_OPERATION_LABELS = Object.freeze({
     interrupt: '停止子 Agent',
     message: '发送消息给子 Agent',
     // v2.5 A: skills
-    skill: '加载技能'
+    skill: '加载技能',
+    // v2.5 B: tool output management
+    read_spill: '读取落盘结果'
 });
 
 const AGENT_ERROR_COPY = Object.freeze({
@@ -122,7 +126,9 @@ const AGENT_ERROR_COPY = Object.freeze({
     not_executed: '任务已暂停，本工具未执行。',
     tool_call_limit: '工具调用数量超过上限，未执行。',
     unknown_skill: '未找到该技能（可能未安装、未启用或名称有误）。',
-    skill_not_available: '该技能未启用或不允许模型调用。'
+    skill_not_available: '该技能未启用或不允许模型调用。',
+    invalid_spill_id: '未找到该落盘结果（spillId 无效或已清理）。',
+    outside_spill_dir: '不能读取当前运行之外的落盘结果。'
 });
 
 // v2.3 M3 AC-4: Chinese summaries for the unified model-layer error codes.
@@ -1012,6 +1018,12 @@ const AgentUi = {
         if (tool === 'skill') {
             return String(target.name || args.name || '').slice(0, 80);
         }
+        if (tool === 'read_spill') {
+            const id = String(target.id || args.id || '').slice(0, 64);
+            const offset = args.offset != null ? Number(args.offset) : 0;
+            const limit = args.limit != null ? Number(args.limit) : 4000;
+            return id + ((args.offset != null || args.limit != null) ? ' · 第 ' + offset + '–' + (offset + limit) + ' 字符' : '');
+        }
         if (typeof target.relative === 'string' || typeof target.path === 'string') return target.relative || target.path;
         if (typeof target.command === 'string') return target.command.split(/\r?\n/)[0].slice(0, 160);
         if (typeof target.url === 'string') return target.url;
@@ -1696,10 +1708,23 @@ const AgentUi = {
         statusEl.append(statusIcon, statusText);
         const autoBadge = agentUiEl('span', 'agent-tool-auto-badge', '自动执行');
         autoBadge.hidden = true;
+        // v2.5 B: tool output management badges (spill / pruned / repeat).
+        const badgesEl = agentUiEl('span', 'agent-tool-badges');
+        badgesEl.hidden = true;
+        const spillBadge = agentUiEl('span', 'agent-tool-badge agent-tool-spill-badge', '已落盘');
+        spillBadge.dataset.badge = 'spill';
+        spillBadge.hidden = true;
+        const prunedBadge = agentUiEl('span', 'agent-tool-badge agent-tool-pruned-badge', '已裁剪');
+        prunedBadge.dataset.badge = 'pruned';
+        prunedBadge.hidden = true;
+        const repeatBadge = agentUiEl('span', 'agent-tool-badge agent-tool-repeat-badge');
+        repeatBadge.dataset.badge = 'repeat';
+        repeatBadge.hidden = true;
+        badgesEl.append(spillBadge, prunedBadge, repeatBadge);
         const durationEl = agentUiEl('span', 'agent-tool-duration');
         durationEl.hidden = true;
         const caret = agentUiIcon('ph-caret-right', 'agent-tool-caret');
-        summary.append(icon, titleEl, targetEl, autoBadge, statusEl, durationEl, caret);
+        summary.append(icon, titleEl, targetEl, autoBadge, badgesEl, statusEl, durationEl, caret);
 
         const body = agentUiEl('div', 'agent-tool-body');
         const purposeEl = agentUiEl('p', 'agent-tool-purpose');
@@ -1737,12 +1762,27 @@ const AgentUi = {
         const resultNote = agentUiEl('p', 'agent-tool-truncated-note');
         resultNote.dataset.kind = 'result';
         resultNote.hidden = true;
+        const spillInfo = agentUiEl('p', 'agent-tool-spill-info');
+        spillInfo.hidden = true;
+        const spillIdCode = agentUiEl('code', 'agent-tool-spill-id');
+        const spillInfoRest = agentUiEl('span', '', '');
+        spillInfo.append(agentUiIcon('ph-hard-drives'), document.createTextNode('已落盘：spillId '), spillIdCode, spillInfoRest);
+        const prunedNote = agentUiEl('p', 'agent-tool-pruned-note');
+        prunedNote.hidden = true;
+        const repeatNote = agentUiEl('p', 'agent-tool-repeat-note');
+        repeatNote.hidden = true;
         const resultActions = agentUiEl('div', 'agent-tool-result-actions');
         const fullBtn = agentUiEl('button', 'agent-link-btn agent-tool-full-btn', '查看完整结果');
         fullBtn.type = 'button';
         fullBtn.dataset.action = 'load-full-result';
         fullBtn.hidden = true;
         resultActions.appendChild(fullBtn);
+        const downloadBtn = agentUiEl('button', 'agent-link-btn agent-tool-download-btn', '下载');
+        downloadBtn.type = 'button';
+        downloadBtn.hidden = true;
+        downloadBtn.setAttribute('aria-label', '下载完整结果');
+        downloadBtn.title = '下载完整结果';
+        resultActions.appendChild(downloadBtn);
         const fullView = agentUiEl('div', 'agent-tool-full-view');
         fullView.hidden = true;
         const fullPre = agentUiEl('pre', 'agent-tool-pre agent-tool-full-text');
@@ -1759,7 +1799,7 @@ const AgentUi = {
         const fullError = agentUiEl('p', 'agent-tool-full-error');
         fullError.setAttribute('role', 'alert');
         fullError.hidden = true;
-        resultSection.append(resultHead, outputPre, resultNote, resultActions, fullView, fullError);
+        resultSection.append(resultHead, outputPre, resultNote, spillInfo, prunedNote, repeatNote, resultActions, fullView, fullError);
 
         const diffSection = agentUiEl('section', 'agent-tool-section');
         diffSection.dataset.section = 'diff';
@@ -1779,10 +1819,11 @@ const AgentUi = {
         const card = {
             element: details, summary, icon, titleEl, targetEl, statusEl, statusIcon, statusText,
             autoBadge,
+            badgesEl, spillBadge, prunedBadge, repeatBadge,
             durationEl, caret, body, purposeEl, purposeText, commandActionsEl, skillMetaEl, skillBoundaryEl,
             argsSection, argsPre, argsNote,
-            resultSection, exitCodeEl, outputPre, resultNote,
-            fullBtn, fullView, fullPre, fullMeta, fullPrev, fullNext, fullClose, fullError,
+            resultSection, exitCodeEl, outputPre, resultNote, spillInfo, spillIdCode, spillInfoRest, prunedNote, repeatNote,
+            fullBtn, downloadBtn, fullView, fullPre, fullMeta, fullPrev, fullNext, fullClose, fullError,
             diffSection, errorEl, errorText, stateNote,
             runId: options.runId || null,
             callId: call.callId || '',
@@ -2041,6 +2082,50 @@ const AgentUi = {
             card.resultNote.hidden = true;
             agentUiSetText(card.resultNote, '');
         }
+        // v2.5 B: tool output management badges + spill/pruned/repeat notes.
+        const spillId = typeof call.spillId === 'string' ? call.spillId.slice(0, 64) : '';
+        const hasSpill = call.spilled === true || !!spillId;
+        const prunedInfo = call.pruned && typeof call.pruned === 'object' ? call.pruned : null;
+        const hasPruned = !!prunedInfo;
+        const repeatCount = Number.isFinite(Number(call.repeatCount)) && Number(call.repeatCount) >= 1
+            ? Math.floor(Number(call.repeatCount)) : 0;
+        card.element.dataset.spillId = spillId;
+        card.element.dataset.pruned = hasPruned ? 'true' : 'false';
+        card.element.dataset.repeatCount = repeatCount ? String(repeatCount) : '';
+        card.badgesEl.hidden = !(hasSpill || hasPruned || repeatCount);
+        card.spillBadge.hidden = !hasSpill;
+        card.prunedBadge.hidden = !hasPruned;
+        card.repeatBadge.hidden = !repeatCount;
+        if (repeatCount) agentUiSetText(card.repeatBadge, '重复调用 ×' + repeatCount);
+        card.spillInfo.hidden = !hasSpill;
+        if (hasSpill) {
+            agentUiSetText(card.spillIdCode, spillId || '—');
+            const spillChars = Number(call.spillChars);
+            agentUiSetText(card.spillInfoRest,
+                (Number.isFinite(spillChars) && spillChars > 0 ? ' · 共 ' + agentUiFormatNumber(spillChars) + ' 字符' : '')
+                + '；模型可用 read_spill 分段读取。');
+        } else {
+            agentUiSetText(card.spillIdCode, '');
+            agentUiSetText(card.spillInfoRest, '');
+        }
+        card.prunedNote.hidden = !hasPruned;
+        if (hasPruned) {
+            const head = Number(prunedInfo.headChars) > 0 ? agentUiFormatNumber(prunedInfo.headChars) : '4,096';
+            const tail = Number(prunedInfo.tailChars) > 0 ? agentUiFormatNumber(prunedInfo.tailChars) : '1,024';
+            const original = Number(prunedInfo.originalChars) >= 0 ? agentUiFormatNumber(prunedInfo.originalChars) : '—';
+            agentUiSetText(card.prunedNote, '已裁剪：保留头 ' + head + ' + 尾 ' + tail + ' 字符（原 ' + original + ' 字符）。');
+        } else {
+            agentUiSetText(card.prunedNote, '');
+        }
+        card.repeatNote.hidden = !repeatCount;
+        if (repeatCount) {
+            const repeatMessage = typeof call.repeatMessage === 'string' && call.repeatMessage
+                ? call.repeatMessage.slice(0, 500)
+                : '同一工具与参数在窗口内第 ' + repeatCount + ' 次调用，已附重复调用提醒（仅提醒，不拦截）。';
+            agentUiSetText(card.repeatNote, repeatMessage);
+        } else {
+            agentUiSetText(card.repeatNote, '');
+        }
         // Exit code (command tools)
         const hasExitCode = call.exitCode != null;
         card.exitCodeEl.hidden = !hasExitCode;
@@ -2050,8 +2135,11 @@ const AgentUi = {
         }
         // Full result paging button
         const canLoadFull = !!(runId && callId && typeof window !== 'undefined' && window.api && typeof window.api.getAgentToolResult === 'function');
-        const showFullButton = !!(showResult && truncated && canLoadFull && (previewSource || (hasTotal && totalChars > 0)));
+        const showFullButton = !!(showResult && canLoadFull && (truncated || hasSpill || hasPruned) && (previewSource || (hasTotal && totalChars > 0) || hasSpill));
         card.fullBtn.hidden = !showFullButton;
+        card.downloadBtn.hidden = !(showResult && canLoadFull && spillId);
+        card.downloadBtn.disabled = !spillId || typeof window === 'undefined' || !window.api || typeof window.api.exportAgentToolResult !== 'function';
+        card.downloadBtn.title = card.downloadBtn.disabled ? '当前版本不支持下载' : '下载完整结果';
         if (!showFullButton && !card.fullView.hidden) this.closeFullResult(card);
 
         // Diff preview
@@ -3348,6 +3436,9 @@ const AgentUi = {
         // v2.5 A: loaded-skill summaries (skill-loaded records, merged by name).
         const skillsLoaded = [];
         const skillLoadedIndex = new Map();
+        // v2.5 B: output-management records (for the run-record viewer stats).
+        const spillRecords = [];
+        const prunedRecords = [];
         const callIdIndex = new Map();
         const approvalIndex = new Map();
         let runEnd = null;
@@ -3483,6 +3574,26 @@ const AgentUi = {
                     if (record.diff && typeof record.diff === 'object') call.diff = record.diff;
                     break;
                 }
+                case 'spill': {
+                    const call = record.callId != null ? callIdIndex.get(String(record.callId)) : null;
+                    if (call) call.spillRecord = record;
+                    spillRecords.push(record);
+                    break;
+                }
+                case 'pruned': {
+                    prunedRecords.push(record);
+                    for (const id of Array.isArray(record.callIds) ? record.callIds.slice(0, 50) : []) {
+                        const call = callIdIndex.get(String(id));
+                        if (call && !call.prunedRecord) {
+                            call.prunedRecord = {
+                                originalChars: Number(call.result && call.result.outputChars) || 0,
+                                headChars: 4096,
+                                tailChars: 1024
+                            };
+                        }
+                    }
+                    break;
+                }
                 case 'step-end': {
                     const step = ensureStep(record.step);
                     step.endRecord = record;
@@ -3582,7 +3693,7 @@ const AgentUi = {
                     break;
             }
         }
-        return { steps, notices, runEnd, subagents, skillsLoaded };
+        return { steps, notices, runEnd, subagents, skillsLoaded, spillRecords, prunedRecords };
     },
 
     runRecordUsageTotal(records, runEnd) {
@@ -3653,6 +3764,17 @@ const AgentUi = {
             : (result && result.exitCode != null ? result.exitCode : null);
         const args = call.args && typeof call.args === 'object' && !Array.isArray(call.args) ? call.args : null;
         const argsPreview = call.argsPreview || (typeof call.args === 'string' ? call.args : '');
+        const spillId = (result && typeof result.spillId === 'string' && result.spillId)
+            || (call.spillRecord && typeof call.spillRecord.spillId === 'string' ? call.spillRecord.spillId : '');
+        const spillChars = Number.isFinite(Number(result && result.spillChars)) ? Number(result.spillChars)
+            : (call.spillRecord && Number.isFinite(Number(call.spillRecord.chars)) ? Number(call.spillRecord.chars) : null);
+        const prunedInfo = call.prunedRecord && typeof call.prunedRecord === 'object'
+            ? {
+                originalChars: Number(call.prunedRecord.originalChars) || 0,
+                headChars: Number(call.prunedRecord.headChars) || 4096,
+                tailChars: Number(call.prunedRecord.tailChars) || 1024
+            }
+            : ((result && result.pruned && typeof result.pruned === 'object') ? result.pruned : null);
         return {
             callId: call.callId, step: call.step, tool: call.tool, source: call.source || 'builtin',
             title: call.title || '', purpose: call.purpose || '',
@@ -3665,7 +3787,10 @@ const AgentUi = {
             durationMs: result && result.durationMs != null ? result.durationMs : null,
             ...(call.decision ? { decision: call.decision } : {}),
             ...(diff ? { diff } : {}),
-            ...(call.operation ? { operation: call.operation } : {})
+            ...(call.operation ? { operation: call.operation } : {}),
+            ...(spillId ? { spilled: true, spillId, ...(spillChars != null ? { spillChars } : {}) } : {}),
+            ...(prunedInfo ? { pruned: prunedInfo } : {}),
+            ...(call.repeatCount ? { repeatCount: call.repeatCount, ...(call.repeatMessage ? { repeatMessage: call.repeatMessage } : {}) } : {})
         };
     },
 
@@ -3733,6 +3858,13 @@ const AgentUi = {
             const names = data.skillsLoaded.map(item => item.name);
             const shown = names.slice(0, 3).join('、') + (names.length > 3 ? ' 等 ' + names.length + ' 个' : '');
             addOverview('skills', '已加载技能：' + shown);
+        }
+        // v2.5 B: spill / prune totals in the run record overview.
+        const spillTotal = Array.isArray(data.spillRecords) ? data.spillRecords.length : 0;
+        const prunedTotal = Array.isArray(data.prunedRecords)
+            ? data.prunedRecords.reduce((sum, item) => sum + (Number(item && item.count) || 0), 0) : 0;
+        if (spillTotal || prunedTotal) {
+            addOverview('outputStats', '输出管理：已落盘 ' + spillTotal + ' 条 · 已裁剪 ' + prunedTotal + ' 处');
         }
         const usage = this.runRecordUsageTotal(records, runEnd);
         if (usage) {

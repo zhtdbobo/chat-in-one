@@ -657,3 +657,17 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
 
 - 最终快照（清 `ELECTRON_RUN_AS_NODE`）：`npx jest --ci --runInBand` **71 套件 / 996 项**（基线 68/966，+3 套件 +30 项）；`npm run test:subagent` main 9 + crash 1 + verify 1；`test:electron` 73；`test:agent` 48+1+3；`test:stress` 7+1；`test:agent-only` 27；`test:external` 13 —— 全部 exit 0。
 - 详细：`docs/agent-v2.5-a-notes.md`。
+
+---
+
+## 22. v2.5 B 阶段：工具输出管理（2026-12-22，HEAD `70b44ca` + 工作区）
+
+| 文件:用例 | 处置 | 原因 |
+|---|---|---|
+| 新增 `test/unit/agent-spill.test.js`（8 项） | 新增：spillId 校验、write 序号/路径/2MB 截断、read 分段/offset/limit/eof、invalid_spill_id/outside_spill_dir/invalid_arguments、代理对安全、cleanup/orphan、read_spill 工具定义/只读白名单 | v2.5 B（AC-7/8/11） |
+| 新增 `test/unit/agent-output-policy.test.js`（10 项） | 新增：pruneOldToolResults 头4096+尾1024+标记/最新一步保护/配对不变/代理对安全；RepeatCallTracker 3/5/8、排除、LRU、稳定 args | v2.5 B（AC-9/10） |
+| 新增 `test/unit/agent-output-loop.test.js`（3 项） | 新增：真实 handleAgentRequest 大结果落盘 → 模型见 spillId → read_spill 取回；旧结果剪枝；重复调用提醒 notice 不拦截 | v2.5 B（AC-7/9/10） |
+| 新增 `test/unit/agent-output-ui.test.js`（4 项） | 新增：spill/pruned/repeat 徽标/说明、read_spill 卡、spill/pruned 记录与 outputStats、textContent 无 innerHTML | v2.5 B（AC-12） |
+
+- 最终快照（清 `ELECTRON_RUN_AS_NODE`）：`npx jest --ci --runInBand` **75 套件 / 1021 项**（基线 71/996，+4 套件 +25 项）；`npm run test:subagent` main 9 + crash 1 + verify 1；`test:electron` 73；`test:agent` 48+1+3；`test:stress` 7+1；`test:agent-only` 27；`test:external` 13 —— 全部 exit 0。
+- 详细：`docs/agent-v2.5-b-notes.md`。
