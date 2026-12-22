@@ -171,5 +171,10 @@
 - **验证（清 `$env:ELECTRON_RUN_AS_NODE=$null` 后依次执行，全部 exit 0）**：`npx jest --ci --runInBand` → 78 suites / 1091 tests（42.4s；注：验收测试 `test/unit/agent-v2.5-acceptance.test.js` 原有一条「尚无 v2.5.0 发布说明」的观察缺口断言，随发布说明创建改为 `true`，仅此 1 行测试改动，未动 `src/`）；`npm run test:subagent` → main 9 + crash 1 + verify 1；`npm run test:electron` → 73 passed；`npm run test:agent` → main 48 + crash 1 + verify 3；`npm run test:stress` → 7 + 1；`npm run test:agent-only` → 27 checks；`npm run test:external` → 13 checks。
 - **打包**：`npm run dist` 本次直接成功（exit 0，未触发 EBUSY；electron-builder 26.15.3 / Electron 43.2.0 / NSIS x64）；产物见第 3 节；`latest.yml` 的 version/sha512/size 与安装包一致。
 - **Gitee 口径核对**：`src/js/main/updater.js` 只有 gh-proxy.com 镜像的 GitHub generic feed 与 GitHub 官方 provider，无 Gitee 更新通道；README 与 v2.5 发布文档均为「Gitee 只镜像代码与 tag、不建 Release、不传安装包；客户端不从 Gitee 更新」；`.github/workflows/sync-to-gitee.yml` 未改（mirror 镜像代码与 tag，release 只推 tag）。
-- **未执行（留给 Chief）**：未 `git commit`、未 tag、未 push、未创建 GitHub Release、未上传、未打开 FlClash。未改 `src/` 业务逻辑；未动 `release-notes-v1.2.5.md`。
-- **发布还差**：① Chief 提交并推送本轮改动（含 1 行验收测试断言更新）；② 打/推 tag `v2.5.0`；③ 创建 GitHub Release（建议 draft → 上传三件 → Publish）；④ 确认 Gitee 有 tag 且代码已同步（不期待 Release/附件）；⑤ 发布后在已装 v2.4.0 机器验证自动更新（GitHub feed / gh-proxy 镜像，不从 Gitee）与首启人工检查（第 5 节）；⑥ 保留 v2.4.0 安装包与 userData 备份作回滚。
+- **Chief 发布执行（2026-12-22 09:28–09:33）**：
+  - 提交 `9a750db chore(release): v2.5.0 version bump, release notes/checklist, README and AGENTS updates` 并推送 `origin/master`（`aa616b1..9a750db`）；FlClash 推完已关。
+  - tag `v2.5.0` 指向 `9a750db`，已推送 origin（`git ls-remote --tags origin v2.5.0` 确认）。
+  - GitHub Release 已发布：`https://github.com/zhtdbobo/chat-in-one/releases/tag/v2.5.0`（draft 创建 → `gh release upload` 三件 → `--draft=false`；`gh release view` 确认 `isDraft:false`、三件资产齐全：exe 116,148,197 B、blockmap 121,528 B、latest.yml 351 B）。
+  - 本地复核 SHA256：exe `3E960BD4…AE6363`、blockmap `2A3B1160…08FEE15`、latest.yml `357B2116…908D47E`；exe 的 SHA512 与 `latest.yml` 的 sha512 一致。
+  - 工作区干净，仅保留用户原有未跟踪文件 `release-notes-v1.2.5.md`。
+- **发布后待人工验证**：在已装 v2.4.0 的机器验证自动更新（GitHub feed / gh-proxy 镜像，不从 Gitee）与首启；确认 Gitee 已镜像代码与 tag（不期待 Release/附件）；保留 v2.4.0 安装包与 userData 备份作回滚。
