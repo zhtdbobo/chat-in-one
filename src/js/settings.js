@@ -532,6 +532,9 @@ function openSettings() {
     if (typeof initExternalEngineSettings === 'function') {
         void initExternalEngineSettings();
     }
+    if (typeof initSkillsSettings === 'function') {
+        try { initSkillsSettings(); } catch (_) { /* renderer-only settings panel */ }
+    }
 
     renderProvidersSidebar();
     renderProviderDetail();
@@ -1438,6 +1441,27 @@ async function handleSettingsSave(e) {
         }
         const currentAgent = newSettings.agent && typeof newSettings.agent === 'object' ? newSettings.agent : {};
         newSettings.agent = { ...currentAgent, subagents: nextSubagents };
+    }
+    // v2.5 A: skills settings (global switch + per-skill disabled list).
+    const skillsEnabledEl = document.getElementById('skills-enabled');
+    if (skillsEnabledEl) {
+        const currentAgent = newSettings.agent && typeof newSettings.agent === 'object' ? newSettings.agent : {};
+        const currentSkills = currentAgent.skills && typeof currentAgent.skills === 'object' && !Array.isArray(currentAgent.skills)
+            ? currentAgent.skills : { enabled: true, disabled: [] };
+        let disabled = Array.isArray(currentSkills.disabled) ? currentSkills.disabled.slice() : [];
+        const items = typeof document.querySelectorAll === 'function'
+            ? Array.from(document.querySelectorAll('.skill-item[data-skill-name]')) : [];
+        if (items.length) {
+            const nextDisabled = [];
+            for (const item of items) {
+                const name = String(item && item.dataset ? item.dataset.skillName || '' : '');
+                if (!name) continue;
+                const checkbox = item.querySelector ? item.querySelector('.skill-item-enabled') : null;
+                if (checkbox && checkbox.checked === false) nextDisabled.push(name);
+            }
+            disabled = nextDisabled;
+        }
+        newSettings.agent = { ...currentAgent, skills: { enabled: !!skillsEnabledEl.checked, disabled } };
     }
 
     const saveResult = await window.api.saveSettings(newSettings);

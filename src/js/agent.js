@@ -11,7 +11,9 @@ const AGENT_TOOL_NAMES = {
     grep: '搜索', fetch_url: '抓取网页', run_command: '执行命令',
     // v2.4 B: delegation tools
     subagent: '启动子 Agent', list_agents: '列出子 Agent',
-    send_message: '发送消息给子 Agent', interrupt_agent: '停止子 Agent'
+    send_message: '发送消息给子 Agent', interrupt_agent: '停止子 Agent',
+    // v2.5 A: skills
+    skill: '加载技能'
 };
 const AGENT_DEFAULT_WORKSPACE_ID = 'ws-default';
 const AGENT_DEFAULT_WORKSPACE_NAME = '默认工作区';

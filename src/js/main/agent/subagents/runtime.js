@@ -10,6 +10,7 @@
 const manager = require('./manager');
 const { buildSubagentResult } = require('./result');
 const { createSubagentTools } = require('./tools');
+const { createSkillTool } = require('../tools/skills');
 const budgetModule = require('./budget');
 const permissions = require('../permissions');
 const permissionState = require('../permissionState');
@@ -302,10 +303,11 @@ function createDelegationRuntime(host = {}) {
                 return mode === 'full-auto' ? 'standard' : mode;
             };
             const childCanDelegate = subagents.enabled === true && childDepth < maxDepth;
-            const childSystem = context.buildSystemContent({
-                systemPrompt: shared.systemPrompt, agentsMd: shared.agentsMd,
-                subagentGuidance: childCanDelegate
-            });
+        const childSystem = context.buildSystemContent({
+            systemPrompt: shared.systemPrompt, agentsMd: shared.agentsMd,
+            subagentGuidance: childCanDelegate,
+            skillsDirectory: shared.skillsDirectory
+        });
 
             let childDelegation = null;
             // v2.4 D: the child owns its own usage accumulator; child runtime adds
@@ -443,20 +445,27 @@ function createDelegationRuntime(host = {}) {
                 return result;
             };
 
-            const childExtraTools = [
-                ...(Array.isArray(shared.mcpBridgeDefinitions) ? shared.mcpBridgeDefinitions : []),
-                ...(childCanDelegate ? createSubagentTools() : [])
-            ];
+        const childExtraTools = [
+            ...(Array.isArray(shared.mcpBridgeDefinitions) ? shared.mcpBridgeDefinitions : []),
+            ...(childCanDelegate ? createSubagentTools() : []),
+            ...(shared.skillsDirectory ? [createSkillTool()] : [])
+        ];
             const childRegistry = createToolRegistry({ extraTools: childExtraTools });
             childCtx.registry = childRegistry;
-            childCtx.toolCtx = {
-                workspace: childCtx.workspace,
-                signal: node.controller.signal,
-                settings,
-                sandboxPolicy: childSandboxPolicy,
-                sandboxProjection: childSandbox,
-                delegation: childDelegation
-            };
+        childCtx.toolCtx = {
+            workspace: childCtx.workspace,
+            signal: node.controller.signal,
+            settings,
+            sandboxPolicy: childSandboxPolicy,
+            sandboxProjection: childSandbox,
+            delegation: childDelegation,
+            ...(shared.skillsDirectory ? {
+                skills: {
+                    disabled: Array.isArray(shared.skillsDisabled) ? shared.skillsDisabled : [],
+                    options: { workspacePath: workspace ? workspace.path : null }
+                }
+            } : {})
+        };
             const childSchemas = buildToolSchemas(childRegistry);
             childCtx.toolSchemas = childSchemas;
             childCtx.toolSchemaTokens = textBudget.estimateToolSchemas(childSchemas);

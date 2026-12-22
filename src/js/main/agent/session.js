@@ -20,7 +20,9 @@ const RECORD_TYPES = new Set([
     'step-start', 'assistant', 'tool-call', 'tool-start', 'approval-request', 'approval-decision',
     'tool-result', 'step-end', 'notice', 'permission-mode', 'run-end', 'todo-updated', 'retry',
     // v2.4 A: subagent lifecycle records (written to the parent run only).
-    'subagent-start', 'subagent-end'
+    'subagent-start', 'subagent-end',
+    // v2.5 A: skill loading record (bounded; absent in old runs is readable).
+    'skill-loaded'
 ]);
 const RECOVERABLE_TERMINAL_STATUSES = new Set([
     'completed', 'max_steps', 'cancelled', 'error', 'degraded', 'needs_user', 'interrupted'

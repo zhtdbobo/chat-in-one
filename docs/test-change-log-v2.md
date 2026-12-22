@@ -643,3 +643,17 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
 
 - 最终快照（清 `ELECTRON_RUN_AS_NODE`）：`npx jest --ci --runInBand` **68 套件 / 966 项**（基线 68/956，+10）；`npm run test:subagent` main 9 + crash 1 + verify 1；`test:electron` 73；`test:agent` 48+1+3；`test:stress` 7+1；`test:agent-only` 27；`test:external` 13 —— 全部 exit 0。
 - 详细逐项：`docs/agent-v2.4.x-cleanup-notes.md`。
+
+---
+
+## 21. v2.5 A 阶段：Skills 渐进披露（2026-12-22，HEAD `17481f3` + 工作区）
+
+| 文件:用例 | 处置 | 原因 |
+|---|---|---|
+| 新增 `test/unit/agent-skills.test.js`（20 项） | 新增：frontmatter 合法/非法、发现优先级 4 级、目录/扁平两种形态、非法忽略 + errors、符号链接逃逸、目录段格式与 50 条/8KB、loadSkill 成功/错误/截断/资源、skill 工具定义、缓存 mtime 失效、settings 归一化、listSkillsForIpc、skill-loaded 记录 | v2.5 A（AC-1..AC-6） |
+| 新增 `test/unit/agent-skills-loop.test.js`（3 项） | 新增：真实 handleAgentRequest 注入技能目录 → 模型调用 skill → 正文返回 → skill-loaded 记录；skills.enabled=false/disabled 清单不注入；noTools/外部 backend 不注入 | v2.5 A loop 集成 |
+| 新增 `test/unit/agent-skills-ui.test.js`（7 项） | 新增：设置页技能列表/来源徽标/全局开关禁用/刷新/空态/无效定义/旧搭子；skill 工具卡与 skill-loaded 记录查看器；handleSettingsSave 写 agent.skills | v2.5 A 渲染器 |
+| `test/unit/agent-m3-acceptance.test.js` | 契约更新：`exposed.agent` 精确断言补 `skills:{enabled:true,disabled:[]}`（2 处） | 新增 skills 投影字段 |
+
+- 最终快照（清 `ELECTRON_RUN_AS_NODE`）：`npx jest --ci --runInBand` **71 套件 / 996 项**（基线 68/966，+3 套件 +30 项）；`npm run test:subagent` main 9 + crash 1 + verify 1；`test:electron` 73；`test:agent` 48+1+3；`test:stress` 7+1；`test:agent-only` 27；`test:external` 13 —— 全部 exit 0。
+- 详细：`docs/agent-v2.5-a-notes.md`。

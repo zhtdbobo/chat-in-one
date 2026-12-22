@@ -201,6 +201,9 @@ function deriveTarget(definition, parsed, prepared) {
             operation: 'subagent'
         };
     }
+    if (definition?.name === 'skill') {
+        return { name: typeof args.name === 'string' ? args.name : '', operation: 'skill' };
+    }
     if (definition?.name === 'run_command' || typeof args.command === 'string') {
         return { command: String(args.command || ''), cwdRelative: typeof args.cwd === 'string' ? args.cwd : '.' };
     }
@@ -494,6 +497,22 @@ async function runAgentLoop(ctx) {
                     type: 'todo-updated', step: entry.step, items: todoItems,
                     ...(todoExplanation ? { explanation: todoExplanation } : {})
                 });
+            }
+            // v2.5 A: a successful skill load writes a bounded skill-loaded
+            // record (name ≤48, chars number, truncated boolean, resources ≤20).
+            if (entry.call.name === 'skill' && result && result.ok === true) {
+                const skillName = String(result.name || '').slice(0, 48);
+                if (skillName) {
+                    const skillResources = Array.isArray(result.resources)
+                        ? result.resources.slice(0, 20).map(item => String(item).slice(0, 120)) : [];
+                    runStore.appendRecord(run.runId, {
+                        type: 'skill-loaded', step: entry.step, callId,
+                        name: skillName,
+                        chars: Number.isFinite(Number(result.chars)) ? Number(result.chars) : 0,
+                        truncated: result.truncated === true,
+                        ...(skillResources.length ? { resources: skillResources } : {})
+                    });
+                }
             }
         };
 
@@ -1609,13 +1628,57 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             }
         });
 
+        // v2.5 A: skills directory is only built for builtin runs with tools
+        // enabled and the skills switch on; no skills -> no directory section
+        // (output stays byte-for-byte identical to v2.4.0).
+        const builtinBackend = data.backend == null || data.backend === '' || data.backend === 'builtin';
+        const skillsSettings = settings.skills && typeof settings.skills === 'object'
+            ? settings.skills
+            : { enabled: true, disabled: [] };
+        const skillsAllowed = skillsSettings.enabled !== false && !noTools && builtinBackend;
+        let skillDiscovery = null;
+        let skillsDirectoryText = '';
+        if (skillsAllowed) {
+            try {
+                const skillsModule = require('./skills');
+                skillDiscovery = skillsModule.discoverSkills({
+                    workspacePath: workspace ? workspace.path : null,
+                    disabled: Array.isArray(skillsSettings.disabled) ? skillsSettings.disabled : []
+                });
+                const directory = skillsModule.buildSkillsDirectory(skillDiscovery.skills, {
+                    disabled: Array.isArray(skillsSettings.disabled) ? skillsSettings.disabled : []
+                });
+                skillsDirectoryText = directory.text || '';
+                for (const item of (skillDiscovery.errors || []).slice(0, 20)) {
+                    const label = item.name || (item.path ? String(item.path).split(/[\\/]/).pop() : '未知技能');
+                    const notice = {
+                        level: 'warn', code: 'skill_invalid',
+                        message: '已忽略无效的技能定义：' + label + '（' + (item.message || item.code || '无效') + '）'
+                    };
+                    emitter.emit('agent-notice', notice);
+                    runStore.appendRecord(run.runId, { type: 'notice', ...notice });
+                }
+                if (directory.truncated) {
+                    const notice = {
+                        level: 'info', code: 'skills_directory_truncated',
+                        message: '技能目录超过 50 条或 8KB 上限，已截断，其余 ' + directory.omitted + ' 个技能未列出。'
+                    };
+                    emitter.emit('agent-notice', notice);
+                    runStore.appendRecord(run.runId, { type: 'notice', ...notice });
+                }
+            } catch (error) {
+                skillDiscovery = null;
+                skillsDirectoryText = '';
+            }
+        }
+        const skillsToolAllowed = skillsAllowed && !!skillsDirectoryText;
         // v2.4 B (AC-5): delegation tools are injected only when the feature is
         // enabled, the run is a builtin run below the depth limit and tools are
         // offered. Default (disabled) leaves every existing tool list unchanged.
-        const delegationAllowed = subagentsEnabled && !noTools && (data.backend == null || data.backend === '' || data.backend === 'builtin');
+        const delegationAllowed = subagentsEnabled && !noTools && builtinBackend;
         // noTools (workspaceSkipped "仅对话") -> no tool schemas and no Agent guidance.
         const systemContent = noTools ? String(systemPrompt ?? '')
-            : context.buildSystemContent({ systemPrompt, agentsMd, subagentGuidance: delegationAllowed });
+            : context.buildSystemContent({ systemPrompt, agentsMd, subagentGuidance: delegationAllowed, skillsDirectory: skillsDirectoryText });
         // A4: MCP servers selected for this chat (chat.mcpServerIds) enter the
         // Agent loop as namespaced tools with default ask permission. One
         // session is created here and reused for every step, closed in finally.
@@ -1695,7 +1758,8 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         const registry = createToolRegistry({
             extraTools: [
                 ...mcpBridgeDefinitions,
-                ...(delegationAllowed ? subagentsTools.createSubagentTools() : [])
+                ...(delegationAllowed ? subagentsTools.createSubagentTools() : []),
+                ...(skillsToolAllowed ? [require('./tools/skills').createSkillTool()] : [])
             ]
         });
         // M3: only tools that can actually trigger an approval (ask / MCP)
@@ -1722,6 +1786,12 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             sandboxPolicy: runSandboxPolicy,
             sandboxProjection: runSandbox
         };
+        if (skillsToolAllowed) {
+            toolCtx.skills = {
+                disabled: Array.isArray(skillsSettings.disabled) ? skillsSettings.disabled : [],
+                options: { workspacePath: workspace ? workspace.path : null }
+            };
+        }
         const maxResultChars = settings.toolResultMaxChars || 24000;
         // v2.4 B: the delegation runtime shares the parent's credentials, model,
         // MCP definitions, broker and workspace; child runs use the same
@@ -1762,7 +1832,8 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                     max_tokens, maxTokenParameter, resolvedModelInfo, modelEchoReasoning,
                     reasoningEffort, validContextWindow, explicitMaxTokens, maxResultChars,
                     modelSupportStore, endpoint, apiKey: resolvedApiKey, mcpBridgeDefinitions,
-                    rootRequestId: requestId, usageTotal, budgetPool: parentBudgetPool
+                    rootRequestId: requestId, usageTotal, budgetPool: parentBudgetPool,
+                    skillsDirectory: skillsDirectoryText, skillsDisabled: Array.isArray(skillsSettings.disabled) ? skillsSettings.disabled : []
                 },
                 buildToolSchemas: buildToolSchemasFor,
                 runChildLoop: runAgentLoop

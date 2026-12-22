@@ -30,7 +30,10 @@ const DEFAULT_AGENT_SETTINGS = Object.freeze({
         // v2.4.x cleanup (O1 / AC-19): per-root cumulative subagent cap
         // (arch §5.1: default 4, range 1–8).
         maxSubagentsPerRun: 4
-    })
+    }),
+    // v2.5 A: Skills progressive disclosure. Enabled by default; disabled is
+    // a per-skill opt-out list (kebab-case names, ≤200 entries, ≤48 chars).
+    skills: Object.freeze({ enabled: true, disabled: Object.freeze([]) })
 });
 
 // v2.4 A: normalized subagent settings (clamped to the documented ranges).
@@ -45,6 +48,26 @@ function normalizeSubagentSettings(raw) {
         subagentToolCallBudget: clampNumber(source.subagentToolCallBudget, 1, 200, defaults.subagentToolCallBudget),
         maxSubagentsPerRun: clampNumber(source.maxSubagentsPerRun, 1, 8, defaults.maxSubagentsPerRun)
     };
+}
+
+const SKILL_SETTINGS_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+function normalizeSkillsSettings(raw) {
+    const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const enabled = typeof source.enabled === 'boolean' ? source.enabled : true;
+    const list = Array.isArray(source.disabled) ? source.disabled : [];
+    const disabled = [];
+    const seen = new Set();
+    for (const item of list) {
+        if (typeof item !== 'string') continue;
+        const name = item.trim();
+        if (!name || name.length > 48 || !SKILL_SETTINGS_NAME_PATTERN.test(name)) continue;
+        if (seen.has(name)) continue;
+        seen.add(name);
+        disabled.push(name);
+        if (disabled.length >= 200) break;
+    }
+    return { enabled, disabled };
 }
 
 function clampNumber(value, min, max, fallback) {
@@ -66,6 +89,7 @@ function normalizeAgentSettings(raw) {
     merged.allowPrivateNetworkFetch = merged.allowPrivateNetworkFetch === true;
     merged.llmRetryMax = clampNumber(merged.llmRetryMax, 0, 5, DEFAULT_AGENT_SETTINGS.llmRetryMax);
     merged.subagents = normalizeSubagentSettings(merged.subagents);
+    merged.skills = normalizeSkillsSettings(merged.skills);
     // v2.1.1: mcpToolPolicy dead field cleanup (never read; removed from the schema).
     delete merged.mcpToolPolicy;
     return merged;
@@ -492,6 +516,7 @@ module.exports = {
     DEFAULT_AGENT_SETTINGS,
     normalizeAgentSettings,
     normalizeSubagentSettings,
+    normalizeSkillsSettings,
     getAgentSettings,
     DEFAULT_EXTERNAL_ENGINES,
     defaultExternalEngines,

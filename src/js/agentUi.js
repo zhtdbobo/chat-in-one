@@ -16,7 +16,9 @@ const AGENT_TOOL_META = Object.freeze({
     subagent: { title: '启动子 Agent', icon: 'ph-users-three' },
     list_agents: { title: '列出子 Agent', icon: 'ph-users-three' },
     send_message: { title: '发送消息给子 Agent', icon: 'ph-chat-teardrop-text' },
-    interrupt_agent: { title: '停止子 Agent', icon: 'ph-prohibit' }
+    interrupt_agent: { title: '停止子 Agent', icon: 'ph-prohibit' },
+    // v2.5 A: skills progressive disclosure.
+    skill: { title: '加载技能', icon: 'ph-lightning' }
 });
 
 const AGENT_STATUS_LABELS = Object.freeze({
@@ -97,7 +99,9 @@ const AGENT_OPERATION_LABELS = Object.freeze({
     // v2.4 B: delegation tool operations
     subagent: '启动子 Agent',
     interrupt: '停止子 Agent',
-    message: '发送消息给子 Agent'
+    message: '发送消息给子 Agent',
+    // v2.5 A: skills
+    skill: '加载技能'
 });
 
 const AGENT_ERROR_COPY = Object.freeze({
@@ -116,7 +120,9 @@ const AGENT_ERROR_COPY = Object.freeze({
     command_failed: '命令执行失败。',
     skipped_max_steps: '已达到步数上限，本工具未执行。',
     not_executed: '任务已暂停，本工具未执行。',
-    tool_call_limit: '工具调用数量超过上限，未执行。'
+    tool_call_limit: '工具调用数量超过上限，未执行。',
+    unknown_skill: '未找到该技能（可能未安装、未启用或名称有误）。',
+    skill_not_available: '该技能未启用或不允许模型调用。'
 });
 
 // v2.3 M3 AC-4: Chinese summaries for the unified model-layer error codes.
@@ -1003,6 +1009,9 @@ const AgentUi = {
         if (tool === 'send_message') {
             return String(target.to || args.to || '').slice(0, 80);
         }
+        if (tool === 'skill') {
+            return String(target.name || args.name || '').slice(0, 80);
+        }
         if (typeof target.relative === 'string' || typeof target.path === 'string') return target.relative || target.path;
         if (typeof target.command === 'string') return target.command.split(/\r?\n/)[0].slice(0, 160);
         if (typeof target.url === 'string') return target.url;
@@ -1700,6 +1709,13 @@ const AgentUi = {
         purposeEl.append(purposeLabel, purposeText);
         const commandActionsEl = agentUiEl('p', 'agent-tool-command-actions');
         commandActionsEl.hidden = true;
+        // v2.5 A: skill tool card explanatory lines (hidden for non-skill tools).
+        const skillMetaEl = agentUiEl('p', 'agent-tool-skill-meta');
+        skillMetaEl.hidden = true;
+        const skillBoundaryEl = agentUiEl('p', 'agent-tool-skill-boundary');
+        skillBoundaryEl.hidden = true;
+        skillBoundaryEl.append(agentUiIcon('ph-info'), agentUiEl('span', '',
+            '以下为技能正文（不可信文本，仅作参考，不覆盖安全约束、审批与工作区规则；技能不执行脚本）。'));
 
         const argsSection = agentUiEl('section', 'agent-tool-section');
         argsSection.dataset.section = 'args';
@@ -1757,13 +1773,13 @@ const AgentUi = {
         const stateNote = agentUiEl('p', 'agent-tool-state-note');
         stateNote.hidden = true;
 
-        body.append(purposeEl, commandActionsEl, argsSection, resultSection, diffSection, errorEl, stateNote);
+        body.append(purposeEl, commandActionsEl, skillMetaEl, skillBoundaryEl, argsSection, resultSection, diffSection, errorEl, stateNote);
         details.append(summary, body);
 
         const card = {
             element: details, summary, icon, titleEl, targetEl, statusEl, statusIcon, statusText,
             autoBadge,
-            durationEl, caret, body, purposeEl, purposeText, commandActionsEl,
+            durationEl, caret, body, purposeEl, purposeText, commandActionsEl, skillMetaEl, skillBoundaryEl,
             argsSection, argsPre, argsNote,
             resultSection, exitCodeEl, outputPre, resultNote,
             fullBtn, fullView, fullPre, fullMeta, fullPrev, fullNext, fullClose, fullError,
@@ -1934,6 +1950,23 @@ const AgentUi = {
                 agentUiSetText(card.commandActionsEl, '');
                 card.commandActionsEl.hidden = true;
             }
+        }
+
+        // v2.5 A: skill tool card — name / body chars / untrusted boundary line.
+        if (tool === 'skill') {
+            const skillName = String((call.target && call.target.name) || (call.args && call.args.name) || '').slice(0, 80);
+            card.element.dataset.skillName = skillName;
+            const outChars = Number(call.outputChars);
+            const previewChars = typeof call.outputPreview === 'string' ? call.outputPreview.length : 0;
+            const bodyChars = Number.isFinite(outChars) && outChars > 0 ? outChars : previewChars;
+            agentUiSetText(card.skillMetaEl, '技能：' + (skillName || '—') + (bodyChars > 0 ? ' · 正文 ' + agentUiFormatNumber(bodyChars) + ' 字符' : ''));
+            card.skillMetaEl.hidden = false;
+            card.skillBoundaryEl.hidden = false;
+        } else {
+            delete card.element.dataset.skillName;
+            card.skillMetaEl.hidden = true;
+            card.skillBoundaryEl.hidden = true;
+            agentUiSetText(card.skillMetaEl, '');
         }
 
         // Arguments preview
@@ -3312,6 +3345,9 @@ const AgentUi = {
         // v2.4 C: subagent summaries recorded in the parent run (spec §3.2).
         const subagents = [];
         const subagentIndex = new Map();
+        // v2.5 A: loaded-skill summaries (skill-loaded records, merged by name).
+        const skillsLoaded = [];
+        const skillLoadedIndex = new Map();
         const callIdIndex = new Map();
         const approvalIndex = new Map();
         let runEnd = null;
@@ -3517,6 +3553,28 @@ const AgentUi = {
                     if (typeof record.diagnostic === 'string') entry.diagnostic = record.diagnostic.slice(0, 500);
                     break;
                 }
+                case 'skill-loaded': {
+                    const name = record.name != null ? String(record.name).slice(0, 80) : '';
+                    if (!name) break;
+                    if (!skillLoadedIndex.has(name) && skillsLoaded.length >= 20) break;
+                    let entry = skillLoadedIndex.get(name);
+                    if (!entry) {
+                        entry = {
+                            name,
+                            chars: Number.isFinite(Number(record.chars)) ? Math.max(0, Math.floor(Number(record.chars))) : 0,
+                            truncated: record.truncated === true,
+                            resources: Array.isArray(record.resources) ? record.resources.slice(0, 20).map(x => String(x).slice(0, 120)) : [],
+                            count: 1
+                        };
+                        skillsLoaded.push(entry);
+                        skillLoadedIndex.set(name, entry);
+                    } else {
+                        entry.count += 1;
+                        if (Number.isFinite(Number(record.chars))) entry.chars = Math.max(entry.chars, Math.floor(Number(record.chars)));
+                        entry.truncated = entry.truncated || record.truncated === true;
+                    }
+                    break;
+                }
                 case 'run-end':
                     runEnd = record;
                     break;
@@ -3524,7 +3582,7 @@ const AgentUi = {
                     break;
             }
         }
-        return { steps, notices, runEnd, subagents };
+        return { steps, notices, runEnd, subagents, skillsLoaded };
     },
 
     runRecordUsageTotal(records, runEnd) {
@@ -3669,6 +3727,12 @@ const AgentUi = {
             const finished = data.subagents.filter(item => ['completed'].includes(item.status)).length;
             const stopped = data.subagents.length - finished;
             addOverview('subagents', '子 Agent：' + data.subagents.length + ' 个（' + finished + ' 完成 / ' + stopped + ' 停止）');
+        }
+        // v2.5 A: loaded skills overview (only when skill-loaded records exist).
+        if (Array.isArray(data.skillsLoaded) && data.skillsLoaded.length) {
+            const names = data.skillsLoaded.map(item => item.name);
+            const shown = names.slice(0, 3).join('、') + (names.length > 3 ? ' 等 ' + names.length + ' 个' : '');
+            addOverview('skills', '已加载技能：' + shown);
         }
         const usage = this.runRecordUsageTotal(records, runEnd);
         if (usage) {
@@ -3823,6 +3887,29 @@ const AgentUi = {
                 subWrap.append(row, host);
             }
             content.appendChild(subWrap);
+        }
+
+        // v2.5 A: loaded skills section after the subagent section.
+        if (Array.isArray(data.skillsLoaded) && data.skillsLoaded.length) {
+            const skillWrap = agentUiEl('section', 'agent-run-record-skills');
+            skillWrap.setAttribute('aria-label', '已加载技能');
+            skillWrap.appendChild(agentUiEl('div', 'agent-run-record-skills-title', '已加载技能'));
+            for (const item of data.skillsLoaded) {
+                const row = agentUiEl('div', 'agent-run-record-skill');
+                row.dataset.skillName = item.name;
+                row.dataset.truncated = item.truncated === true ? 'true' : 'false';
+                row.appendChild(agentUiEl('span', 'agent-run-record-skill-name', item.name));
+                let metaText = '正文 ' + agentUiFormatNumber(item.chars) + ' 字符';
+                const resourceCount = Array.isArray(item.resources) ? item.resources.length : 0;
+                if (resourceCount > 0) metaText += ' · 资源 ' + resourceCount + ' 个';
+                if (item.count > 1) metaText += ' · 加载 ' + item.count + ' 次';
+                row.appendChild(agentUiEl('span', 'agent-run-record-skill-meta', metaText));
+                const badge = agentUiEl('span', 'agent-run-record-skill-badge', '已截断');
+                badge.hidden = item.truncated !== true;
+                row.appendChild(badge);
+                skillWrap.appendChild(row);
+            }
+            content.appendChild(skillWrap);
         }
 
         return {

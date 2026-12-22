@@ -268,12 +268,17 @@ function setupIpcHandlers() {
             const subagents = typeof normalizeSubagentSettings === 'function'
                 ? normalizeSubagentSettings(settings.agent.subagents)
                 : { enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60, maxSubagentsPerRun: 4 };
+            const normalizeSkillsSettings = require('./store').normalizeSkillsSettings;
+            const skills = typeof normalizeSkillsSettings === 'function'
+                ? normalizeSkillsSettings(settings.agent.skills)
+                : { enabled: true, disabled: [] };
             settings.agent = {
                 version: 1,
                 maxSteps: settings.agent.maxSteps,
                 // v2.3 M1: step-level retry budget (0–5) is renderer-editable.
                 llmRetryMax: settings.agent.llmRetryMax,
-                subagents
+                subagents,
+                skills
             };
         }
         // v2.2 M1: external engine settings are projected — the executable path
@@ -382,11 +387,21 @@ function setupIpcHandlers() {
             const nextSubagents = requestedSubagents && typeof normalizeSubagentSettings === 'function'
                 ? normalizeSubagentSettings({ ...storedSubagents, ...requestedSubagents })
                 : storedSubagents;
+            const normalizeSkillsSettings = require('./store').normalizeSkillsSettings;
+            const storedSkills = typeof normalizeSkillsSettings === 'function'
+                ? normalizeSkillsSettings(base.skills)
+                : { enabled: true, disabled: [] };
+            const requestedSkills = requested.skills && typeof requested.skills === 'object' && !Array.isArray(requested.skills)
+                ? requested.skills : null;
+            const nextSkills = requestedSkills && typeof normalizeSkillsSettings === 'function'
+                ? normalizeSkillsSettings({ ...storedSkills, ...requestedSkills })
+                : storedSkills;
             newSettings.agent = {
                 ...base,
                 maxSteps: Number.isFinite(maxStepsValue) ? Math.min(50, Math.max(1, Math.round(maxStepsValue))) : 20,
                 llmRetryMax: Number.isFinite(retryMaxValue) ? Math.min(5, Math.max(0, Math.round(retryMaxValue))) : 2,
-                subagents: nextSubagents
+                subagents: nextSubagents,
+                skills: nextSkills
             };
         }
         // PA-B5 / PB-A4: the MCP server list is main-process owned. A renderer
@@ -749,6 +764,57 @@ function setupIpcHandlers() {
             return { ok: true };
         } catch (error) {
             return { ok: false, code: 'error', error: error?.message || '打开文件夹失败' };
+        }
+    });
+
+    // ------------------------------------------------------------------
+    // v2.5 A: skills discovery / enablement (all handleTrusted). The
+    // renderer only passes a workspaceId (main-process resolves the path)
+    // and a kebab-case skill name; never a filesystem path.
+    // ------------------------------------------------------------------
+    const skillsListResult = (payload = {}) => {
+        try {
+            const skills = require('./agent/skills');
+            let workspacePath = null;
+            const workspaceId = typeof payload?.workspaceId === 'string' ? payload.workspaceId : '';
+            if (workspaceId) {
+                const resolved = require('./agent/workspaces').resolveWorkspace(workspaceId);
+                if (!resolved || resolved.error) {
+                    return { ok: false, code: 'invalid_workspace', error: (resolved && resolved.error) || '工作区不存在', skills: [], roots: [], errors: [] };
+                }
+                workspacePath = resolved.workspace.path;
+            }
+            const settings = require('./store').getAgentSettings();
+            const skillsSetting = settings.skills && typeof settings.skills === 'object' ? settings.skills : { enabled: true, disabled: [] };
+            const result = skills.listSkillsForIpc({ workspacePath, disabled: skillsSetting.disabled || [] });
+            return { ok: true, enabled: skillsSetting.enabled !== false, ...result };
+        } catch (error) {
+            return { ok: false, error: error?.message || String(error), skills: [], roots: [], errors: [] };
+        }
+    };
+    handleTrusted('list-agent-skills', (event, payload = {}) => skillsListResult(payload));
+    handleTrusted('refresh-agent-skills', (event, payload = {}) => {
+        try { require('./agent/skills').refreshSkillCache(); } catch (_) {}
+        return skillsListResult(payload);
+    });
+    handleTrusted('set-agent-skill-enabled', (event, payload = {}) => {
+        try {
+            const skills = require('./agent/skills');
+            const name = typeof payload?.name === 'string' ? payload.name.trim() : '';
+            if (!name || !skills.isValidSkillName(name)) return { ok: false, code: 'invalid_arguments', error: '技能名称无效' };
+            const enabled = payload?.enabled === true;
+            const store = getStore();
+            const settings = store.get('settings') || {};
+            const agent = settings.agent && typeof settings.agent === 'object' ? settings.agent : {};
+            const normalizeSkillsSettings = require('./store').normalizeSkillsSettings;
+            const current = normalizeSkillsSettings(agent.skills);
+            const nextDisabled = new Set(Array.isArray(current.disabled) ? current.disabled : []);
+            if (enabled) nextDisabled.delete(name); else nextDisabled.add(name);
+            const nextSkills = normalizeSkillsSettings({ ...current, disabled: Array.from(nextDisabled) });
+            store.set('settings', { ...settings, agent: { ...agent, skills: nextSkills } });
+            return { ok: true, enabled };
+        } catch (error) {
+            return { ok: false, error: error?.message || String(error) };
         }
     });
 
