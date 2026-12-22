@@ -671,3 +671,15 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
 
 - 最终快照（清 `ELECTRON_RUN_AS_NODE`）：`npx jest --ci --runInBand` **75 套件 / 1021 项**（基线 71/996，+4 套件 +25 项）；`npm run test:subagent` main 9 + crash 1 + verify 1；`test:electron` 73；`test:agent` 48+1+3；`test:stress` 7+1；`test:agent-only` 27；`test:external` 13 —— 全部 exit 0。
 - 详细：`docs/agent-v2.5-b-notes.md`。
+
+---
+
+## 23. v2.5 C 阶段：上下文压力可视化（2026-12-22，HEAD `932d953` + 工作区）
+
+| 文件:用例 | 处置 | 原因 |
+|---|---|---|
+| 新增 `test/unit/agent-context-budget.test.js`（23 项） | 新增：`buildContextBudget` 字段/取整/clamp/未知窗口/remaining/actions 合并/prune_old（4）；AC-17 同输入 24 组快照对比（messages sha256/长度/角色/trimmed/skipped/estimatedTokens/limitTokens/notices 与 v2.4.0 一致，仅新增 actions/oldResultsTrimmed）+ 7 种动作统计 + 不修改输入（3）；真实 `handleAgentRequest` 限频（首步/percent≥2/actions 变化才发）、`context-budget` 记录、85%/98% notice 每 run 一次、未知窗口不警告、prune/spill 计数（5）；`Agent.statusText`/`handleEvent`（2）；`AgentUi.renderAgentStatus` 上下文段与 data-level（2）；运行详情上下文区块（指标/警告/动作/未知窗口/旧 run 不显示/仅 spill-pruned/外部 Codex/DSH 口径/50 条上限）（7） | v2.5 C（AC-14..AC-17） |
+| 新增 `test/fixtures/agent-fitbudget-scenarios.js`、`test/fixtures/agent-fitbudget-v2.4.0.json` | 新增：AC-17 对比输入与从 HEAD `932d953`（修改前）代码路径捕获的 `fitBudget` 输出快照（24 组） | v2.5 C AC-17 |
+
+- 最终快照（清 `ELECTRON_RUN_AS_NODE`）：`npx jest --ci --runInBand` **76 套件 / 1044 项**（基线 75/1021，+1 套件 +23 项）；`npm run test:subagent` main 9 + crash 1 + verify 1；`test:electron` 73；`test:agent` 48+1+3；`test:stress` 7+1；`test:agent-only` 27；`test:external` 13 —— 全部 exit 0。
+- 详细：`docs/agent-v2.5-c-notes.md`。

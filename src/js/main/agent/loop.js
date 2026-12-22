@@ -28,6 +28,7 @@ const subagentsRuntime = require('./subagents/runtime');
 const subagentsTools = require('./subagents/tools');
 const spill = require('./spill');
 const outputPolicy = require('./outputPolicy');
+const contextBudget = require('./contextBudget');
 
 const MAX_TOOL_CALLS_PER_RUN = 200;
 const MAX_STEPS_LIMIT = 50;
@@ -409,6 +410,8 @@ async function runAgentLoop(ctx) {
         // parent and each child run own an independent tracker).
         const repeatCallTracker = new outputPolicy.RepeatCallTracker();
         let readSpillAvailable = false;
+        // v2.5 C: per-run context-pressure counters + rate-limit snapshot.
+        const contextBudgetState = { prunedCount: 0, spilledCount: 0, lastEmitted: null };
         const emitContextNotices = notices => {
             for (const notice of notices || []) {
                 if (!notice || !notice.code || emittedNoticeCodes.has(notice.code)) continue;
@@ -466,6 +469,7 @@ async function runAgentLoop(ctx) {
                     const spillResult = spill.writeSpill(run.runId, fullContent, { runsDir: runStore.baseDir });
                     if (spillResult && spillResult.ok) {
                         spilled = spillResult;
+                        contextBudgetState.spilledCount += 1;
                         if (!readSpillAvailable) {
                             try {
                                 const readSpillSchema = buildToolSchemasFor(registry)
@@ -618,6 +622,7 @@ async function runAgentLoop(ctx) {
             // message count / tool_call pairing / tool_call_id stay unchanged.
             const pruned = outputPolicy.pruneOldToolResults(history);
             if (pruned.count > 0) {
+                contextBudgetState.prunedCount += pruned.count;
                 history.length = 0;
                 for (const message of pruned.messages) history.push(message);
                 runStore.appendRecord(run.runId, {
@@ -636,6 +641,51 @@ async function runAgentLoop(ctx) {
                 maxToolResultChars: maxResultChars
             });
             emitContextNotices(fitted.notices);
+            // v2.5 C: context-pressure projection (observability only). One
+            // event per step at most, emitted only on first step or a
+            // significant change (percent >= 2, actions, window, unknown).
+            const contextOutputReserve = Number(explicitMaxTokens) > 0
+                ? Math.floor(Number(explicitMaxTokens)) : context.AGENT_OUTPUT_RESERVE_TOKENS;
+            const contextPayload = contextBudget.buildContextBudget({
+                step,
+                fitted,
+                outputReserve: contextOutputReserve,
+                toolSchemaTokens,
+                contextWindowTokens: validContextWindow,
+                prunedCount: contextBudgetState.prunedCount,
+                spilledCount: contextBudgetState.spilledCount
+            });
+            const lastBudget = contextBudgetState.lastEmitted;
+            let shouldEmitContextBudget = !lastBudget;
+            if (lastBudget) {
+                if (lastBudget.unknownWindow !== contextPayload.unknownWindow) shouldEmitContextBudget = true;
+                else if (lastBudget.contextWindowTokens !== contextPayload.contextWindowTokens) shouldEmitContextBudget = true;
+                else if (JSON.stringify(lastBudget.actions) !== JSON.stringify(contextPayload.actions)) shouldEmitContextBudget = true;
+                else if (lastBudget.percent == null || contextPayload.percent == null) {
+                    if (lastBudget.percent !== contextPayload.percent) shouldEmitContextBudget = true;
+                } else if (Math.abs(lastBudget.percent - contextPayload.percent) >= 2) {
+                    shouldEmitContextBudget = true;
+                }
+            }
+            if (shouldEmitContextBudget) {
+                contextBudgetState.lastEmitted = contextPayload;
+                emitter.emit('agent-context-budget', contextPayload);
+                runStore.appendRecord(run.runId, { type: 'context-budget', ...contextPayload });
+            }
+            if (!contextPayload.unknownWindow && Number.isFinite(contextPayload.percent)) {
+                if (contextPayload.percent >= contextBudget.CONTEXT_WARN_PERCENT) {
+                    emitContextNotices([{
+                        level: 'warn', code: 'context_pressure_high', percent: contextPayload.percent,
+                        message: '上下文占用约 ' + contextPayload.percent + '%，接近上限（85%）：后续步骤会优先裁剪旧工具结果。'
+                    }]);
+                }
+                if (contextPayload.percent >= contextBudget.CONTEXT_CRITICAL_PERCENT) {
+                    emitContextNotices([{
+                        level: 'warn', code: 'context_pressure_critical', percent: contextPayload.percent,
+                        message: '上下文占用约 ' + contextPayload.percent + '%，接近上限（98%）：请压缩对话或更换上下文窗口更大的模型。'
+                    }]);
+                }
+            }
             const requestMessages = fitted.messages;
             // M4 degradation ladder, per step, total attempts <= 3:
             // drop thinking -> drop tool_choice (keep tools) -> drop tools and

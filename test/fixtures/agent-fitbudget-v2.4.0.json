@@ -1,0 +1,907 @@
+[
+  {
+    "name": "no_trim",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 6,
+      "contextWindowTokens": 100000
+    },
+    "messagesSha256": "285e1fb808c1342a585a09c92efb7aa4019c9c1db2dd41b96ebd3411e3f1e2f1",
+    "messagesLength": 12,
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "assistant",
+      "tool",
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool"
+    ],
+    "trimmed": false,
+    "skipped": false,
+    "estimatedTokens": 6325,
+    "limitTokens": 99999,
+    "notices": []
+  },
+  {
+    "name": "unknown_window",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 6,
+      "contextWindowTokens": 0
+    },
+    "messagesSha256": "285e1fb808c1342a585a09c92efb7aa4019c9c1db2dd41b96ebd3411e3f1e2f1",
+    "messagesLength": 12,
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "assistant",
+      "tool",
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool"
+    ],
+    "trimmed": false,
+    "skipped": true,
+    "estimatedTokens": 6325,
+    "limitTokens": null,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_window_unknown",
+        "message": "未提供模型上下文窗口，本次未做上下文预算裁剪。"
+      }
+    ]
+  },
+  {
+    "name": "grid_300",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 6,
+      "contextWindowTokens": 6026
+    },
+    "messagesSha256": "dfc9f93d324917d4e34f55cb3692da69c5a7e547be0a39cbaafe1d3534c7e4f6",
+    "messagesLength": 12,
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "assistant",
+      "tool",
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 4881,
+    "limitTokens": 6025,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      }
+    ]
+  },
+  {
+    "name": "grid_700",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 6,
+      "contextWindowTokens": 5626
+    },
+    "messagesSha256": "dfc9f93d324917d4e34f55cb3692da69c5a7e547be0a39cbaafe1d3534c7e4f6",
+    "messagesLength": 12,
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "assistant",
+      "tool",
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 4881,
+    "limitTokens": 5625,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      }
+    ]
+  },
+  {
+    "name": "grid_1200",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 6,
+      "contextWindowTokens": 5126
+    },
+    "messagesSha256": "dfc9f93d324917d4e34f55cb3692da69c5a7e547be0a39cbaafe1d3534c7e4f6",
+    "messagesLength": 12,
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "assistant",
+      "tool",
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 4881,
+    "limitTokens": 5125,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      }
+    ]
+  },
+  {
+    "name": "grid_1800",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 6,
+      "contextWindowTokens": 4526
+    },
+    "messagesSha256": "ab2aae289a7a9dac7f67ff3c76c55bba33217c203f10ab2da1bae8524404435e",
+    "messagesLength": 12,
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "assistant",
+      "tool",
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 3437,
+    "limitTokens": 4525,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      }
+    ]
+  },
+  {
+    "name": "grid_2500",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 6,
+      "contextWindowTokens": 3826
+    },
+    "messagesSha256": "ab2aae289a7a9dac7f67ff3c76c55bba33217c203f10ab2da1bae8524404435e",
+    "messagesLength": 12,
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "assistant",
+      "tool",
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 3437,
+    "limitTokens": 3825,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      }
+    ]
+  },
+  {
+    "name": "grid_3200",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 6,
+      "contextWindowTokens": 3126
+    },
+    "messagesSha256": "232c4974acd6c7a7661703582dc4351adeb773f709b8d45ce7b893284c540e28",
+    "messagesLength": 10,
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "assistant",
+      "tool",
+      "user",
+      "assistant",
+      "assistant",
+      "assistant",
+      "tool"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 1887,
+    "limitTokens": 3125,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      }
+    ]
+  },
+  {
+    "name": "grid_4000",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 6,
+      "contextWindowTokens": 2326
+    },
+    "messagesSha256": "232c4974acd6c7a7661703582dc4351adeb773f709b8d45ce7b893284c540e28",
+    "messagesLength": 10,
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "assistant",
+      "tool",
+      "user",
+      "assistant",
+      "assistant",
+      "assistant",
+      "tool"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 1887,
+    "limitTokens": 2325,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      }
+    ]
+  },
+  {
+    "name": "grid_5000",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 6,
+      "contextWindowTokens": 1326
+    },
+    "messagesSha256": "1d54831b58b5468c922ae47935a620033a5d74c861064dbfdee9df3bebbb820a",
+    "messagesLength": 7,
+    "roles": [
+      "system",
+      "assistant",
+      "user",
+      "assistant",
+      "assistant",
+      "assistant",
+      "tool"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 1040,
+    "limitTokens": 1325,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      }
+    ]
+  },
+  {
+    "name": "grid_6500",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 6,
+      "contextWindowTokens": 1
+    },
+    "messagesSha256": "376f734aee184cb765e816b4fc588f2c38531b20f2f5df6cfbb869436926e864",
+    "messagesLength": 6,
+    "roles": [
+      "system",
+      "assistant",
+      "user",
+      "assistant",
+      "assistant",
+      "assistant"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 123,
+    "limitTokens": 0,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      },
+      {
+        "level": "warn",
+        "code": "context_over_budget",
+        "message": "上下文仍可能超过模型窗口（估算），已尽量保留当前请求与最近步骤，请求仍会发送，由服务端校验。"
+      }
+    ]
+  },
+  {
+    "name": "grid_8000",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 6,
+      "contextWindowTokens": 1
+    },
+    "messagesSha256": "376f734aee184cb765e816b4fc588f2c38531b20f2f5df6cfbb869436926e864",
+    "messagesLength": 6,
+    "roles": [
+      "system",
+      "assistant",
+      "user",
+      "assistant",
+      "assistant",
+      "assistant"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 123,
+    "limitTokens": 0,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      },
+      {
+        "level": "warn",
+        "code": "context_over_budget",
+        "message": "上下文仍可能超过模型窗口（估算），已尽量保留当前请求与最近步骤，请求仍会发送，由服务端校验。"
+      }
+    ]
+  },
+  {
+    "name": "grid_10000",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 6,
+      "contextWindowTokens": 1
+    },
+    "messagesSha256": "376f734aee184cb765e816b4fc588f2c38531b20f2f5df6cfbb869436926e864",
+    "messagesLength": 6,
+    "roles": [
+      "system",
+      "assistant",
+      "user",
+      "assistant",
+      "assistant",
+      "assistant"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 123,
+    "limitTokens": 0,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      },
+      {
+        "level": "warn",
+        "code": "context_over_budget",
+        "message": "上下文仍可能超过模型窗口（估算），已尽量保留当前请求与最近步骤，请求仍会发送，由服务端校验。"
+      }
+    ]
+  },
+  {
+    "name": "grid_13000",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 6,
+      "contextWindowTokens": 1
+    },
+    "messagesSha256": "376f734aee184cb765e816b4fc588f2c38531b20f2f5df6cfbb869436926e864",
+    "messagesLength": 6,
+    "roles": [
+      "system",
+      "assistant",
+      "user",
+      "assistant",
+      "assistant",
+      "assistant"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 123,
+    "limitTokens": 0,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      },
+      {
+        "level": "warn",
+        "code": "context_over_budget",
+        "message": "上下文仍可能超过模型窗口（估算），已尽量保留当前请求与最近步骤，请求仍会发送，由服务端校验。"
+      }
+    ]
+  },
+  {
+    "name": "grid_17000",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 6,
+      "contextWindowTokens": 1
+    },
+    "messagesSha256": "376f734aee184cb765e816b4fc588f2c38531b20f2f5df6cfbb869436926e864",
+    "messagesLength": 6,
+    "roles": [
+      "system",
+      "assistant",
+      "user",
+      "assistant",
+      "assistant",
+      "assistant"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 123,
+    "limitTokens": 0,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      },
+      {
+        "level": "warn",
+        "code": "context_over_budget",
+        "message": "上下文仍可能超过模型窗口（估算），已尽量保留当前请求与最近步骤，请求仍会发送，由服务端校验。"
+      }
+    ]
+  },
+  {
+    "name": "grid_22000",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 6,
+      "contextWindowTokens": 1
+    },
+    "messagesSha256": "376f734aee184cb765e816b4fc588f2c38531b20f2f5df6cfbb869436926e864",
+    "messagesLength": 6,
+    "roles": [
+      "system",
+      "assistant",
+      "user",
+      "assistant",
+      "assistant",
+      "assistant"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 123,
+    "limitTokens": 0,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      },
+      {
+        "level": "warn",
+        "code": "context_over_budget",
+        "message": "上下文仍可能超过模型窗口（估算），已尽量保留当前请求与最近步骤，请求仍会发送，由服务端校验。"
+      }
+    ]
+  },
+  {
+    "name": "grid_28000",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 6,
+      "contextWindowTokens": 1
+    },
+    "messagesSha256": "376f734aee184cb765e816b4fc588f2c38531b20f2f5df6cfbb869436926e864",
+    "messagesLength": 6,
+    "roles": [
+      "system",
+      "assistant",
+      "user",
+      "assistant",
+      "assistant",
+      "assistant"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 123,
+    "limitTokens": 0,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      },
+      {
+        "level": "warn",
+        "code": "context_over_budget",
+        "message": "上下文仍可能超过模型窗口（估算），已尽量保留当前请求与最近步骤，请求仍会发送，由服务端校验。"
+      }
+    ]
+  },
+  {
+    "name": "grid_36000",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 6,
+      "contextWindowTokens": 1
+    },
+    "messagesSha256": "376f734aee184cb765e816b4fc588f2c38531b20f2f5df6cfbb869436926e864",
+    "messagesLength": 6,
+    "roles": [
+      "system",
+      "assistant",
+      "user",
+      "assistant",
+      "assistant",
+      "assistant"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 123,
+    "limitTokens": 0,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      },
+      {
+        "level": "warn",
+        "code": "context_over_budget",
+        "message": "上下文仍可能超过模型窗口（估算），已尽量保留当前请求与最近步骤，请求仍会发送，由服务端校验。"
+      }
+    ]
+  },
+  {
+    "name": "current_only_200",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 2,
+      "contextWindowTokens": 2363
+    },
+    "messagesSha256": "07ef7d3f5702dd81ec2ba6c58a5f03ef240c9427d8881dd74f8376c4b56be42a",
+    "messagesLength": 6,
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 1368,
+    "limitTokens": 2362,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      }
+    ]
+  },
+  {
+    "name": "current_only_900",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 2,
+      "contextWindowTokens": 1663
+    },
+    "messagesSha256": "07ef7d3f5702dd81ec2ba6c58a5f03ef240c9427d8881dd74f8376c4b56be42a",
+    "messagesLength": 6,
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "tool"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 1368,
+    "limitTokens": 1662,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      }
+    ]
+  },
+  {
+    "name": "current_only_1600",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 2,
+      "contextWindowTokens": 963
+    },
+    "messagesSha256": "9d794d597ed7ed087a5514fbd1840a4666df516ebd0b5afdc3afbdc08e328c1b",
+    "messagesLength": 5,
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "assistant",
+      "tool"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 835,
+    "limitTokens": 962,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      }
+    ]
+  },
+  {
+    "name": "current_only_2500",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 2,
+      "contextWindowTokens": 63
+    },
+    "messagesSha256": "24a5e49c56b8557c86570acaeecb49e74cfdf6e0b17021fc3eeaadb6dc9bd9f9",
+    "messagesLength": 4,
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "assistant"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 68,
+    "limitTokens": 62,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      },
+      {
+        "level": "warn",
+        "code": "context_over_budget",
+        "message": "上下文仍可能超过模型窗口（估算），已尽量保留当前请求与最近步骤，请求仍会发送，由服务端校验。"
+      }
+    ]
+  },
+  {
+    "name": "current_only_4000",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 2,
+      "contextWindowTokens": 1
+    },
+    "messagesSha256": "24a5e49c56b8557c86570acaeecb49e74cfdf6e0b17021fc3eeaadb6dc9bd9f9",
+    "messagesLength": 4,
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "assistant"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 68,
+    "limitTokens": 0,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      },
+      {
+        "level": "warn",
+        "code": "context_over_budget",
+        "message": "上下文仍可能超过模型窗口（估算），已尽量保留当前请求与最近步骤，请求仍会发送，由服务端校验。"
+      }
+    ]
+  },
+  {
+    "name": "current_only_7000",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 2,
+      "contextWindowTokens": 1
+    },
+    "messagesSha256": "24a5e49c56b8557c86570acaeecb49e74cfdf6e0b17021fc3eeaadb6dc9bd9f9",
+    "messagesLength": 4,
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "assistant"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 68,
+    "limitTokens": 0,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      },
+      {
+        "level": "warn",
+        "code": "context_over_budget",
+        "message": "上下文仍可能超过模型窗口（估算），已尽量保留当前请求与最近步骤，请求仍会发送，由服务端校验。"
+      }
+    ]
+  },
+  {
+    "name": "current_only_11000",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 2,
+      "contextWindowTokens": 1
+    },
+    "messagesSha256": "24a5e49c56b8557c86570acaeecb49e74cfdf6e0b17021fc3eeaadb6dc9bd9f9",
+    "messagesLength": 4,
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "assistant"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 68,
+    "limitTokens": 0,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      },
+      {
+        "level": "warn",
+        "code": "context_over_budget",
+        "message": "上下文仍可能超过模型窗口（估算），已尽量保留当前请求与最近步骤，请求仍会发送，由服务端校验。"
+      }
+    ]
+  },
+  {
+    "name": "current_only_16000",
+    "options": {
+      "outputReserve": 1,
+      "safetyRatio": 0,
+      "toolSchemaTokens": 0,
+      "currentRunStart": 2,
+      "contextWindowTokens": 1
+    },
+    "messagesSha256": "24a5e49c56b8557c86570acaeecb49e74cfdf6e0b17021fc3eeaadb6dc9bd9f9",
+    "messagesLength": 4,
+    "roles": [
+      "system",
+      "user",
+      "assistant",
+      "assistant"
+    ],
+    "trimmed": true,
+    "skipped": false,
+    "estimatedTokens": 68,
+    "limitTokens": 0,
+    "notices": [
+      {
+        "level": "info",
+        "code": "context_trimmed",
+        "message": "上下文接近上限，已按旧工具结果→旧运行折叠→旧对话的顺序裁剪。"
+      },
+      {
+        "level": "warn",
+        "code": "context_over_budget",
+        "message": "上下文仍可能超过模型窗口（估算），已尽量保留当前请求与最近步骤，请求仍会发送，由服务端校验。"
+      }
+    ]
+  }
+]

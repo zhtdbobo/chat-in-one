@@ -613,14 +613,25 @@ function fitBudget(messages, options = {}) {
             skipped: true,
             estimatedTokens,
             limitTokens: null,
-            notices: [{ level: 'info', code: 'context_window_unknown', message: '未提供模型上下文窗口，本次未做上下文预算裁剪。' }]
+            notices: [{ level: 'info', code: 'context_window_unknown', message: '未提供模型上下文窗口，本次未做上下文预算裁剪。' }],
+            actions: [],
+            oldResultsTrimmed: 0
         };
     }
     const outputReserve = Number(options.outputReserve) > 0 ? Math.floor(Number(options.outputReserve)) : AGENT_OUTPUT_RESERVE_TOKENS;
     const safetyRatio = Number.isFinite(Number(options.safetyRatio)) ? Math.min(0.5, Math.max(0, Number(options.safetyRatio))) : AGENT_SAFETY_RATIO;
     const limitTokens = Math.max(0, Math.floor(contextWindowTokens * (1 - safetyRatio)) - outputReserve - toolSchemaTokens);
     if (estimatedTokens <= limitTokens) {
-        return { messages: source, trimmed: false, skipped: false, estimatedTokens, limitTokens, notices: [] };
+        return {
+            messages: source,
+            trimmed: false,
+            skipped: false,
+            estimatedTokens,
+            limitTokens,
+            notices: [],
+            actions: [],
+            oldResultsTrimmed: 0
+        };
     }
 
     const currentRunStartIndex = Number.isInteger(options.currentRunStart) ? options.currentRunStart : source.length;
@@ -662,12 +673,19 @@ function fitBudget(messages, options = {}) {
     const oldConversations = units.filter(unit => !protectedUnit(unit) && !isSystem(unit) && unit.type !== 'tool-step');
     let trimmed = false;
     const over = () => estimateUnits(units) > limitTokens;
+    // v2.5 C: observation-only action statistics. The trimming order and the
+    // resulting messages stay byte-for-byte identical to v2.4.0 (AC-17).
+    const actionCounts = new Map();
+    const addAction = (kind, count = 1) => {
+        if (!(Number(count) > 0)) return;
+        actionCounts.set(kind, (actionCounts.get(kind) || 0) + count);
+    };
 
     const stubUnitToolResults = unit => {
-        let changed = false;
+        let changed = 0;
         unit.messages = unit.messages.map(message => {
             if (message.role === 'tool' && typeof message.content === 'string' && message.content.length > TOOL_STUB_CHARS) {
-                changed = true;
+                changed++;
                 return cloneMessageWithContent(message, stubToolContent(message.content));
             }
             return message;
@@ -675,35 +693,55 @@ function fitBudget(messages, options = {}) {
         return changed;
     };
     const foldUnit = unit => {
+        const foldedToolResults = unit.messages.filter(message => message.role === 'tool').length;
         unit.messages = [foldToolStep(unit)];
         unit.type = 'assistant';
+        unit.folded = true;
+        unit.foldedToolResults = foldedToolResults;
         trimmed = true;
     };
 
     // 1) Current run, older steps: tool results -> 200-char summary stub.
     for (const unit of currentSteps) {
         if (!over()) break;
-        if (stubUnitToolResults(unit)) { trimmed = true; }
+        const stubbed = stubUnitToolResults(unit);
+        if (stubbed > 0) {
+            trimmed = true;
+            unit.stubCount = (unit.stubCount || 0) + stubbed;
+            addAction('stub_current', stubbed);
+        }
     }
     // 2) Current run, older steps: fold whole step to a plain assistant summary.
     for (const unit of currentSteps) {
         if (!over()) break;
-        if (unit.type === 'tool-step') foldUnit(unit);
+        if (unit.type === 'tool-step') {
+            foldUnit(unit);
+            addAction('fold_current', 1);
+        }
     }
     // 3) Older runs: tool results -> stub, then fold the whole step.
     for (const unit of oldSteps) {
         if (!over()) break;
-        if (stubUnitToolResults(unit)) { trimmed = true; }
+        const stubbed = stubUnitToolResults(unit);
+        if (stubbed > 0) {
+            trimmed = true;
+            unit.stubCount = (unit.stubCount || 0) + stubbed;
+            addAction('stub_old', stubbed);
+        }
     }
     for (const unit of oldSteps) {
         if (!over()) break;
-        if (unit.type === 'tool-step') foldUnit(unit);
+        if (unit.type === 'tool-step') {
+            foldUnit(unit);
+            addAction('fold_old', 1);
+        }
     }
     // 4) Older conversation turns: drop from the oldest, never the current user request.
     for (const unit of oldConversations) {
         if (!over()) break;
         unit.dropped = true;
         trimmed = true;
+        addAction('drop_old', 1);
     }
     // 5) Still over: shrink the protected latest step's tool results (head+tail,
     //    never a 200-char stub so markers at both ends survive), then as an
@@ -717,24 +755,40 @@ function fitBudget(messages, options = {}) {
             if (!over()) break;
             if (message.role !== 'tool' || typeof message.content !== 'string') continue;
             let limit = Math.min(latestToolResultMax, Math.max(1000, Math.floor(message.content.length * 0.6)));
+            let shrunkAny = false;
             while (over() && limit >= 400) {
+                const before = message.content;
                 const shrunk = truncateToolOutput(message.content, { maxChars: limit });
                 message.content = shrunk.text;
                 trimmed = true;
+                if (shrunk.text !== before) shrunkAny = true;
                 if (!shrunk.truncated) break;
                 limit = Math.max(400, Math.floor(limit * 0.6));
             }
+            if (shrunkAny) addAction('shrink_latest', 1);
         }
     }
     if (over() && latestCurrentToolStep) {
         for (const unit of shrinkTargets) {
             if (!over()) break;
-            if (unit === latestCurrentToolStep) foldUnit(unit);
+            if (unit === latestCurrentToolStep) {
+                foldUnit(unit);
+                addAction('fold_latest', 1);
+            }
         }
     }
 
     const outMessages = flattenUnits(units);
     const finalTokens = textBudget.estimateAgentMessages(outMessages);
+    let oldResultsTrimmed = 0;
+    for (const unit of [...currentSteps, ...oldSteps]) {
+        if (unit.folded) oldResultsTrimmed += unit.foldedToolResults || 0;
+        else if (unit.stubCount) oldResultsTrimmed += unit.stubCount;
+    }
+    const actions = [];
+    for (const [kind, count] of actionCounts) {
+        if (count > 0) actions.push({ kind, count });
+    }
     const notices = [];
     if (trimmed) {
         notices.push({
@@ -754,7 +808,9 @@ function fitBudget(messages, options = {}) {
         skipped: false,
         estimatedTokens: finalTokens,
         limitTokens,
-        notices
+        notices,
+        actions,
+        oldResultsTrimmed
     };
 }
 

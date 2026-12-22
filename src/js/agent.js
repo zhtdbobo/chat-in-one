@@ -58,6 +58,25 @@ function agentText(value) {
     return value == null ? '' : String(value);
 }
 
+// v2.5 C: context-pressure status line (same formatting rules as
+// AgentUi.renderAgentStatus: Math.round + clamp 0–100 + "~" prefix).
+function agentContextPercent(value) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return null;
+    return Math.max(0, Math.min(100, Math.round(num)));
+}
+
+function agentContextStatusText(budget) {
+    if (!budget || typeof budget !== 'object') return '';
+    const knownWindow = budget.unknownWindow !== true && Number(budget.contextWindowTokens) > 0;
+    const percent = agentContextPercent(budget.percent);
+    let text = (knownWindow && percent != null) ? ('上下文 ~' + percent + '%') : '上下文 未知窗口';
+    const trimmed = Math.max(0, Math.floor(Number(budget.oldResultsTrimmed) || 0)) +
+        Math.max(0, Math.floor(Number(budget.prunedCount) || 0));
+    if (trimmed > 0) text += ' · 已裁剪 ' + trimmed + ' 处旧结果';
+    return text;
+}
+
 const Agent = {
     DEFAULT_WORKSPACE_ID: AGENT_DEFAULT_WORKSPACE_ID,
     DEFAULT_WORKSPACE_NAME: AGENT_DEFAULT_WORKSPACE_NAME,
@@ -950,7 +969,9 @@ const Agent = {
             phase: '正在准备', serverSummary: null, seq: 0, todos: null,
             stepTextBuffers: {}, finalStepText: null, paused: null,
             // v2.4 C: subagent cards (ordered by first arrival, keyed by subagentId).
-            subagents: [], subagentMaxConcurrent: null
+            subagents: [], subagentMaxConcurrent: null,
+            // v2.5 C: latest context-pressure projection (null until the first event).
+            contextBudget: null
         };
     },
 
@@ -1001,6 +1022,10 @@ const Agent = {
             else if (running) parts.push('正在执行工具 (' + finished + '/' + calls.length + ')');
         } else if (subagentPhase) {
             parts.push(subagentPhase);
+        }
+        if (agent.contextBudget) {
+            const contextText = agentContextStatusText(agent.contextBudget);
+            if (contextText) parts.push(contextText);
         }
         return parts.join(' · ');
     },
@@ -1165,6 +1190,46 @@ const Agent = {
                     }
                 }
                 break;
+            case 'agent-context-budget': {
+                // v2.5 C: bounded context-pressure projection (numbers and
+                // action summaries only; no message text).
+                const num = value => {
+                    const n = Number(value);
+                    return Number.isFinite(n) && n >= 0 ? n : null;
+                };
+                let percent = num(data.percent);
+                // Compatibility: a 0–1 fractional percent is scaled to 0–100.
+                if (percent != null && percent > 0 && percent < 1) percent *= 100;
+                if (percent != null) percent = Math.max(0, Math.min(100, percent));
+                const windowTokens = num(data.contextWindowTokens);
+                const unknownWindow = data.unknownWindow === true || !(windowTokens > 0) || percent == null;
+                const actions = Array.isArray(data.actions)
+                    ? data.actions.slice(0, 20).map(item => {
+                        if (!item || typeof item !== 'object') return null;
+                        const kind = typeof item.kind === 'string' ? item.kind.slice(0, 40) : '';
+                        if (!kind) return null;
+                        const count = Number(item.count);
+                        return { kind, count: Number.isFinite(count) && count >= 0 ? Math.floor(count) : 0 };
+                    }).filter(Boolean)
+                    : [];
+                agent.contextBudget = {
+                    step: Number.isFinite(Number(data.step)) && Number(data.step) > 0
+                        ? Math.floor(Number(data.step)) : (agent.currentStep || 1),
+                    estimatedInput: num(data.estimatedInput) ?? 0,
+                    outputReserve: num(data.outputReserve) ?? 0,
+                    toolSchemaTokens: num(data.toolSchemaTokens) ?? 0,
+                    contextWindowTokens: windowTokens ?? 0,
+                    limitTokens: num(data.limitTokens),
+                    remaining: num(data.remaining),
+                    percent: unknownWindow ? null : percent,
+                    actions,
+                    prunedCount: Math.floor(num(data.prunedCount) ?? 0),
+                    spilledCount: Math.floor(num(data.spilledCount) ?? 0),
+                    oldResultsTrimmed: Math.floor(num(data.oldResultsTrimmed) ?? 0),
+                    unknownWindow
+                };
+                break;
+            }
             case 'agent-todo': {
                 // v2.2 M3: display-only todo snapshot (the full list each time).
                 const items = Array.isArray(data.items) ? data.items.slice(0, 12).map(item => ({

@@ -169,6 +169,24 @@ const AGENT_FIRST_GUIDE_STORAGE_KEY = 'agent-ui.first-guide-dismissed';
 const AGENT_RUN_RECORD_TEXT_LIMIT = 4000;
 const AGENT_RUN_RECORD_MAX_NOTICES = 100;
 
+// v2.5 C: context-pressure action labels and external usage titles.
+const AGENT_CONTEXT_ACTION_LABELS = Object.freeze({
+    stub_current: '压缩较早步骤的工具结果',
+    fold_current: '折叠较早的工具步骤',
+    stub_old: '压缩历史运行的工具结果',
+    fold_old: '折叠历史运行步骤',
+    drop_old: '丢弃较早对话轮次',
+    shrink_latest: '收缩最新一步工具结果',
+    fold_latest: '折叠最新一步',
+    prune_old: '裁剪旧工具结果'
+});
+const AGENT_CONTEXT_ACTION_LIMIT = 50;
+const AGENT_CONTEXT_WARNING_HIGH = '上下文占用约 %P%，接近上限（85%）：后续步骤会优先裁剪旧工具结果。';
+const AGENT_CONTEXT_WARNING_CRITICAL = '上下文占用约 %P%，接近上限（98%）：请压缩对话或更换上下文窗口更大的模型。';
+const AGENT_CONTEXT_UNKNOWN_NOTE = '未知窗口：模型未声明上下文窗口，无法计算占用百分比，仅显示估算 token 数与裁剪/落盘统计。';
+const AGENT_CONTEXT_NO_BUDGET_NOTE = '本次运行没有上下文预算记录，仅显示落盘/裁剪统计。';
+const AGENT_CONTEXT_EXTERNAL_NOTE = '外部引擎用量来自 thread 差分，与内置 Agent 的上下文估算口径不同；不显示内置上下文百分比。';
+
 function agentUiEl(tag, className, text) {
     const el = document.createElement(tag);
     if (className) el.className = className;
@@ -206,6 +224,33 @@ function agentUiWithPeriod(text) {
 function agentUiFormatNumber(value) {
     const number = Number(value);
     return Number.isFinite(number) ? number.toLocaleString() : String(value == null ? '' : value);
+}
+
+// v2.5 C: context-pressure formatting (shared rules with Agent.statusText).
+function agentUiContextPercent(value) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return null;
+    return Math.max(0, Math.min(100, Math.round(num)));
+}
+
+function agentUiContextLevel(budget) {
+    if (!budget || typeof budget !== 'object' || budget.unknownWindow === true) return 'normal';
+    const percent = Number(budget.percent);
+    if (!Number.isFinite(percent)) return 'normal';
+    if (percent >= 98) return 'bad';
+    if (percent >= 85) return 'warn';
+    return 'normal';
+}
+
+function agentUiContextStatusText(budget) {
+    if (!budget || typeof budget !== 'object') return '';
+    const knownWindow = budget.unknownWindow !== true && Number(budget.contextWindowTokens) > 0;
+    const percent = agentUiContextPercent(budget.percent);
+    let text = (knownWindow && percent != null) ? ('上下文 ~' + percent + '%') : '上下文 未知窗口';
+    const trimmed = Math.max(0, Math.floor(Number(budget.oldResultsTrimmed) || 0)) +
+        Math.max(0, Math.floor(Number(budget.prunedCount) || 0));
+    if (trimmed > 0) text += ' · 已裁剪 ' + trimmed + ' 处旧结果';
+    return text;
 }
 
 function agentUiIsAbsolutePath(value) {
@@ -542,6 +587,7 @@ const AgentUi = {
         const externalLabel = (typeof externalBackendName === 'function' && request.agentState && request.agentState.backend)
             ? externalBackendName(request.agentState.backend) : 'Codex';
         const phaseText = isExternal ? (externalLabel + ' · ' + (phaseCore || '正在执行')) : ('步骤 ' + step + '/' + maxSteps + ' · ' + phaseCore);
+        const contextText = isExternal ? '' : agentUiContextStatusText(agent.contextBudget);
         const received = (request.content && request.content.length ? request.content.length : 0) +
             (request.reasoning && request.reasoning.length ? request.reasoning.length : 0);
         const metricsText = ' · ' + first + ' · 总耗时 ' + (elapsed / 1000).toFixed(1) + 's · 已接收 ' +
@@ -559,7 +605,27 @@ const AgentUi = {
             node.append(phaseEl, metricsEl);
         }
         node.setAttribute('data-agent-status', 'true');
-        agentUiSetText(phaseEl, phaseText);
+        if (contextText) {
+            const budget = agent.contextBudget || {};
+            const level = agentUiContextLevel(budget);
+            const knownWindow = Number(budget.contextWindowTokens) > 0;
+            const detail = '估算输入 ' + agentUiFormatNumber(budget.estimatedInput || 0) +
+                ' · 输出预留 ' + agentUiFormatNumber(budget.outputReserve || 0) +
+                ' · 窗口 ' + (knownWindow ? agentUiFormatNumber(budget.contextWindowTokens) : '未知') +
+                ' · 剩余 ' + (budget.remaining != null ? agentUiFormatNumber(budget.remaining) : '—') +
+                (level === 'bad' ? ' · 接近上限（98%）' : (level === 'warn' ? ' · 接近上限（85%）' : ''));
+            phaseEl.textContent = '';
+            phaseEl.appendChild(document.createTextNode(phaseText + ' · '));
+            const contextEl = agentUiEl('span', 'request-status-context', contextText);
+            contextEl.dataset.level = level;
+            contextEl.title = detail;
+            phaseEl.appendChild(contextEl);
+            node.title = detail;
+        } else {
+            agentUiSetText(phaseEl, phaseText);
+            if (typeof node.removeAttribute === 'function') node.removeAttribute('title');
+            else node.title = '';
+        }
         agentUiSetText(metricsEl, metricsText);
         node.classList.toggle('waiting', waiting);
         return true;
@@ -3439,6 +3505,9 @@ const AgentUi = {
         // v2.5 B: output-management records (for the run-record viewer stats).
         const spillRecords = [];
         const prunedRecords = [];
+        // v2.5 C: context-pressure projections (bounded to the last 50).
+        const contextBudgets = [];
+        const toolSpillIds = new Map();
         const callIdIndex = new Map();
         const approvalIndex = new Map();
         let runEnd = null;
@@ -3572,6 +3641,10 @@ const AgentUi = {
                     if (record.source) call.source = record.source;
                     if (record.purpose) call.purpose = record.purpose;
                     if (record.diff && typeof record.diff === 'object') call.diff = record.diff;
+                    if (typeof record.spillId === 'string' && record.spillId && !toolSpillIds.has(record.spillId)) {
+                        const chars = Number(record.spillChars != null ? record.spillChars : record.outputChars);
+                        toolSpillIds.set(record.spillId, Number.isFinite(chars) && chars > 0 ? chars : 0);
+                    }
                     break;
                 }
                 case 'spill': {
@@ -3686,6 +3759,43 @@ const AgentUi = {
                     }
                     break;
                 }
+                case 'context-budget': {
+                    const step = Number(record.step) > 0 ? Math.floor(Number(record.step)) : 1;
+                    const boundedNumber = (value, fallback = null) => {
+                        if (value == null) return fallback;
+                        const num = Number(value);
+                        return Number.isFinite(num) && num >= 0 ? num : fallback;
+                    };
+                    const actions = Array.isArray(record.actions)
+                        ? record.actions.slice(0, 20).map(item => {
+                            if (!item || typeof item !== 'object') return null;
+                            const kind = typeof item.kind === 'string' ? item.kind.slice(0, 40) : '';
+                            if (!kind) return null;
+                            const count = Number(item.count);
+                            return { kind, count: Number.isFinite(count) && count >= 0 ? Math.floor(count) : 0 };
+                        }).filter(Boolean)
+                        : [];
+                    const windowTokens = boundedNumber(record.contextWindowTokens, 0);
+                    const rawPercent = boundedNumber(record.percent, null);
+                    const percent = rawPercent == null ? null : Math.max(0, Math.min(100, rawPercent));
+                    contextBudgets.push({
+                        step,
+                        estimatedInput: boundedNumber(record.estimatedInput, 0),
+                        outputReserve: boundedNumber(record.outputReserve, 0),
+                        toolSchemaTokens: boundedNumber(record.toolSchemaTokens, 0),
+                        contextWindowTokens: windowTokens,
+                        limitTokens: boundedNumber(record.limitTokens, null),
+                        remaining: boundedNumber(record.remaining, null),
+                        percent,
+                        actions,
+                        prunedCount: Math.floor(boundedNumber(record.prunedCount, 0)),
+                        spilledCount: Math.floor(boundedNumber(record.spilledCount, 0)),
+                        oldResultsTrimmed: Math.floor(boundedNumber(record.oldResultsTrimmed, 0)),
+                        unknownWindow: record.unknownWindow === true || !(windowTokens > 0) || percent == null
+                    });
+                    if (contextBudgets.length > 50) contextBudgets.shift();
+                    break;
+                }
                 case 'run-end':
                     runEnd = record;
                     break;
@@ -3693,7 +3803,31 @@ const AgentUi = {
                     break;
             }
         }
-        return { steps, notices, runEnd, subagents, skillsLoaded, spillRecords, prunedRecords };
+        const spillSeen = new Map();
+        for (const record of spillRecords) {
+            const id = record && typeof record.spillId === 'string' ? record.spillId : '';
+            if (!id || spillSeen.has(id)) continue;
+            spillSeen.set(id, Number(record.chars) > 0 ? Number(record.chars) : 0);
+        }
+        for (const [id, chars] of toolSpillIds) {
+            if (!spillSeen.has(id)) spillSeen.set(id, chars);
+        }
+        let spillChars = 0;
+        for (const chars of spillSeen.values()) spillChars += chars;
+        const spillStats = { count: spillSeen.size, chars: spillChars };
+        let prunedCount = 0;
+        let prunedFreedChars = 0;
+        for (const record of prunedRecords) {
+            const count = Number(record && record.count);
+            if (Number.isFinite(count) && count > 0) prunedCount += count;
+            const freed = Number(record && record.freedChars);
+            if (Number.isFinite(freed) && freed > 0) prunedFreedChars += freed;
+        }
+        const prunedStats = { count: prunedCount, freedChars: prunedFreedChars };
+        return {
+            steps, notices, runEnd, subagents, skillsLoaded, spillRecords, prunedRecords,
+            contextBudgets, spillStats, prunedStats
+        };
     },
 
     runRecordUsageTotal(records, runEnd) {
@@ -3918,6 +4052,155 @@ const AgentUi = {
                 notices.appendChild(line);
             }
             content.appendChild(notices);
+        }
+
+        // v2.5 C: context-pressure section (rendered after notices, before steps).
+        const backendId = typeof header.backend === 'string' ? header.backend : '';
+        const isExternalRun = !!(backendId && backendId !== 'builtin')
+            || !!(header.external && typeof header.external === 'object');
+        const usageForContext = this.runRecordUsageTotal(records, runEnd);
+        const formatUsageDetail = usage => {
+            if (!usage || typeof usage !== 'object') return '—';
+            const prompt = usage.prompt_tokens != null && Number.isFinite(Number(usage.prompt_tokens)) ? Number(usage.prompt_tokens) : null;
+            const completion = usage.completion_tokens != null && Number.isFinite(Number(usage.completion_tokens)) ? Number(usage.completion_tokens) : null;
+            const totalRaw = usage.total_tokens != null && Number.isFinite(Number(usage.total_tokens)) ? Number(usage.total_tokens) : null;
+            const total = totalRaw != null ? totalRaw : ((prompt || 0) + (completion || 0));
+            if (!(total > 0 || prompt != null || completion != null)) return '—';
+            return '输入 ' + (prompt != null ? agentUiFormatNumber(prompt) : '—') +
+                ' · 输出 ' + (completion != null ? agentUiFormatNumber(completion) : '—') +
+                ' · 合计 ' + agentUiFormatNumber(total);
+        };
+        if (isExternalRun) {
+            const section = agentUiEl('section', 'agent-run-record-context');
+            section.dataset.mode = 'external';
+            section.dataset.level = 'normal';
+            section.setAttribute('aria-label', '上下文');
+            const head = agentUiEl('div', 'agent-run-record-context-head');
+            head.appendChild(agentUiIcon('ph-chart-bar'));
+            const title = backendId === 'dsh-acp' ? 'DSH (ACP) 用量（thread 差分）'
+                : (backendId === 'codex-cli' ? 'Codex 用量（thread 差分）' : '外部引擎用量（thread 差分）');
+            head.appendChild(agentUiEl('span', 'agent-run-record-context-title', title));
+            section.appendChild(head);
+            const grid = agentUiEl('div', 'agent-run-record-context-grid');
+            const metric = agentUiEl('div', 'agent-context-metric');
+            metric.dataset.field = 'actualUsage';
+            metric.appendChild(agentUiEl('span', 'agent-context-metric-label', '用量（thread 差分）'));
+            let totalTokens = null;
+            if (usageForContext && usageForContext.total_tokens != null && Number.isFinite(Number(usageForContext.total_tokens))) {
+                totalTokens = Number(usageForContext.total_tokens);
+            } else if (usageForContext && (usageForContext.prompt_tokens != null || usageForContext.completion_tokens != null)) {
+                totalTokens = Number(usageForContext.prompt_tokens || 0) + Number(usageForContext.completion_tokens || 0);
+            }
+            metric.appendChild(agentUiEl('span', 'agent-context-metric-value',
+                totalTokens != null && Number.isFinite(totalTokens)
+                    ? '用量：' + agentUiFormatNumber(totalTokens) + ' tokens' : '用量：—'));
+            grid.appendChild(metric);
+            section.appendChild(grid);
+            section.appendChild(agentUiEl('p', 'agent-run-record-context-note', AGENT_CONTEXT_EXTERNAL_NOTE));
+            content.appendChild(section);
+        } else {
+            const budgets = Array.isArray(data.contextBudgets) ? data.contextBudgets : [];
+            const spillStats = data.spillStats && typeof data.spillStats === 'object' ? data.spillStats : { count: 0, chars: 0 };
+            const prunedStats = data.prunedStats && typeof data.prunedStats === 'object' ? data.prunedStats : { count: 0, freedChars: 0 };
+            const hasBudget = budgets.length > 0;
+            if (hasBudget || spillStats.count > 0 || prunedStats.count > 0) {
+                const latest = hasBudget ? budgets[budgets.length - 1] : null;
+                const knownWindow = !!(latest && !latest.unknownWindow
+                    && Number(latest.contextWindowTokens) > 0 && latest.percent != null);
+                const percent = latest && latest.percent != null ? agentUiContextPercent(latest.percent) : null;
+                const level = knownWindow ? agentUiContextLevel(latest) : 'normal';
+                const section = agentUiEl('section', 'agent-run-record-context');
+                section.dataset.mode = 'builtin';
+                section.dataset.level = level;
+                section.setAttribute('aria-label', '上下文');
+                const head = agentUiEl('div', 'agent-run-record-context-head');
+                head.appendChild(agentUiIcon('ph-chart-bar'));
+                head.appendChild(agentUiEl('span', 'agent-run-record-context-title', '上下文'));
+                const levelBadge = agentUiEl('span', 'agent-context-level-badge',
+                    level === 'bad' ? '接近/超过上限' : '接近上限');
+                levelBadge.dataset.level = level;
+                levelBadge.hidden = level === 'normal';
+                head.appendChild(levelBadge);
+                section.appendChild(head);
+                const note = agentUiEl('p', 'agent-run-record-context-note',
+                    hasBudget ? (knownWindow ? '' : AGENT_CONTEXT_UNKNOWN_NOTE) : AGENT_CONTEXT_NO_BUDGET_NOTE);
+                note.hidden = hasBudget && knownWindow;
+                section.appendChild(note);
+                const grid = agentUiEl('div', 'agent-run-record-context-grid');
+                const addMetric = (field, label, value) => {
+                    const metric = agentUiEl('div', 'agent-context-metric');
+                    metric.dataset.field = field;
+                    metric.appendChild(agentUiEl('span', 'agent-context-metric-label', label));
+                    metric.appendChild(agentUiEl('span', 'agent-context-metric-value', value));
+                    grid.appendChild(metric);
+                };
+                addMetric('contextWindow', '上下文窗口',
+                    latest && Number(latest.contextWindowTokens) > 0
+                        ? agentUiFormatNumber(latest.contextWindowTokens) + ' tokens'
+                        : (hasBudget ? '未知窗口' : '—'));
+                addMetric('estimatedInput', '估算输入', latest ? agentUiFormatNumber(latest.estimatedInput) + ' tokens' : '—');
+                addMetric('outputReserve', '输出预留', latest ? agentUiFormatNumber(latest.outputReserve) + ' tokens' : '—');
+                addMetric('percent', '当前占用', knownWindow ? '~' + percent + '%' : '—');
+                addMetric('remaining', '剩余',
+                    knownWindow && latest.remaining != null ? '~' + agentUiFormatNumber(latest.remaining) : '—');
+                addMetric('actualUsage', '实际 usage', formatUsageDetail(usageForContext));
+                addMetric('spillStats', '已落盘',
+                    spillStats.count > 0
+                        ? '已落盘 ' + spillStats.count + ' 处 · ' + agentUiFormatNumber(spillStats.chars) + ' 字符'
+                        : '0 处');
+                addMetric('prunedStats', '已裁剪',
+                    prunedStats.count > 0
+                        ? '已裁剪 ' + prunedStats.count + ' 处 · 释放 ' + agentUiFormatNumber(prunedStats.freedChars) + ' 字符'
+                        : '0 处');
+                section.appendChild(grid);
+                const warning = agentUiEl('p', 'agent-context-warning');
+                warning.hidden = level === 'normal';
+                if (level !== 'normal') {
+                    warning.appendChild(agentUiIcon('ph-warning'));
+                    warning.appendChild(agentUiEl('span', '',
+                        (level === 'bad' ? AGENT_CONTEXT_WARNING_CRITICAL : AGENT_CONTEXT_WARNING_HIGH)
+                            .replace('%P%', String(percent) + '%')));
+                }
+                section.appendChild(warning);
+                const actionsWrap = agentUiEl('div', 'agent-run-record-context-actions');
+                actionsWrap.appendChild(agentUiEl('div', 'agent-run-record-context-actions-title', '裁剪与落盘动作'));
+                const actionList = agentUiEl('ul', 'agent-context-action-list');
+                const empty = agentUiEl('p', 'agent-context-action-empty', '本次运行没有裁剪或落盘动作。');
+                let actionCount = 0;
+                let lastPruneCount = 0;
+                let truncatedActions = false;
+                const sortedBudgets = budgets.slice().sort((a, b) => (Number(a.step) || 0) - (Number(b.step) || 0));
+                for (const budget of sortedBudgets) {
+                    for (const action of Array.isArray(budget.actions) ? budget.actions : []) {
+                        if (!action || typeof action !== 'object') continue;
+                        const kind = String(action.kind || '');
+                        const count = Math.max(0, Math.floor(Number(action.count) || 0));
+                        if (!kind || count <= 0) continue;
+                        if (kind === 'prune_old') {
+                            if (count <= lastPruneCount) continue;
+                            lastPruneCount = count;
+                        }
+                        if (actionCount >= AGENT_CONTEXT_ACTION_LIMIT) { truncatedActions = true; break; }
+                        const li = agentUiEl('li', 'agent-context-action');
+                        li.dataset.kind = kind === 'spill' ? 'spill' : 'prune';
+                        li.dataset.step = String(budget.step);
+                        const label = AGENT_CONTEXT_ACTION_LABELS[kind] || kind;
+                        li.textContent = '第 ' + budget.step + ' 步 · ' + label + '：' + count + ' 处';
+                        actionList.appendChild(li);
+                        actionCount++;
+                    }
+                    if (truncatedActions) break;
+                }
+                actionsWrap.appendChild(actionList);
+                if (truncatedActions) {
+                    actionsWrap.appendChild(agentUiEl('p', 'agent-run-record-note',
+                        '…仅显示前 ' + AGENT_CONTEXT_ACTION_LIMIT + ' 条'));
+                }
+                empty.hidden = actionCount > 0;
+                actionsWrap.appendChild(empty);
+                section.appendChild(actionsWrap);
+                content.appendChild(section);
+            }
         }
 
         const stepsWrap = agentUiEl('div', 'agent-run-record-steps');

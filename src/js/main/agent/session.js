@@ -24,7 +24,9 @@ const RECORD_TYPES = new Set([
     // v2.5 A: skill loading record (bounded; absent in old runs is readable).
     'skill-loaded',
     // v2.5 B: tool output management records.
-    'spill', 'pruned'
+    'spill', 'pruned',
+    // v2.5 C: context-pressure projection record (bounded; no message text).
+    'context-budget'
 ]);
 const RECOVERABLE_TERMINAL_STATUSES = new Set([
     'completed', 'max_steps', 'cancelled', 'error', 'degraded', 'needs_user', 'interrupted'

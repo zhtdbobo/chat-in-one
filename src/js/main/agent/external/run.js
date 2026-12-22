@@ -236,7 +236,7 @@ async function handleExternalAgentRequest(event, requestData = {}) {
         endEmitted = true;
         emitter.emit('stream-end', {
             backend: backendId,
-            ...(externalMeta ? { external: externalMeta } : {}),
+            ...(externalMeta ? { external: { ...externalMeta, usageAccounting: 'thread-delta' } } : {}),
             ...(run ? { agentRunId: run.runId, agentStatus: terminalStatus || 'completed' } : {}),
             ...extra
         });
