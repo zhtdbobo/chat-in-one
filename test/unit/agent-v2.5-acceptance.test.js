@@ -1023,8 +1023,8 @@ describe('v2.5 独立验收 D：v2.4 遗留清理', () => {
         const e2e = fs.readFileSync(path.join(repoRoot, 'test', 'electron', 'agent-subagent.cjs'), 'utf8');
         // Observed gap: the Electron E2E has no depth-2/grandchild budget case.
         expect(e2e).not.toMatch(/grandchild|depth-?2.*budget|budget.*depth-?2/i);
-        // Observed gap: no v2.5 release notes / v2.3.0 rollback record exists yet.
-        expect(fs.existsSync(path.join(repoRoot, 'docs', 'release-notes-agent-v2.5.0.md'))).toBe(false);
+        // v2.5.0 release notes are created during release preparation (was an observed gap before).
+        expect(fs.existsSync(path.join(repoRoot, 'docs', 'release-notes-agent-v2.5.0.md'))).toBe(true);
     });
 
     test('AC-23 数据兼容：schemaVersion 仍 2；导出不含 spill/技能文件；关闭技能与子 Agent 开关回到 v2.4.0 行为', () => {

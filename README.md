@@ -2,7 +2,17 @@
 
 一个以 Agent 为核心的本地桌面客户端：支持多家大模型服务商、OpenAI 兼容协议、内置本地工具、MCP 工具和技能系统，基于 Electron + 原生 JS 实现。
 
-当前版本：`v2.4.0`（Windows x64）；变更说明见 [docs/release-notes-agent-v2.4.0.md](docs/release-notes-agent-v2.4.0.md)。
+当前版本：`v2.5.0`（Windows x64）；变更说明见 [docs/release-notes-agent-v2.5.0.md](docs/release-notes-agent-v2.5.0.md)。
+
+### v2.5.0 更新
+
+- **Skills 渐进披露（默认开启）**：按优先级发现技能目录 `<workspace>/.chat-in-one/skills` > `<workspace>/.agents/skills` > `<userData>/skills` > `<appPath>/resources/skills`；支持 `<name>/SKILL.md` 与 `<name>.md`，frontmatter 支持 `name`/`description`/`whenToUse`/`disable-model-invocation`/`user-invocable`。系统提示只注入技能目录（`- name: description`，≤50 条 / ≤8KB），模型调用 `skill({name})` 时才加载正文（≤64KB，`<skill_content>` 不可信数据边界）；不执行脚本；realpath 路径逃逸拒绝（`skill_path_escape`）；成功加载写 `skill-loaded` 记录；工作区技能发现时发 `project_skills_loaded` 提示。设置页新增「技能」页签（来源徽标/描述/模型可调用/启用开关/刷新/旧搭子只读区）；`settings.agent.skills={enabled:true,disabled:[]}`，旧 `settings.skills` 搭子原样保留。
+- **工具输出管理**：工具结果 >24,000 字符落盘 `<runsDir>/spill/<runId>/sp-N.txt`（≤2MB），模型视图改为 `_spilled`/`spillId`/`preview`/`hint`；新增只读工具 `read_spill({id,offset?,limit?})`（只读当前 run，`limit` 默认 4000/上限 8000，跨 run 统一 `invalid_spill_id`）；旧工具结果 >8,192 字符在后续步骤被确定性剪枝为头 4,096 + 尾 1,024 + 标记（最新一步不剪、代理对安全、run 记录仍完整）；同工具同参数重复调用在 3/5/8 次各提醒一次（排除 `todo_write`/`list_agents`/`send_message`/`interrupt_agent`/`skill`，只提醒不拦截）；写 `spill`/`pruned` 记录，spill 随 run/对话清理；工具卡显示 spill/pruned/repeat 徽标与「查看完整结果」。
+- **上下文压力可视化**：新增 `agent-context-budget` 事件（限频：首步 / percent 差 ≥2 / actions 变化 / 窗口变化 / unknownWindow 变化）与 `context-budget` 记录；状态行显示「上下文 ~N% · 已裁剪 M 处旧结果」/未知窗口；运行详情新增「上下文」区块；85%/98% 阈值每 run 各警告一次；外部引擎显示「Codex 用量（thread 差分）」口径；`fitBudget` 裁剪结果与 v2.4.0 完全一致（26/26 快照），不做自动摘要压缩。
+- **v2.4 遗留清理**：新增 `settings.agent.subagents.maxSubagentsPerRun`（1–8，默认 4，设置页子智能体第 6 字段）；V24-4..V24-8 修复（预算池接入生产释放、`resolveNode` 去全局回退、`steerQueue` 上限 16 条/32KB + `releaseRoot`、`spawn` try/finally、子审批工作区缓存按 `${parentRequestId}|${subagentId}`）；UI L-01..L-03 修复；子 run `max_steps` 发 `agent-limit{scope:'subagent'}`。
+- **安全评审 v2.5 修复**：Go（0 阻断 / 2 应修 / 5 建议）；V25-1..V25-7 全部已修（技能符号链接逃逸/发现失败提示、子 run `read_spill` schema 去重与 token 估算、代理对安全 `eof`、跨 run spill 错误码统一 `invalid_spill_id`、子审批工作区缓存跨对话串键、项目技能加载提示、spill 清理接入与技能缓存轻量校验）。
+- **UI 走查**：通过；11 项 UI/UX 缺陷（0 高 / 2 中 / 9 低）已修 9 项，U-10（下载按钮无 IPC 时 disabled）、U-11（数字字段原生 min/max 校验先于自定义中文校验）低优先未修。
+- **Gitee 与更新通道**：Gitee 仍只镜像代码与 tag（不建 Gitee Release、不传安装包）；客户端更新只走 gh-proxy.com 镜像的 GitHub feed 与 GitHub 官方源，不从 Gitee 下载。
 
 ### v2.4.0 更新
 
@@ -128,7 +138,7 @@
 
 - **MCP & 技能系统**
   - MCP：「设置 → MCP 服务器」可添加/编辑/删除/启用/测试连接（保存、启用、探活均需原生确认，本地命令以用户权限运行、不经沙箱）；聊天头部可按对话多选已启用服务器；工具以 `mcp__<serverName>__<工具>` 命名空间进入 Agent 工具循环（默认逐次审批）
-  - Skills：预设系统提示（System Prompt），在主界面快速切换「搭档」人格
+  - Skills：「设置 → 技能」可查看/启用/禁用技能（来源：项目 `.chat-in-one/skills`、`.agents/skills`、用户目录、内置）；模型通过 `skill({name})` 按需加载正文；主界面仍可快速切换旧「搭档」人格
 
 ---
 
@@ -185,7 +195,7 @@ npm run dist
    git commit -m "release: vX.Y.Z"
    ```
 
-   以上命令都必须通过；`v2.4.0` 的完整发布检查清单见 [docs/release-checklist-agent-v2.4.0.md](docs/release-checklist-agent-v2.4.0.md)。
+   以上命令都必须通过；`v2.5.0` 的完整发布检查清单见 [docs/release-checklist-agent-v2.5.0.md](docs/release-checklist-agent-v2.5.0.md)。
 
 3. **打包**
 
@@ -326,7 +336,8 @@ npm run dist
 - **Windows 进程树与终端语义残余**：`taskkill /T /F` 无法保证终止所有 detached/服务化子孙进程；命令引号/变量展开依赖 `cmd.exe`。
 - **过宽工作区**：可选主目录或盘符根作为工作区，只读工具会自动读取该目录（敏感文件规则除外）；建议选择具体项目目录。
 - 网络资源耗尽保护：工具输出/命令输出按上限截断，超时杀进程树；仅支持 OpenAI 兼容 `/chat/completions` 协议，非原生协议服务商按降级阶梯转普通回答。
-- **已知未做（v2.4.0 仍出界）**：Plan 模式（先计划后确认）、`web_search` 搜索工具、对比 Agent 化、全自动默认/永久白名单、定时任务/后台执行、工作区拖拽排序、工作区图标/颜色、多窗口、侧边栏对话搜索；子智能体的用户手动创建、子 run 断点续跑/独立继续执行、跨对话子 Agent、子 Agent 独立模型配置、并行工具执行；单根累计子 Agent 上限固定 4 未配置化；V24-4..V24-8 安全建议未修；MCP 资源工具/instructions 注入/导入导出、旧式 SSE transport 未做；Responses/Anthropic 适配器未做；沙箱网络限制未做（`enforcement:'partial'`，读取与网络不受限）；M3 遗留：真实服务商推理/compat 联调、发现缓存、`test-provider-connection` 仍走 chat-completions ping；外部引擎 Codex/DSH 的 standard 档仍只读；安全建议 G7（protocol 白名单未扩）未做。
+- **已知未做（v2.5.0 仍出界）**：Plan 模式（先计划后确认）、`web_search` 搜索工具、对比 Agent 化、全自动默认/永久白名单、定时任务/后台执行、工作区拖拽排序、工作区图标/颜色、多窗口、侧边栏对话搜索；子智能体的用户手动创建、子 run 断点续跑/独立继续执行、跨对话子 Agent、子 Agent 独立模型配置、并行工具执行；自动摘要压缩；技能脚本执行（技能只加载文本）；MCP 资源工具/instructions 注入/导入导出、旧式 SSE transport 未做；Responses/Anthropic 适配器未做；沙箱网络限制未做（`enforcement:'partial'`，读取与网络不受限）；M3 遗留：真实服务商推理/compat 联调、发现缓存、`test-provider-connection` 仍走 chat-completions ping；外部引擎 Codex/DSH 的 standard 档仍只读；安全建议 G7（protocol 白名单未扩）未做。
+- **v2.5 已知限制**：`agent-subagent-update` 节流事件未写 run JSONL（仅事件）；深度 2 孙 Agent 预算结算仅 loop 单测无 Electron E2E；v2.3.0 二进制回滚未实测；下载按钮在无 `exportAgentToolResult` IPC 时显示 disabled + title（U-10）；数字字段原生 `min/max` 校验先于自定义中文校验（U-11）；技能默认开启，工作区技能自动进入系统提示（与 `AGENTS.md` 同级提示注入面）；spill 为明文（与 run JSONL 同信任边界）；剪枝会丢失模型视图中的旧输出细节（run JSONL 仍完整，可用 `read_spill` 读取当前 run 的 spill）。
 - **外部引擎已知限制**：Codex 与 DSH (ACP) 均只开放只读档（standard 待真实冒烟通过）；外部引擎为实验性，协议随版本演进可能失败；不支持恢复/继续执行；外部引擎模式下隐藏 MCP 选择器、禁用「标准」「全自动」权限档；ACP 无 token delta（非逐字流式）、无 plan/todo/终端/文件系统能力。
 
 ---
@@ -343,9 +354,10 @@ npm run dist
   - 工具以 `mcp__<serverName>__<工具>` 命名空间进入 Agent 循环，默认逐次审批（`ask`，`full-auto` 下仍需审批）；不同服务器同名工具都保留；单服务器失败按服务器隔离并带 `serverName`/`errorCode` notice（结构化 `MCP_*` 错误码），其余继续；`displayArgs` 限长 4000、`structuredContent` 2MB 上限；HTTP 跨源重定向直接拒绝且不转发 Authorization
 
 - **技能（Skills）**
-  - 「设置 → AI 技能」中可以配置多个 system prompt，例如：
-    - 通用助手、代码专家、翻译官等
-  - 在主界面可以快速选择技能，自动覆盖当前对话的 system prompt
+  - 技能来源（按优先级）：`<workspace>/.chat-in-one/skills` > `<workspace>/.agents/skills` > `<userData>/skills` > `<appPath>/resources/skills`；支持 `<name>/SKILL.md` 与 `<name>.md`
+  - 渐进披露：系统提示只注入技能目录（`- name: description`，≤50 条 / ≤8KB）；模型调用 `skill({name})` 时才加载正文（≤64KB，`<skill_content>` 不可信数据边界）；不执行脚本；符号链接/路径逃逸拒绝
+  - 「设置 → 技能」页签：来源徽标、描述、模型可调用、启用开关、刷新、无效定义提示；`settings.agent.skills={enabled:true,disabled:[]}`（默认开启）；旧 `settings.skills` 搭子原样保留（主界面「搭档」切换不变，页签内只读展示）
+  - 工作区技能默认进入系统提示（与 `AGENTS.md` 同级提示注入面，发现时发 `project_skills_loaded` 提示）；关闭总开关后不注入技能目录、不注册 `skill` 工具
 
 ---
 
@@ -390,9 +402,9 @@ npm run dist
 
 ### 回归测试与资源构建
 
-- `npm test -- --runInBand`：Jest 全量测试（956 项 / 68 套件，v2.4.0 定稿），覆盖主进程、请求状态、上下文压缩、附件格式、模型参数、长文本缓存、回复格式自动识别、Agent 运行时/工具/三档权限/恢复/上下文/兼容降级/MCP 桥、工作区侧边栏与默认工作区、provider 配置契约、MCP 管理与探活、外部引擎（registry/probe/processHost/jsonRpc/eventMap/approvalBridge/ACP）、todo 只读清单、审批交互打磨、模型接入层（适配器/元数据/错误码/重试）、MCP v2.2（schema v2/HTTP/凭据/错误码）、Windows 沙箱执行器、DSH (ACP) 后端、子智能体（manager/runtime/tools/budget/result、权限收紧矩阵、嵌套 UI 卡片、重启对账）、v2/v2.1/v2.1.1/v2.2/v2.3/v2.4 验收与安全/旧数据兼容测试。
-- `npm run test:electron`：在隐藏的 Electron 窗口中运行页面检查（73 项，v2.4.0 定稿），包括 DOM/设置/沙箱、模式开关与对比入口已移除、旧对比只读、Agent 停止等待权威终态、子 Agent 卡片与设置页开关等；使用临时用户目录和模拟 IPC，不读取真实设置，也不请求模型服务。
-- `npm run test:agent`：Agent 端到端（真实 preload/IPC 与 loopback 模型服务，main 48 + crash 1 + verify 3，v2.4.0 定稿）：多步循环、审批允许/拒绝/停止、超时与截断、恢复续跑、上下文预算与 AGENTS.md、兼容降级、三档权限、工作区侧边栏/默认工作区、MCP 桥（含同名工具/displayArgs 限长）、todo 清单、审批打磨、沙箱字段、无 mode 默认路径等。
+- `npm test -- --runInBand`：Jest 全量测试（1091 项 / 78 套件，v2.5.0 定稿），覆盖主进程、请求状态、上下文压缩、附件格式、模型参数、长文本缓存、回复格式自动识别、Agent 运行时/工具/三档权限/恢复/上下文/兼容降级/MCP 桥、工作区侧边栏与默认工作区、provider 配置契约、MCP 管理与探活、外部引擎（registry/probe/processHost/jsonRpc/eventMap/approvalBridge/ACP）、todo 只读清单、审批交互打磨、模型接入层（适配器/元数据/错误码/重试）、MCP v2.2（schema v2/HTTP/凭据/错误码）、Windows 沙箱执行器、DSH (ACP) 后端、子智能体（manager/runtime/tools/budget/result、权限收紧矩阵、嵌套 UI 卡片、重启对账）、v2.5 Skills 渐进披露/工具输出管理（spill/剪枝/重复提醒）/上下文压力可视化、v2/v2.1/v2.1.1/v2.2/v2.3/v2.4/v2.5 验收与安全/旧数据兼容测试。
+- `npm run test:electron`：在隐藏的 Electron 窗口中运行页面检查（73 项，v2.5.0 定稿），包括 DOM/设置/沙箱、模式开关与对比入口已移除、旧对比只读、Agent 停止等待权威终态、子 Agent 卡片与设置页开关、技能设置页/spill 徽标/上下文状态行等；使用临时用户目录和模拟 IPC，不读取真实设置，也不请求模型服务。
+- `npm run test:agent`：Agent 端到端（真实 preload/IPC 与 loopback 模型服务，main 48 + crash 1 + verify 3，v2.5.0 定稿）：多步循环、审批允许/拒绝/停止、超时与截断、恢复续跑、上下文预算与 AGENTS.md、兼容降级、三档权限、工作区侧边栏/默认工作区、MCP 桥（含同名工具/displayArgs 限长）、todo 清单、审批打磨、沙箱字段、技能/工具输出管理/上下文压力、无 mode 默认路径等。
 - `npm run test:stress`：客户端长文本压力场景（7 项：百万及 500 万字符输入/输出、非流式长回复、服务端完成后保持连接、提前断流、无数据超时、停止）加 1 个 Agent 50 步长任务场景（大工具输出 + 10 万字符最终文本，`npm run test:agent-stress` 可单独运行）；使用真实渲染器、preload、IPC 和本机 HTTP 模拟服务，并校验完整内容、文件保存、重新加载和页面响应。用户数据在隔离临时目录中，不调用真实模型接口；500 万字符是当前测试规模，不代表客户端绝对上限或模型可输出的字数。
 - `npm run test:agent-only`：v2.1.1 独立验收（真实 preload/IPC，27 项：无 mode 默认路径、工作区化侧边栏、默认工作区、组内新对话/折叠、重命名/移除、Ctrl+N、直答退场、continuation_workspace_changed、readonly、full-auto 工作区绑定、旧数据兼容与导出导入，以及 MCP CRUD/确认/探活/选择器、同名工具隔离、provider 契约/导出/脱敏）。
 - `npm run test:external`：外部引擎 Electron 端到端（真实 preload/IPC + 假 Codex app-server 夹具，13 项：引擎配置/选择/列表不泄漏路径、L1 文本流、外部 run header、L2 命令工具卡、命令审批 allow/deny、M3 审批卡打磨、停止中断、崩溃回退条、full-auto 降级提示、no-leaks）。
