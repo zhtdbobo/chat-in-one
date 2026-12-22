@@ -206,4 +206,30 @@ describe('v2.4 B renderer: subagent approval attribution', () => {
         );
         expect(byField(parent.element, 'workspace').textContent).toBe('parent-ws');
     });
+
+    test('V25-5: scoped subagent workspace cache lookup uses the approval requestId prefix', () => {
+        const { AgentUi } = setupAgentUi();
+        const childApproval = {
+            approvalId: 'ap-10', callId: 'c10', tool: 'run_command', source: 'builtin', risk: 'command',
+            target: { command: 'npm test', cwd: 'C:\\child', cwdRelative: '.', operation: 'command' },
+            subagent: { subagentId: 'sa-1', name: 'writer', depth: 1 }
+        };
+        const agent = {
+            workspace: { name: 'parent-ws', path: 'C:\\parent' },
+            subagentWorkspaces: new Map([
+                ['req-A|sa-1', { name: 'child-A', path: 'C:\\A' }],
+                ['req-B|sa-1', { name: 'child-B', path: 'C:\\B' }]
+            ])
+        };
+        const viewA = AgentUi.createApprovalItem({ requestId: 'req-A#sa1' }, agent, childApproval);
+        expect(byField(viewA.element, 'workspace').textContent).toBe('child-A');
+        const viewB = AgentUi.createApprovalItem({ requestId: 'req-B#sa1' }, agent, childApproval);
+        expect(byField(viewB.element, 'workspace').textContent).toBe('child-B');
+        // Nested (grandchild) derived request ids strip every #saN suffix.
+        const viewNested = AgentUi.createApprovalItem({ requestId: 'req-A#sa1#sa2' }, agent, childApproval);
+        expect(byField(viewNested.element, 'workspace').textContent).toBe('child-A');
+        // Unknown request scope falls back to the parent workspace, never another chat's child.
+        const viewOther = AgentUi.createApprovalItem({ requestId: 'req-C#sa1' }, agent, childApproval);
+        expect(byField(viewOther.element, 'workspace').textContent).toBe('parent-ws');
+    });
 });

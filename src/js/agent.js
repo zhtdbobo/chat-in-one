@@ -36,9 +36,23 @@ const ORPHAN_APPROVAL_CONTEXT_LIMIT = 16;
 const subagentWorkspaceCache = new Map();
 const SUBAGENT_WORKSPACE_CACHE_LIMIT = 32;
 
-function rememberSubagentWorkspace(subagentId, workspace) {
+// v2.5 fix (V25-5): subagentId (`sa-1`) is only unique within one root tree,
+// so the cache key is scoped by the parent/root requestId to keep concurrent
+// chats from overwriting each other's child workspace snapshots.
+function normalizeSubagentParentRequestId(value) {
+    return String(value == null ? '' : value).trim().replace(/(?:#sa\d+)+$/, '').slice(0, 200);
+}
+
+function subagentWorkspaceCacheKey(parentRequestId, subagentId) {
     const id = typeof subagentId === 'string' ? subagentId.slice(0, 80) : '';
-    if (!id || !workspace || typeof workspace !== 'object') return;
+    if (!id) return '';
+    const parent = normalizeSubagentParentRequestId(parentRequestId);
+    return (parent ? parent + '|' : '') + id;
+}
+
+function rememberSubagentWorkspace(parentRequestId, subagentId, workspace) {
+    const key = subagentWorkspaceCacheKey(parentRequestId, subagentId);
+    if (!key || !workspace || typeof workspace !== 'object') return;
     const name = typeof workspace.name === 'string' ? workspace.name.slice(0, 80) : '';
     if (!name) return;
     const snapshot = {
@@ -46,8 +60,8 @@ function rememberSubagentWorkspace(subagentId, workspace) {
         name,
         path: typeof workspace.path === 'string' ? workspace.path.slice(0, 1024) : ''
     };
-    subagentWorkspaceCache.delete(id);
-    subagentWorkspaceCache.set(id, snapshot);
+    subagentWorkspaceCache.delete(key);
+    subagentWorkspaceCache.set(key, snapshot);
     while (subagentWorkspaceCache.size > SUBAGENT_WORKSPACE_CACHE_LIMIT) {
         const oldest = subagentWorkspaceCache.keys().next().value;
         subagentWorkspaceCache.delete(oldest);
@@ -1259,7 +1273,7 @@ const Agent = {
                 // rendering always uses textContent.
                 const subagentId = typeof data.subagentId === 'string' ? data.subagentId.slice(0, 80) : '';
                 if (!subagentId) break;
-                rememberSubagentWorkspace(subagentId, data.workspace);
+                rememberSubagentWorkspace(request.requestId || data.requestId, subagentId, data.workspace);
                 const existing = (agent.subagents || []).find(item => item.subagentId === subagentId);
                 if (existing) break;
                 if (!Array.isArray(agent.subagents)) agent.subagents = [];
@@ -1390,7 +1404,7 @@ const Agent = {
         // reload / raw IPC). Nested subagent events carry the root requestId,
         // but the cache is keyed by subagentId so child approvals can find it.
         if (type === 'agent-subagent-start') {
-            rememberSubagentWorkspace(data.subagentId, data.workspace);
+            rememberSubagentWorkspace(data.requestId, data.subagentId, data.workspace);
             return;
         }
         if (type !== 'agent-approval-request' && type !== 'agent-approval-resolved') return;
@@ -1407,11 +1421,13 @@ const Agent = {
         // Child approvals use a derived requestId (`${parent}#saN`): fall back
         // to the parent's run-start context and prefer the cached workspace of
         // the subagent named in the approval metadata.
-        const parentRequestId = requestId.includes('#sa') ? requestId.slice(0, requestId.indexOf('#sa')) : requestId;
+        const parentRequestId = normalizeSubagentParentRequestId(requestId) || requestId;
         const baseContext = orphanApprovalContexts.get(requestId) || orphanApprovalContexts.get(parentRequestId) || null;
         const subagentId = data.subagent && typeof data.subagent === 'object' && typeof data.subagent.subagentId === 'string'
             ? data.subagent.subagentId.slice(0, 80) : '';
-        const cachedWorkspace = subagentId ? subagentWorkspaceCache.get(subagentId) || null : null;
+        const cachedWorkspace = subagentId
+            ? subagentWorkspaceCache.get(subagentWorkspaceCacheKey(parentRequestId, subagentId)) || null
+            : null;
         const context = {
             chatId: (baseContext && baseContext.chatId) || (typeof data.chatId === 'string' ? data.chatId : ''),
             workspace: cachedWorkspace || (baseContext && baseContext.workspace) || null

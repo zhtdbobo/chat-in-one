@@ -584,13 +584,13 @@
                         <!-- v2.5 A: Skills tab -->
                         <div id="tab-skills" class="tab-pane" data-skills-enabled="true">
                             <div class="settings-section-title">技能（Skills）</div>
-                            <p class="skills-intro">技能是放在工作区或用户目录的 <code>SKILL.md</code> 指令包：模型只看到名称与描述，需要时调用 <code>skill</code> 加载正文。技能是可选指令，默认不执行脚本，不改变安全约束、审批与工作区规则。</p>
+                            <p class="skills-intro">技能是放在项目（工作区）或用户目录的 <code>SKILL.md</code> 指令包：模型只看到名称与描述，需要时调用 <code>skill</code> 加载正文。项目技能（工作区 <code>.chat-in-one/skills</code> 或 <code>.agents/skills</code>）会自动进入模型可见的技能目录，运行时会在时间线提示「已加载 N 个项目技能」。技能是可选指令，默认不执行脚本，不改变安全约束、审批与工作区规则。</p>
                             <div class="form-group">
                                 <label class="skills-toggle-label" for="skills-enabled"><input type="checkbox" id="skills-enabled" aria-describedby="skills-enabled-hint" style="width:16px;height:16px;flex-shrink:0;"><span>启用技能（Skills）</span></label>
                                 <p id="skills-enabled-hint" class="skills-hint">开启后模型可在系统提示看到技能目录并按需加载；关闭后不注入目录、无 skill 工具。默认开启。</p>
                             </div>
                             <p id="skills-global-off-note" class="skills-global-off-note" hidden>技能已全局关闭：不注入技能目录，模型无法调用 skill 工具；列表与停用状态保留。</p>
-                            <div class="skills-toolbar"><button type="button" id="skills-refresh-btn" class="btn btn-ghost btn-sm"><i class="ph ph-arrows-clockwise" aria-hidden="true"></i> 刷新技能</button><span id="skills-list-status" class="skills-list-status" role="status" aria-live="polite">尚未读取技能。</span></div>
+                            <div class="skills-toolbar"><button type="button" id="skills-refresh-btn" class="btn btn-ghost btn-sm"><i class="ph ph-arrows-clockwise" aria-hidden="true"></i><span class="skills-refresh-label">刷新技能</span></button><span id="skills-list-status" class="skills-list-status" role="status" aria-live="polite">尚未读取技能。</span></div>
                             <p id="skills-roots" class="skills-roots"></p>
                             <div id="skills-list" class="skills-list" role="list" aria-label="技能列表"></div>
                             <p id="skills-empty" class="skills-empty" hidden>未发现技能。把 SKILL.md 放到工作区 .chat-in-one/skills/（或 .agents/skills/）或用户技能目录后，点「刷新技能」。</p>

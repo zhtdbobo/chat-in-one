@@ -136,18 +136,76 @@ describe('v2.5 A skills: discovery priority and forms (AC-1)', () => {
         expect(result.errors.some(e => e.code === 'name_mismatch')).toBe(true);
     });
 
-    test('symlink escape is rejected (when symlink creation is available)', () => {
+    test('symlink escape is rejected, valid siblings still load, and the junction is really created', () => {
+        writeSkill(workspacePath, '.chat-in-one/skills/good/SKILL.md', { name: 'good', description: 'ok' });
         const outside = path.join(root, 'outside');
         writeSkill(outside, 'evil/SKILL.md', { name: 'evil', description: 'escape' });
+        const skillsDir = path.join(workspacePath, '.chat-in-one', 'skills');
+        fs.mkdirSync(skillsDir, { recursive: true });
         let linked = false;
         try {
-            fs.symlinkSync(path.join(outside, 'evil'), path.join(workspacePath, '.chat-in-one', 'skills', 'evil'), 'junction');
+            fs.symlinkSync(path.join(outside, 'evil'), path.join(skillsDir, 'evil'), 'junction');
             linked = true;
-        } catch (_) { /* Windows without symlink privilege: skip */ }
-        if (!linked) return;
+        } catch (_) { /* environment without symlink support */ }
+        expect(linked).toBe(true);
         const result = skills.discoverSkills(options());
-        expect(result.skills.some(s => s.name === 'evil')).toBe(false);
+        expect(result.skills.map(s => s.name)).toEqual(['good']);
         expect(result.errors.some(e => e.code === 'skill_path_escape')).toBe(true);
+    });
+
+    test('a symlink pointing to a file inside the same root is allowed', () => {
+        const skillsDir = path.join(workspacePath, '.chat-in-one', 'skills');
+        fs.mkdirSync(skillsDir, { recursive: true });
+        const target = path.join(skillsDir, 'linked-target.md');
+        const content = '---\nname: linked\ndescription: linked via symlink\n---\nLINKED-BODY';
+        fs.writeFileSync(target, content, 'utf8');
+        const link = path.join(skillsDir, 'linked.md');
+        let linked = false;
+        try {
+            fs.symlinkSync(target, link, 'file');
+            linked = true;
+        } catch (_) { /* Windows without file-symlink privilege */ }
+        let spy = null;
+        if (!linked) {
+            // Simulate the symlink branch with a real in-root file when the OS
+            // refuses file symlink creation (e.g. Windows without privilege).
+            fs.writeFileSync(link, content, 'utf8');
+            const realLstat = fs.lstatSync;
+            spy = jest.spyOn(fs, 'lstatSync').mockImplementation((p, ...rest) => {
+                if (path.resolve(String(p)) === path.resolve(link)) {
+                    return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
+                }
+                return realLstat.call(fs, p, ...rest);
+            });
+        }
+        try {
+            const result = skills.discoverSkills(options());
+            expect(result.skills.map(s => s.name)).toContain('linked');
+            expect(result.errors.some(e => e.code === 'skill_path_escape')).toBe(false);
+            expect(result.errors.some(e => e.code === 'skill_entry_error')).toBe(false);
+        } finally {
+            if (spy) spy.mockRestore();
+        }
+    });
+
+    test('an entry processing error becomes skill_entry_error and does not abort discovery', () => {
+        writeSkill(workspacePath, '.chat-in-one/skills/good/SKILL.md', { name: 'good', description: 'ok' });
+        const broken = path.join(workspacePath, '.chat-in-one', 'skills', 'broken');
+        fs.mkdirSync(broken, { recursive: true });
+        const realLstat = fs.lstatSync;
+        const spy = jest.spyOn(fs, 'lstatSync').mockImplementation((p, ...rest) => {
+            if (path.resolve(String(p)) === path.resolve(broken)) {
+                return { isSymbolicLink() { throw new Error('boom'); }, isDirectory: () => false, isFile: () => false };
+            }
+            return realLstat.call(fs, p, ...rest);
+        });
+        try {
+            const result = skills.discoverSkills(options());
+            expect(result.skills.map(s => s.name)).toEqual(['good']);
+            expect(result.errors.some(e => e.code === 'skill_entry_error')).toBe(true);
+        } finally {
+            spy.mockRestore();
+        }
     });
 });
 
@@ -299,6 +357,27 @@ describe('v2.5 A skills: cache, settings and listing (AC-5/AC-6)', () => {
         expect(two.skills[0].description).toBe('second');
         skills.refreshSkillCache();
         expect(skills.discoverSkills(options())).not.toBe(two);
+    });
+
+    test('cache hit skips directory re-enumeration but still detects new skills', () => {
+        writeSkill(workspacePath, '.chat-in-one/skills/one/SKILL.md', { name: 'one', description: 'one' });
+        const first = skills.discoverSkills(options());
+        expect(first.skills.map(s => s.name)).toEqual(['one']);
+        const spy = jest.spyOn(fs, 'readdirSync');
+        try {
+            const second = skills.discoverSkills(options());
+            expect(second).toBe(first);
+            expect(spy.mock.calls.filter(call => String(call[0]).includes('.chat-in-one'))).toHaveLength(0);
+        } finally {
+            spy.mockRestore();
+        }
+        // A new sibling directory changes the root mtime -> cache miss -> re-enumerated.
+        writeSkill(workspacePath, '.chat-in-one/skills/two/SKILL.md', { name: 'two', description: 'two' });
+        const rootDir = path.join(workspacePath, '.chat-in-one', 'skills');
+        const future = new Date(Date.now() + 2000);
+        fs.utimesSync(rootDir, future, future);
+        const third = skills.discoverSkills(options());
+        expect(third.skills.map(s => s.name)).toEqual(['one', 'two']);
     });
 
     test('settings defaults are enabled:true disabled:[]; normalization filters invalid and caps', () => {

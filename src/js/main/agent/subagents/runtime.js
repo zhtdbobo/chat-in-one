@@ -469,7 +469,11 @@ function createDelegationRuntime(host = {}) {
                 }
             } : {})
         };
-            const childSchemas = buildToolSchemas(childRegistry);
+            // v2.5 fix (V25-2): read_spill stays registered for execution but
+            // its schema is withheld until this run actually spills a result
+            // (loop.js adds it once); the parent run uses the same gate.
+            const childSchemas = buildToolSchemas(childRegistry)
+                .filter(schema => !schema || !schema.function || schema.function.name !== 'read_spill');
             childCtx.toolSchemas = childSchemas;
             childCtx.toolSchemaTokens = textBudget.estimateToolSchemas(childSchemas);
 

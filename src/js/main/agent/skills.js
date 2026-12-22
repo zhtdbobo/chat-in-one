@@ -206,6 +206,7 @@ function pushScanLimitError(errors, rootPath) {
 function enumerateCandidates(roots) {
     const candidates = [];
     const errors = [];
+    const dirs = [];
     const state = { visited: 0 };
 
     for (const root of roots) {
@@ -217,6 +218,10 @@ function enumerateCandidates(roots) {
         const walk = (dir, depth) => {
             if (state.visited >= SKILL_SCAN_MAX_DIRS) { pushScanLimitError(errors, root.path); return; }
             state.visited += 1;
+            try {
+                const dirStat = fs.statSync(dir);
+                dirs.push({ path: dir, mtimeMs: dirStat.mtimeMs });
+            } catch (_) { return; }
             if (depth >= 1) {
                 const skillFile = path.join(dir, 'SKILL.md');
                 try {
@@ -235,37 +240,53 @@ function enumerateCandidates(roots) {
             catch (_) { return; }
             for (const entry of entries) {
                 const full = path.join(dir, entry.name);
-                let lst;
-                try { lst = fs.lstatSync(full); } catch (_) { continue; }
-                if (lst.isSymbolicLink()) {
-                    // Never follow symlinked directories. A symlinked file is
-                    // accepted only when its real target stays inside the root.
-                    let real;
-                    try { real = fs.realpathSync.native(full); } catch (_) { continue; }
-                    if (!isSameOrInside(root.realPath, real)) {
-                        errors.push({ code: 'skill_path_escape', message: '技能路径逃逸：' + entry.name, path: full });
+                try {
+                    let lst;
+                    try { lst = fs.lstatSync(full); } catch (_) { continue; }
+                    if (lst.isSymbolicLink()) {
+                        // Never follow symlinked directories. A symlinked file is
+                        // accepted only when its real target stays inside the root.
+                        let real;
+                        try { real = fs.realpathSync.native(full); } catch (_) { continue; }
+                        if (!isSameOrInside(rootReal, real)) {
+                            errors.push({ code: 'skill_path_escape', message: '技能路径逃逸：' + entry.name, path: full });
+                            continue;
+                        }
+                        let target;
+                        try { target = fs.statSync(real); } catch (_) { continue; }
+                        if (target.isDirectory()) continue;
+                        if (target.isFile() && /\.md$/i.test(entry.name) && entry.name.toLowerCase() !== 'skill.md') {
+                            candidates.push({ filePath: full, dirPath: null, expectedName: entry.name.replace(/\.md$/i, ''), form: 'flat', source: root.source, rootLabel: root.label, rootReal });
+                        }
                         continue;
                     }
-                    let target;
-                    try { target = fs.statSync(real); } catch (_) { continue; }
-                    if (target.isDirectory()) continue;
-                    if (target.isFile() && /\.md$/i.test(entry.name) && entry.name.toLowerCase() !== 'skill.md') {
+                    if (lst.isDirectory()) {
+                        if (depth < SKILL_SCAN_MAX_DEPTH) walk(full, depth + 1);
+                        continue;
+                    }
+                    if (lst.isFile() && /\.md$/i.test(entry.name) && entry.name.toLowerCase() !== 'skill.md') {
                         candidates.push({ filePath: full, dirPath: null, expectedName: entry.name.replace(/\.md$/i, ''), form: 'flat', source: root.source, rootLabel: root.label, rootReal });
                     }
-                    continue;
-                }
-                if (lst.isDirectory()) {
-                    if (depth < SKILL_SCAN_MAX_DEPTH) walk(full, depth + 1);
-                    continue;
-                }
-                if (lst.isFile() && /\.md$/i.test(entry.name) && entry.name.toLowerCase() !== 'skill.md') {
-                    candidates.push({ filePath: full, dirPath: null, expectedName: entry.name.replace(/\.md$/i, ''), form: 'flat', source: root.source, rootLabel: root.label, rootReal });
+                } catch (error) {
+                    // One unreadable/invalid entry must never abort discovery of
+                    // the remaining skills (V25-1).
+                    errors.push({
+                        code: 'skill_entry_error',
+                        message: '技能条目处理失败：' + String(error && error.message ? error.message : error || '未知错误').slice(0, 200),
+                        path: full
+                    });
                 }
             }
         };
-        walk(rootReal, 0);
+        try { walk(rootReal, 0); } catch (error) {
+            errors.push({
+                code: 'skill_entry_error',
+                message: '技能目录扫描失败：' + String(error && error.message ? error.message : error || '未知错误').slice(0, 200),
+                path: rootReal
+            });
+        }
     }
-    return { candidates, errors };
+    return { candidates, errors, dirs };
 }
 
 function readCandidate(candidate) {
@@ -359,14 +380,46 @@ function candidateSignature(candidates) {
     }).join('\n');
 }
 
+function directorySignature(dirs) {
+    return (Array.isArray(dirs) ? dirs : []).map(dir => {
+        try {
+            const st = fs.statSync(dir.path);
+            return dir.path + '|' + st.mtimeMs;
+        } catch (_) { return dir.path + '|missing'; }
+    }).join('\n');
+}
+
+function rootSignature(roots) {
+    return (Array.isArray(roots) ? roots : []).map(root => {
+        try {
+            const st = fs.statSync(root.path);
+            return root.path + '|' + st.mtimeMs;
+        } catch (_) { return root.path + '|missing'; }
+    }).join('\n');
+}
+
 function discoverSkills(options = {}) {
     const opts = options && typeof options === 'object' ? options : {};
     const roots = resolveSkillRoots(opts);
-    const enumeration = enumerateCandidates(roots);
     const key = skillCacheKey(opts);
-    const signature = candidateSignature(enumeration.candidates) + '\n' + roots.map(r => r.path).join('\n');
+    const rootsKey = roots.map(r => r.path).join('\n');
     const cached = cache.get(key);
-    if (cached && cached.signature === signature) return cached.result;
+    // v2.5 fix (V25-7): on a cache hit only stat the cached roots, visited
+    // directories and candidate files — no full directory re-enumeration.
+    if (cached && cached.rootsKey === rootsKey
+        && cached.rootSig === rootSignature(roots)
+        && Array.isArray(cached.dirs) && cached.dirsSignature === directorySignature(cached.dirs)
+        && Array.isArray(cached.candidates)
+        && cached.signature === candidateSignature(cached.candidates) + '\n' + rootsKey) {
+        return cached.result;
+    }
+    const enumeration = enumerateCandidates(roots);
+    const signature = candidateSignature(enumeration.candidates) + '\n' + rootsKey;
+    if (cached && cached.signature === signature && cached.rootsKey === rootsKey
+        && cached.rootSig === rootSignature(roots)
+        && Array.isArray(cached.dirs) && cached.dirsSignature === directorySignature(cached.dirs)) {
+        return cached.result;
+    }
 
     const skills = [];
     const seen = new Set();
@@ -394,7 +447,15 @@ function discoverSkills(options = {}) {
             return { source: root.source, label: root.label, path: root.path, exists };
         })
     };
-    cache.set(key, { signature, result });
+    cache.set(key, {
+        signature,
+        result,
+        rootsKey,
+        rootSig: rootSignature(roots),
+        candidates: enumeration.candidates,
+        dirs: enumeration.dirs,
+        dirsSignature: directorySignature(enumeration.dirs)
+    });
     return result;
 }
 
@@ -470,7 +531,12 @@ function listSkillsForIpc(options = {}) {
         ok: true,
         skills: discovered.skills.map(skill => publicSkillView(skill, disabledSet)),
         roots: discovered.roots.map(root => ({ source: root.source, label: root.label, path: root.path })),
-        errors: discovered.errors.map(error => ({ code: error.code || 'skill_invalid', message: error.message || '技能定义无效' }))
+        errors: discovered.errors.map(error => ({
+            code: error.code || 'skill_invalid',
+            message: error.message || '技能定义无效',
+            ...(error.name ? { name: String(error.name).slice(0, 80) } : {}),
+            ...(error.path ? { path: String(error.path).slice(0, 400) } : {})
+        }))
     };
 }
 

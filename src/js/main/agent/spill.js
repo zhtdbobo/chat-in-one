@@ -45,6 +45,35 @@ function isValidSpillId(id) {
     return typeof id === 'string' && SPILL_ID_PATTERN.test(id);
 }
 
+// Slices a string by Unicode code points without allocating an array of the
+// whole file. `offset`/`limit` count code points; surrogate pairs are never
+// split. Returns { content, totalChars, consumed }.
+function sliceCodePoints(text, offset, limit) {
+    const value = typeof text === 'string' ? text : String(text == null ? '' : text);
+    const startOffset = Number.isInteger(offset) && offset > 0 ? offset : 0;
+    const maxChars = Number.isInteger(limit) && limit > 0 ? limit : 0;
+    const endOffset = startOffset + maxChars;
+    const length = value.length;
+    let totalChars = 0;
+    let startIndex = -1;
+    let endIndex = length;
+    for (let i = 0; i < length;) {
+        const code = value.charCodeAt(i);
+        const pair = code >= 0xD800 && code <= 0xDBFF && i + 1 < length
+            && value.charCodeAt(i + 1) >= 0xDC00 && value.charCodeAt(i + 1) <= 0xDFFF;
+        if (totalChars === startOffset) startIndex = i;
+        if (maxChars > 0 && totalChars === endOffset) endIndex = i;
+        totalChars += 1;
+        i += pair ? 2 : 1;
+    }
+    if (startIndex < 0) startIndex = length;
+    if (maxChars <= 0) endIndex = startIndex;
+    if (endIndex < startIndex) endIndex = startIndex;
+    const content = value.slice(startIndex, endIndex);
+    const consumed = Math.max(0, Math.min(maxChars, totalChars - startOffset));
+    return { content, totalChars, consumed };
+}
+
 // Allocates the next sequential id for this run by scanning existing files.
 function allocateSpillId(runId, runsDir) {
     const dir = spillDirFor(runId, runsDir);
@@ -140,10 +169,16 @@ function readSpill(runId, id, options = {}) {
     if (!Number.isInteger(offset) || offset < 0) return { ok: false, error: { code: 'invalid_arguments', message: 'offset 必须是非负整数' } };
     if (!Number.isInteger(limit) || limit < 1) return { ok: false, error: { code: 'invalid_arguments', message: 'limit 必须是正整数' } };
     if (limit > READ_SPILL_MAX_LIMIT) limit = READ_SPILL_MAX_LIMIT;
-    const chars = Array.from(text);
-    const totalChars = chars.length;
-    const content = chars.slice(offset, offset + limit).join('');
-    return { ok: true, id: rawId, offset, limit, totalChars, eof: offset + content.length >= totalChars, content };
+    const sliced = sliceCodePoints(text, offset, limit);
+    return {
+        ok: true,
+        id: rawId,
+        offset,
+        limit,
+        totalChars: sliced.totalChars,
+        eof: offset + sliced.consumed >= sliced.totalChars,
+        content: sliced.content
+    };
 }
 
 function cleanupSpillDir(runId, runsDir) {

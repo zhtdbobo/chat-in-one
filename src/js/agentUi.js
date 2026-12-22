@@ -4068,7 +4068,7 @@ const AgentUi = {
             if (!(total > 0 || prompt != null || completion != null)) return '—';
             return '输入 ' + (prompt != null ? agentUiFormatNumber(prompt) : '—') +
                 ' · 输出 ' + (completion != null ? agentUiFormatNumber(completion) : '—') +
-                ' · 合计 ' + agentUiFormatNumber(total);
+                ' · 合计 ' + agentUiFormatNumber(total) + ' tokens';
         };
         if (isExternalRun) {
             const section = agentUiEl('section', 'agent-run-record-context');
@@ -4142,16 +4142,16 @@ const AgentUi = {
                 addMetric('outputReserve', '输出预留', latest ? agentUiFormatNumber(latest.outputReserve) + ' tokens' : '—');
                 addMetric('percent', '当前占用', knownWindow ? '~' + percent + '%' : '—');
                 addMetric('remaining', '剩余',
-                    knownWindow && latest.remaining != null ? '~' + agentUiFormatNumber(latest.remaining) : '—');
+                    knownWindow && latest.remaining != null ? '~' + agentUiFormatNumber(latest.remaining) + ' tokens' : '—');
                 addMetric('actualUsage', '实际 usage', formatUsageDetail(usageForContext));
                 addMetric('spillStats', '已落盘',
                     spillStats.count > 0
-                        ? '已落盘 ' + spillStats.count + ' 处 · ' + agentUiFormatNumber(spillStats.chars) + ' 字符'
-                        : '0 处');
+                        ? ' ' + spillStats.count + ' 处 · ' + agentUiFormatNumber(spillStats.chars) + ' 字符'
+                        : ' 0 处');
                 addMetric('prunedStats', '已裁剪',
                     prunedStats.count > 0
-                        ? '已裁剪 ' + prunedStats.count + ' 处 · 释放 ' + agentUiFormatNumber(prunedStats.freedChars) + ' 字符'
-                        : '0 处');
+                        ? ' ' + prunedStats.count + ' 处 · 释放 ' + agentUiFormatNumber(prunedStats.freedChars) + ' 字符'
+                        : ' 0 处');
                 section.appendChild(grid);
                 const warning = agentUiEl('p', 'agent-context-warning');
                 warning.hidden = level === 'normal';
@@ -4434,13 +4434,19 @@ const AgentUi = {
         const subagentMeta = approval && approval.subagent && typeof approval.subagent === 'object' ? approval.subagent : null;
         const subagentWorkspaceName = (() => {
             if (!subagentMeta || !subagentMeta.subagentId) return '';
-            const id = String(subagentMeta.subagentId).slice(0, 80);
+            const rawId = String(subagentMeta.subagentId).slice(0, 80);
+            // v2.5 fix (V25-5): the cache is scoped by parent/root requestId;
+            // child approvals carry a derived requestId (`${parent}#saN`).
+            const approvalRequestId = String((request && request.requestId) || approval.requestId || '').slice(0, 200);
+            const parentRequestId = approvalRequestId.replace(/(?:#sa\d+)+$/, '');
+            const id = parentRequestId ? (parentRequestId + '|' + rawId) : rawId;
             if (agent && agent.subagentWorkspaces && typeof agent.subagentWorkspaces.get === 'function') {
-                const cached = agent.subagentWorkspaces.get(id);
+                const cached = agent.subagentWorkspaces.get(id)
+                    || (id !== rawId ? agent.subagentWorkspaces.get(rawId) : null);
                 if (cached && typeof cached.name === 'string' && cached.name) return cached.name;
             }
             const list = agent && Array.isArray(agent.subagents) ? agent.subagents : [];
-            const entry = list.find(item => item && item.subagentId === id);
+            const entry = list.find(item => item && item.subagentId === rawId);
             if (entry && entry.workspace && typeof entry.workspace === 'object'
                 && typeof entry.workspace.name === 'string' && entry.workspace.name) {
                 return entry.workspace.name;

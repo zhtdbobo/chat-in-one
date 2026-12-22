@@ -58,7 +58,7 @@
 | 旧搭子（渲染层现有数据） | `getAllCompanions()`（内置 14 + `state.settings.skills` 用户自定义） | 旧搭子兼容展示，不走 `listSkills` |
 | 保存 | `save-settings` 白名单接受 `agent.skills.enabled` 与 `agent.skills.disabled`（技能名截断/去重/上限 200）；`get-settings` 投影返回同样字段；旧设置缺字段走 `{ enabled:true, disabled:[] }` | 保存后主进程下一步/下一次运行生效 |
 
-- 技能来源标签：`workspace`→「工作区」、`user`→「用户」、`builtin`→「内置」、`legacy`→「旧搭子」（仅旧搭子区）。字段缺失时：`description` 空显示「（无描述）」；`modelInvocable` 缺失按 `true`；`enabled` 由 `disabled` 派生或主进程返回，冲突时以 `disabled` 为准。
+- 技能来源标签：`workspace`→「项目」、`user`→「用户」、`builtin`→「内置」、`legacy`→「旧搭子」（仅旧搭子区）。字段缺失时：`description` 空显示「（无描述）」；`modelInvocable` 缺失按 `true`；`enabled` 由 `disabled` 派生或主进程返回，冲突时以 `disabled` 为准。
 - 保存时机：`#skills-enabled` 与 `.skill-item-enabled` 属于设置表单，点「保存并应用」（`handleSettingsSave()`）时随 `agent.skills` 写入并 `showNotification` 沿用现有保存路径；刷新按钮独立立即调用 `listSkills({refresh:true})`。
 
 ### 1.2 位置与布局
@@ -74,7 +74,7 @@
 <div class="settings-tab" data-tab="tab-skills"><i class="ph ph-lightning" aria-hidden="true"></i><span>技能</span></div>
 <div id="tab-skills" class="tab-pane" data-skills-enabled="true">
   <div class="settings-section-title">技能（Skills）</div>
-  <p class="skills-intro">技能是放在工作区或用户目录的 <code>SKILL.md</code> 指令包：模型只看到名称与描述，需要时调用 <code>skill</code> 加载正文。技能是可选指令，默认不执行脚本，不改变安全约束、审批与工作区规则。</p>
+  <p class="skills-intro">技能是放在项目（工作区）或用户目录的 <code>SKILL.md</code> 指令包：模型只看到名称与描述，需要时调用 <code>skill</code> 加载正文。项目技能（工作区 <code>.chat-in-one/skills</code> 或 <code>.agents/skills</code>）会自动进入模型可见的技能目录，运行时会在时间线提示「已加载 N 个项目技能」。技能是可选指令，默认不执行脚本，不改变安全约束、审批与工作区规则。</p>
   <div class="form-group">
     <label class="skills-toggle-label" for="skills-enabled"><input type="checkbox" id="skills-enabled" aria-describedby="skills-enabled-hint" style="width:16px;height:16px;flex-shrink:0;"><span>启用技能（Skills）</span></label>
     <p id="skills-enabled-hint" class="skills-hint">开启后模型可在系统提示看到技能目录并按需加载；关闭后不注入目录、无 skill 工具。默认开启。</p>
@@ -99,7 +99,7 @@
 ```html
 <div class="skill-item" role="listitem" data-skill-name="review" data-source="workspace" data-enabled="true" data-model-invocable="true">
   <div class="skill-item-main">
-    <div class="skill-item-head"><i class="ph ph-lightning skill-item-icon" aria-hidden="true"></i><span class="skill-item-name">review</span><span class="skill-source-badge" data-source="workspace">工作区</span><span class="skill-model-badge" data-model-invocable="true">模型可调用</span><span class="skill-disabled-badge" hidden>已停用</span></div>
+    <div class="skill-item-head"><i class="ph ph-lightning skill-item-icon" aria-hidden="true"></i><span class="skill-item-name">review</span><span class="skill-source-badge" data-source="workspace">项目</span><span class="skill-model-badge" data-model-invocable="true">模型可调用</span><span class="skill-disabled-badge" hidden>已停用</span></div>
     <p class="skill-item-desc">按清单审查代码变更并输出问题列表</p>
     <p class="skill-item-meta" hidden></p>
   </div>
@@ -189,7 +189,7 @@
 | `tool-result` / `agent-tool-result` 可选字段 | `spillId?: string`（`[a-z0-9_-]{1,64}`）、`spillChars?: number`；`pruned?: { originalChars, headChars, tailChars }`；`repeatCount?: 3\|5\|8`、`repeatMessage?: string`（均截断 ≤500） | 工具卡徽标/说明/按钮 |
 | `spill` / `pruned` run 记录（新增 `RECORD_TYPES`） | `{ type:'spill', step, callId, tool, spillId, chars }`；`{ type:'pruned', step, callId, tool, originalChars, headChars, tailChars }` | 运行记录查看器重建徽标、上下文区块统计（与 `tool-result` 字段二选一或并存，按 `callId` 合并） |
 | `read_spill` 工具事件 | 现有 `agent-tool-call/result`，`tool:'read_spill'`、`args:{id, offset?, limit?}`、`target:{id?}`、`permission:'auto'` | 工具卡（无需新增事件） |
-| 重复调用提醒 | `agent-notice{ code:'duplicate_tool_call', level:'info', message, tool?, count?, threshold? }`（每工具每档一次，文案由主进程给，≤500 字） | 时间线 `.agent-notice[data-code="duplicate_tool_call"]`；可选卡片 `.agent-tool-repeat-badge/note` |
+| 重复调用提醒 | `agent-notice{ code:'repeat_tool_call', level:'info', message, tool?, count?, threshold? }`（每工具每档一次，文案由主进程给，≤500 字） | 时间线 `.agent-notice[data-code="repeat_tool_call"]`；可选卡片 `.agent-tool-repeat-badge/note` |
 | 下载完整结果 | 建议新增受信任 IPC `export-agent-tool-result({ runId, callId })`（`dialog.showSaveDialog` + UTF-8 写文件，同 `export-providers-to-file` 模式）；`get-agent-tool-result` 已提供分页读取 | 结果区「下载」按钮（见 §8.2-5） |
 
 - 不改 `tool-result` 既有字段语义；`spillId`/`pruned` 等只增不改，旧 run 无字段时与 v2.4.0 一致。重复提醒不改变工具调用、审批、权限、失败暂停逻辑；`todo_write`/`list_agents` 不产生提醒；UI 不新增弹窗/阻塞。
@@ -220,7 +220,7 @@
   - 重复说明：`repeatCount` 存在时显示「同一工具与参数在窗口内第 <N> 次调用，已附重复调用提醒（仅提醒，不拦截）。」；`repeatMessage` 存在优先使用（截 500 字）。
   - 完整结果按钮：`showFullButton` 条件扩展为 `showResult && canLoadFull && (truncated || spill || pruned)`；下载按钮 `hidden = !(showResult && canLoadFull && spillId)`；无 `spillId` 或 IPC 不可用时禁用并 title「当前版本不支持下载」。
 - `read_spill` 工具卡：`AGENT_TOOL_META.read_spill = { title:'读取落盘结果', icon:'ph-scroll' }`；`formatTarget()` 对 `tool === 'read_spill'` 返回 `id + (offset/limit 存在 ? ' · 第 offset–end 字符' : '')`；`data-tool="read_spill"`；结果区沿用 `.agent-tool-output`/截断说明/查看完整结果；`permission:'auto'` 显示「自动执行」。
-- 重复调用提醒 notice：沿用 `syncNotices()` 生成的 `.agent-notice[data-code="duplicate_tool_call"][data-level="info"]`；不新增独立容器、不自动展开工具卡；若同时有 `repeatCount` 徽标，notice 仍只出现一次（主进程负责每档一次）。
+- 重复调用提醒 notice：沿用 `syncNotices()` 生成的 `.agent-notice[data-code="repeat_tool_call"][data-level="info"]`；不新增独立容器、不自动展开工具卡；若同时有 `repeatCount` 徽标，notice 仍只出现一次（主进程负责每档一次）。
 - 与现有字段共存：审批卡完全不动（`riskTags`/`commandActions`/`sandbox`/`reason`/`externalNote`/`subagentSource` 不变）；工具卡原有 `purpose`/`commandActionsEl`/args/diff/error/stateNote 顺序不变，新说明只插入 result 区内。
 
 ### 3.3 状态矩阵
@@ -243,18 +243,18 @@
 
 | 来源 | 形状 | 用途 |
 |---|---|---|
-| `agent-context-budget` 事件（每步最多一次，显著变化才发） | `{ type, step, estimatedInput, outputReserve, contextWindowTokens, percent, remaining, actions?: [{ kind:'prune'\|'spill', callId?, tool?, originalChars?, keptChars?, chars?, spillId? }], usage?: { prompt_tokens, completion_tokens, total_tokens } }` | 状态行、运行中工具卡标注、运行详情 |
+| `agent-context-budget` 事件（每步最多一次，显著变化才发） | `{ type, step, estimatedInput, outputReserve, contextWindowTokens, percent, remaining, actions: [{ kind:'stub_current'\|'fold_current'\|'stub_old'\|'fold_old'\|'drop_old'\|'shrink_latest'\|'fold_latest'\|'prune_old', count }], limitTokens, toolSchemaTokens, unknownWindow, prunedCount, spilledCount, oldResultsTrimmed }` | 状态行、运行中工具卡标注、运行详情 |
 | `context-budget` run 记录（新增 `RECORD_TYPES`，有界） | 同事件核心字段（不含 `type` 的 `actions` 截断 ≤20 条、字符串 ≤120 字；最多保留 50 条） | 运行记录查看器「上下文」区块、历史还原 |
 | 现有 `run-end.usageTotal` / `step-end.usage` | 现有形状 | 运行详情「实际 usage」 |
 | 外部引擎 | `header.backend`（`codex-cli`/`dsh-acp`）+ 现有 usage | 「Codex 用量（thread 差分）」口径 |
 
-- `Agent.createRequestState()` 新增 `contextBudget: null`、`contextPrunedIds: []`；`handleEvent()` 新增 `case 'agent-context-budget'`：校验数值（非负有限数）、`percent` 取 0–100（若主进程给 0–1 小数，UI 兼容乘以 100；待确认 §8.2-6）、`actions` 截断 ≤20、`contextWindowTokens` 缺失/≤0 视为未知；保存最新事件，并累计去重 `actions` 中 `kind==='prune'` 的 `callId`（无 callId 时按每次出现计）到 `contextPrunedIds`。
+- `Agent.createRequestState()` 新增 `contextBudget: null`；`handleEvent()` 新增 `case 'agent-context-budget'`：校验数值（非负有限数）、`percent` 取 0–100（若主进程给 0–1 小数，UI 兼容乘以 100）、`actions` 截断 ≤20、`contextWindowTokens` 缺失/≤0 视为未知；保存最新事件（实现以 `oldResultsTrimmed + prunedCount` 计算裁剪数，不维护 `contextPrunedIds`）。
 - `contextWindowTokens` 未知（`null`/`undefined`/≤0）或 `percent` 非数值 → 不显示百分比；仅显示「未知窗口」。`percent` 原始值（非取整后）用于 85/98 阈值判断；显示整数用 `Math.round` 并 clamp 0–100。
 
 ### 4.2 状态行
 
 - 在 `renderAgentStatus()` 的 `phaseText` 与 `Agent.statusText()` 中追加同一段上下文文案（仅内置 Agent；外部引擎分支保持原样不追加）：
-  - 有 `contextBudget` 且窗口已知：`上下文 ~<P>%`；`<P> = Math.round(percent)`（0–100）。`M = contextPrunedIds.length`（或主进程 `prunedTotal` 若提供）；`M > 0` 时追加 ` · 已裁剪 <M> 处旧结果`。
+  - 有 `contextBudget` 且窗口已知：`上下文 ~<P>%`；`<P> = Math.round(percent)`（0–100）。`M = oldResultsTrimmed + prunedCount`（来自最新事件）；`M > 0` 时追加 ` · 已裁剪 <M> 处旧结果`。
   - 窗口未知：`上下文 未知窗口`；`M > 0` 时同样追加 ` · 已裁剪 <M> 处旧结果`（不显示 `~N%`）。
   - 无 `contextBudget`（旧 run / 首步尚未发事件）：不追加任何上下文文案，状态行与 v2.4.0 一致。
   - 完整示例：`步骤 2/20 · 正在等待模型响应 · 上下文 ~62% · 已裁剪 2 处旧结果`；警告示例：`步骤 4/20 · 正在执行工具 (1/2) · 上下文 ~86% · 已裁剪 3 处旧结果`；未知窗口：`步骤 2/20 · 正在等待模型响应 · 上下文 未知窗口`。
@@ -271,19 +271,19 @@
   <p class="agent-run-record-context-note" hidden></p>
   <div class="agent-run-record-context-grid">
     <div class="agent-context-metric" data-field="contextWindow"><span class="agent-context-metric-label">上下文窗口</span><span class="agent-context-metric-value">128,000 tokens</span></div><div class="agent-context-metric" data-field="estimatedInput"><span class="agent-context-metric-label">估算输入</span><span class="agent-context-metric-value">82,000 tokens</span></div>
-    <!-- 其余同构 metric：outputReserve(输出预留 2,048) / percent(当前占用 ~65%) / remaining(剩余 ~43,952) / actualUsage(实际 usage 输入 80,000 · 输出 1,200 · 合计 81,200) / spillStats(已落盘 2 处 · 34,000 字符) / prunedStats(已裁剪 3 处 · 原 28,000 → 保留 15,360) -->
+    <!-- 其余同构 metric：outputReserve(输出预留 2,048 tokens) / percent(当前占用 ~65%) / remaining(剩余 ~43,952 tokens) / actualUsage(实际 usage 输入 80,000 · 输出 1,200 · 合计 81,200 tokens) / spillStats(已落盘 2 处 · 34,000 字符) / prunedStats(已裁剪 3 处 · 释放 9,000 字符) -->
   </div>
   <div class="agent-run-record-context-actions">
     <div class="agent-run-record-context-actions-title">裁剪与落盘动作</div>
     <ul class="agent-context-action-list">
-      <li class="agent-context-action" data-kind="prune" data-step="2" data-call-id="c2" data-tool="read_file">第 2 步 · 裁剪 read_file 结果：12,345 → 5,120 字符</li><li class="agent-context-action" data-kind="spill" data-step="3" data-call-id="c3" data-tool="run_command">第 3 步 · 落盘 run_command 结果：30,000 字符（spill sp-1）</li>
+      <li class="agent-context-action" data-kind="prune" data-step="2">第 2 步 · 压缩较早步骤的工具结果：1 处</li><li class="agent-context-action" data-kind="prune" data-step="2">第 2 步 · 裁剪旧工具结果：2 处</li>
     </ul>
     <p class="agent-context-action-empty" hidden>本次运行没有裁剪或落盘动作。</p>
   </div>
 </section>
 ```
 
-- 取值：以最后一条 `context-budget` 记录为当前值；`contextWindow` 未知显示「未知窗口」，`percent`/`remaining` 显示「—」；`actualUsage` 取 `runRecordUsageTotal(records, runEnd)`，无 usage 显示「—」；`spillStats`/`prunedStats` 无动作时显示「0 处」或省略对应 metric（建议显示「0 处」便于确认）；`actions` 列表来自全部 `context-budget` 记录的 `actions`（按 `step` 升序，≤50 条，超出末尾「…仅显示前 50 条」）；无动作时显示 `.agent-context-action-empty`。
+- 取值：以最后一条 `context-budget` 记录为当前值；`contextWindow` 未知显示「未知窗口」，`percent`/`remaining` 显示「—」；`actualUsage` 取 `runRecordUsageTotal(records, runEnd)`，无 usage 显示「—」；`spillStats`/`prunedStats` 无动作时显示「0 处」；`actions` 列表来自全部 `context-budget` 记录的 `actions`（按 `step` 升序，≤50 条，超出末尾「…仅显示前 50 条」）；`prune_old` 的 count 为累计值，仅在较上次记录增长时显示一行；无动作时显示 `.agent-context-action-empty`。实现说明：`actions` 按架构只含 `{kind,count}`（无 `callId/tool` 明细），UI 统一映射 `data-kind="prune"`（`spill` 统计走独立 `spill` 记录）；`prunedStats` 显示「已裁剪 N 处 · 释放 X 字符」（B 的 `pruned` 记录只存 `count/freedChars`，无「原 X → 保留 Y」）。
 - 警告：`data-level` 与状态行同规则（原始 `percent` >=98 → `bad`，>=85 → `warn`）；`warn` 时 `.agent-context-level-badge`「接近上限」+ `.agent-context-warning`「上下文占用约 <N>%，接近上限（85%）：后续步骤会优先裁剪旧工具结果。」；`bad` 时徽标「接近/超过上限」+ 警告「上下文占用约 <N>%，接近上限（98%）：请压缩对话或更换上下文窗口更大的模型。」；`normal` 时徽标 hidden、无警告行。
 - 未知窗口：`.agent-run-record-context-note` 显示「未知窗口：模型未声明上下文窗口，无法计算占用百分比，仅显示估算 token 数与裁剪/落盘统计。」；不渲染 `.agent-context-level-badge`/`.agent-context-warning`。
 - 旧 run 无 `context-budget` 且无 `spill`/`pruned` 记录：不渲染该区块（与 v2.4.0 记录查看器一致）；有 spill/pruned 统计但无 budget 时仍渲染区块并显示统计，窗口/百分比显示「—」。
@@ -408,7 +408,7 @@
 | `03-skill-tool-card.png` | 深色：时间线父步骤内 `skill` 工具卡展开 | `data-tool="skill"` / `data-skill-name="review"`；标题「加载技能」、目标 `review`、自动执行徽标；`.agent-tool-skill-boundary` 文案；结果 `<pre>` 中 `<skill_content>` 以字面文本显示 |
 | `04-run-record-context-skills.png` | 深色：运行详情查看器（正常 ~65%） | `.agent-run-record-context` 指标（128,000 / 82,000 / 2,048 / ~65% / ~43,952 / 实际 usage / 已落盘 2 处 / 已裁剪 3 处）+ 动作列表；`.agent-run-record-skills` 列出 `review` 正文 3,214 字符、资源 2 个 |
 | `05-tool-output-spill.png` | 深色：已落盘工具卡 + `read_spill` 工具卡 | 「已落盘」徽标 + `spillId sp-7f3a` + 「共 30,000 字符」+ 查看完整结果/下载按钮；`read_spill` 卡片标题「读取落盘结果」目标 `sp-7f3a · 第 1–4000 字符` |
-| `06-tool-output-pruned-repeat.png` | 深色：已裁剪工具卡 + 重复调用提醒 | 「已裁剪」徽标 + 说明「保留头 4,096 + 尾 1,024 字符（原 12,345 字符）」+ 查看完整结果；`.agent-tool-repeat-badge`「重复调用 ×3」+ `.agent-notice[data-code="duplicate_tool_call"]` |
+| `06-tool-output-pruned-repeat.png` | 深色：已裁剪工具卡 + 重复调用提醒 | 「已裁剪」徽标 + 说明「保留头 4,096 + 尾 1,024 字符（原 12,345 字符）」+ 查看完整结果；`.agent-tool-repeat-badge`「重复调用 ×3」+ `.agent-notice[data-code="repeat_tool_call"]` |
 | `07-context-status-warnings.png` | 深色：状态行 85% / 98% 对照 | 两条状态行：`步骤 4/20 · … · 上下文 ~86% · 已裁剪 3 处旧结果`（warn 色）与 `步骤 6/20 · … · 上下文 ~99% · 已裁剪 4 处旧结果`（bad 色）；另附未知窗口示例 `上下文 未知窗口`（无 `~N%`） |
 | `08-external-context-usage.png` | 深色：外部引擎运行详情 | `.agent-run-record-context[data-mode="external"]` 标题「Codex 用量（thread 差分）」+ 用量 + 口径说明；不显示内置百分比/裁剪动作 |
 | `09-settings-subagents-max.png` | 深色：设置 → 常规 → 子智能体 | 6 个字段：启用/并发 2/单次任务累计上限 4（1–8）/深度 1/步数 12/工具 60；关闭时全部数字输入 disabled |

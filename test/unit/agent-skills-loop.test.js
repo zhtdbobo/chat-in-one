@@ -30,6 +30,7 @@ const { resetDefaultRunStore } = require('../../src/js/main/agent/session');
 const { getApprovalBroker, closeAllApprovals } = require('../../src/js/main/agent/approvals');
 const permissionState = require('../../src/js/main/agent/permissionState');
 const manager = require('../../src/js/main/agent/subagents/manager');
+const skillsModule = require('../../src/js/main/agent/skills');
 
 jest.setTimeout(30000);
 
@@ -81,6 +82,7 @@ beforeEach(() => {
     permissionState.clearAllPermissionStates();
     manager.resetSubagentManager();
     closeAllApprovals();
+    skillsModule.refreshSkillCache();
     baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-in-one-skills-loop-'));
     workspaceDir = path.join(baseDir, 'workspace');
     runsDir = path.join(baseDir, 'agent-runs');
@@ -100,6 +102,7 @@ afterEach(() => {
     closeAllApprovals();
     permissionState.clearAllPermissionStates();
     manager.resetSubagentManager();
+    skillsModule.refreshSkillCache();
     resetDefaultRunStore();
     delete process.env.CHAT_IN_ONE_AGENT_RUNS_DIR;
     try { fs.rmSync(baseDir, { recursive: true, force: true }); } catch (_) {}
@@ -192,5 +195,50 @@ describe('v2.5 A loop: skill directory injection + skill tool + skill-loaded rec
         const ext = eventSend();
         await handleAgentRequest(ext.event, makePayload({ requestId: 'req-skills-ext', backend: 'codex-cli' }));
         expect(JSON.stringify(fetchRoundWithFallback.mock.calls[0] ? fetchRoundWithFallback.mock.calls[0][2] : {})).not.toContain('技能目录');
+    });
+
+    test('project skills emit one project_skills_loaded info notice; no skills -> no notice', async () => {
+        writeReviewSkill();
+        consumeResponse.mockResolvedValue({ content: 'PROJECT-DONE', reasoning: '', toolCalls: [], usage: null, model: 'agent-model', finishReason: 'stop' });
+        let send = eventSend();
+        await handleAgentRequest(send.event, makePayload({ requestId: 'req-skills-project', chatId: 'chat-skills-project' }));
+        let agent = agentEvents(send.events);
+        const notices = agent.filter(data => data.type === 'agent-notice' && data.code === 'project_skills_loaded');
+        expect(notices).toHaveLength(1);
+        expect(notices[0].level).toBe('info');
+        expect(notices[0].message).toContain('1 个项目技能');
+        let terminal = send.events.find(item => item.channel === 'stream-end');
+        expect(readRunRecords(terminal.data.agentRunId).some(record => record.type === 'notice' && record.code === 'project_skills_loaded')).toBe(true);
+
+        // No skills on disk -> no project-skills notice (system prompt stays byte-identical to v2.4.0).
+        fs.rmSync(path.join(workspaceDir, '.chat-in-one'), { recursive: true, force: true });
+        skillsModule.refreshSkillCache();
+        consumeResponse.mockClear();
+        consumeResponse.mockResolvedValue({ content: 'NO-SKILL-DONE', reasoning: '', toolCalls: [], usage: null, model: 'agent-model', finishReason: 'stop' });
+        send = eventSend();
+        await handleAgentRequest(send.event, makePayload({ requestId: 'req-skills-none', chatId: 'chat-skills-none' }));
+        agent = agentEvents(send.events);
+        expect(agent.some(data => data.type === 'agent-notice' && data.code === 'project_skills_loaded')).toBe(false);
+    });
+
+    test('skill discovery failure emits a warn notice + run record instead of silently dropping all skills', async () => {
+        consumeResponse.mockResolvedValue({ content: 'FAIL-DONE', reasoning: '', toolCalls: [], usage: null, model: 'agent-model', finishReason: 'stop' });
+        const spy = jest.spyOn(skillsModule, 'discoverSkills').mockImplementation(() => { throw new Error('boom'); });
+        try {
+            const { event, events } = eventSend();
+            await handleAgentRequest(event, makePayload({ requestId: 'req-skills-fail', chatId: 'chat-skills-fail' }));
+            const agent = agentEvents(events);
+            const notice = agent.find(data => data.type === 'agent-notice' && data.code === 'skill_discovery_failed');
+            expect(notice).toBeTruthy();
+            expect(notice.level).toBe('warn');
+            expect(notice.message).toContain('技能发现失败');
+            const terminal = events.find(item => item.channel === 'stream-end');
+            expect(terminal.data.agentStatus).toBe('completed');
+            expect(readRunRecords(terminal.data.agentRunId).some(record => record.type === 'notice' && record.code === 'skill_discovery_failed')).toBe(true);
+            expect(JSON.stringify(fetchRoundWithFallback.mock.calls[0][2])).not.toContain('技能目录');
+            expect(JSON.stringify(fetchRoundWithFallback.mock.calls[0][2])).not.toContain('"name":"skill"');
+        } finally {
+            spy.mockRestore();
+        }
     });
 });

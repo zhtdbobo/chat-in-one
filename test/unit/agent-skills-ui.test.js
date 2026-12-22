@@ -161,7 +161,7 @@ describe('v2.5 A skills settings UI: list / toggles / refresh / legacy', () => {
         expect(item.dataset.enabled).toBe('true');
         expect(item.dataset.modelInvocable).toBe('true');
         expect(byClass(item, 'skill-item-name').textContent).toBe('review');
-        expect(byClass(item, 'skill-source-badge').textContent).toBe('工作区');
+        expect(byClass(item, 'skill-source-badge').textContent).toBe('项目');
         expect(byClass(item, 'skill-model-badge').textContent).toBe('模型可调用');
         expect(byClass(item, 'skill-item-desc').textContent).toBe('Review code changes');
         expect(byClass(item, 'skill-item-meta').textContent).toContain('正文 123 字符');

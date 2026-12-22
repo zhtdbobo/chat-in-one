@@ -883,7 +883,7 @@ class RunStore {
             const tooOld = entry.updatedAt && now - Number(entry.updatedAt) > maxAgeMs;
             if (!tooMany && !tooOld) return;
             try { fs.unlinkSync(this._runFile(runId)); } catch (_) { /* already missing */ }
-            try { fs.rmSync(path.join(this.baseDir, 'spill', runId), { recursive: true, force: true }); } catch (_) {}
+            try { require('./spill').cleanupSpillDir(runId, this.baseDir); } catch (_) {}
             delete index.runs[runId];
             changed = true;
         });
@@ -904,7 +904,7 @@ class RunStore {
             if (!entry || entry.chatId !== chatId) continue;
             if (this.activeRunIds.has(runId) || entry.status === 'running') continue;
             try { fs.unlinkSync(this._runFile(runId)); } catch (_) { /* already missing */ }
-            try { fs.rmSync(path.join(this.baseDir, 'spill', runId), { recursive: true, force: true }); } catch (_) {}
+            try { require('./spill').cleanupSpillDir(runId, this.baseDir); } catch (_) {}
             delete index.runs[runId];
             removed++;
         }
@@ -924,7 +924,7 @@ class RunStore {
     deleteRun(runId) {
         if (!isValidRunId(runId)) return false;
         try { fs.unlinkSync(this._runFile(runId)); } catch (_) { /* already missing */ }
-        try { fs.rmSync(path.join(this.baseDir, 'spill', runId), { recursive: true, force: true }); } catch (_) {}
+        try { require('./spill').cleanupSpillDir(runId, this.baseDir); } catch (_) {}
         try {
             const { index } = this._loadIndexInternal(false);
             if (index.runs[runId]) { delete index.runs[runId]; this._writeIndex(index); }

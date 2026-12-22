@@ -656,10 +656,10 @@ describe('v2.5 C renderer: run-record context section', () => {
         expect(fields.estimatedInput.textContent).toBe('估算输入86,000 tokens');
         expect(fields.outputReserve.textContent).toBe('输出预留2,048 tokens');
         expect(fields.percent.textContent).toBe('当前占用~86%');
-        expect(fields.remaining.textContent).toBe('剩余~39,452');
-        expect(fields.actualUsage.textContent).toBe('实际 usage输入 80,000 · 输出 1,200 · 合计 81,200');
-        expect(fields.spillStats.textContent).toBe('已落盘已落盘 2 处 · 34,000 字符');
-        expect(fields.prunedStats.textContent).toBe('已裁剪已裁剪 2 处 · 释放 15,000 字符');
+        expect(fields.remaining.textContent).toBe('剩余~39,452 tokens');
+        expect(fields.actualUsage.textContent).toBe('实际 usage输入 80,000 · 输出 1,200 · 合计 81,200 tokens');
+        expect(fields.spillStats.textContent).toBe('已落盘 2 处 · 34,000 字符');
+        expect(fields.prunedStats.textContent).toBe('已裁剪 2 处 · 释放 15,000 字符');
         const badge = walk(section).find(node => String(node.className || '').includes('agent-context-level-badge'));
         expect(badge.hidden).toBe(false);
         expect(badge.textContent).toBe('接近上限');

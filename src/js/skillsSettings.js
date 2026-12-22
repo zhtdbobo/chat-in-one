@@ -5,6 +5,10 @@
 
 let skillsSettingsLoaded = false;
 let skillsSettingsLoading = false;
+// v2.5 review: unsaved global-switch draft. Keep the form draft out of
+// state.settings so cancelling the settings modal cannot make the renderer
+// believe skills are off while the main process still has them enabled.
+let skillsGlobalDraft = null;
 
 function skillsSettingsWorkspaceId() {
     try {
@@ -18,7 +22,7 @@ function skillsSettingsWorkspaceId() {
 }
 
 function skillsSourceLabel(source) {
-    if (source === 'workspace') return '工作区';
+    if (source === 'workspace') return '项目';
     if (source === 'user') return '用户';
     if (source === 'builtin') return '内置';
     if (source === 'legacy') return '旧搭子';
@@ -32,6 +36,7 @@ function skillsSetText(id, text) {
 }
 
 function skillsGlobalEnabled() {
+    if (typeof skillsGlobalDraft === 'boolean') return skillsGlobalDraft;
     const skills = state.settings && state.settings.agent && state.settings.agent.skills;
     return !(skills && skills.enabled === false);
 }
@@ -194,10 +199,26 @@ function skillsSetStatus(text, stateName) {
 function skillsSetLoading(loading) {
     skillsSettingsLoading = loading;
     const btn = document.getElementById('skills-refresh-btn');
-    if (btn) {
-        btn.disabled = loading;
-        btn.setAttribute('aria-busy', loading ? 'true' : 'false');
-        btn.textContent = loading ? '刷新中…' : '刷新技能';
+    if (!btn) return;
+    btn.disabled = loading;
+    btn.setAttribute('aria-busy', loading ? 'true' : 'false');
+    // Keep the refresh icon: update only the label span instead of replacing
+    // the button's textContent (which used to erase the <i> icon on first load).
+    let label = typeof btn.querySelector === 'function' ? btn.querySelector('.skills-refresh-label') : null;
+    if (!label) {
+        btn.textContent = '';
+        const icon = document.createElement('i');
+        icon.className = 'ph ph-arrows-clockwise';
+        icon.setAttribute('aria-hidden', 'true');
+        label = document.createElement('span');
+        label.className = 'skills-refresh-label';
+        btn.append(icon, document.createTextNode(' '), label);
+    }
+    label.textContent = loading ? '刷新中…' : '刷新技能';
+    const icon = typeof btn.querySelector === 'function' ? btn.querySelector('i.ph-arrows-clockwise') : null;
+    if (icon && icon.classList) {
+        if (loading) icon.classList.add('agent-spin');
+        else icon.classList.remove('agent-spin');
     }
 }
 
@@ -246,6 +267,7 @@ async function loadSkillsSettings(options = {}) {
 }
 
 function initSkillsSettings() {
+    skillsGlobalDraft = null;
     applySkillsGlobalState();
     renderSkillsLegacy();
     const tab = document.querySelector && document.querySelector('.settings-tab[data-tab="tab-skills"]');
@@ -257,11 +279,7 @@ function initSkillsSettings() {
     if (toggle && !toggle.__skillsToggleBound) {
         toggle.__skillsToggleBound = true;
         toggle.addEventListener('change', () => {
-            if (state.settings && state.settings.agent) {
-                const current = state.settings.agent.skills && typeof state.settings.agent.skills === 'object'
-                    ? state.settings.agent.skills : { enabled: true, disabled: [] };
-                state.settings.agent.skills = { ...current, enabled: toggle.checked };
-            }
+            skillsGlobalDraft = toggle.checked;
             applySkillsGlobalState();
         });
     }

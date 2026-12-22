@@ -97,6 +97,16 @@ describe('v2.5 B spill: id validation, write, read, cleanup', () => {
             expect(part).not.toMatch(/^[\uDC00-\uDFFF]$/);
             expect(part).not.toMatch(/[\uD800-\uDBFF]$/);
         }
+        // eof counts consumed code points, not UTF-16 code units (V25-3/D3).
+        const four = spill.readSpill(RUN, 'sp-1', { runsDir, offset: 0, limit: 4 });
+        expect(four).toMatchObject({ ok: true, totalChars: 5, eof: false });
+        expect(four.content).toBe('a😀b😀');
+        const rest = spill.readSpill(RUN, 'sp-1', { runsDir, offset: 4, limit: 4 });
+        expect(rest).toMatchObject({ ok: true, totalChars: 5, eof: true });
+        expect(rest.content).toBe('c');
+        const emojiAll = spill.readSpill(RUN, 'sp-1', { runsDir, offset: 0, limit: 5 });
+        expect(emojiAll).toMatchObject({ ok: true, eof: true });
+        expect(emojiAll.content).toBe(text);
         expect(spill.sliceHeadSafe('aaa😀bbb', 4)).toBe('aaa');
         expect(spill.sliceTailSafe('aaa😀bbb', 4)).toBe('bbb');
     });

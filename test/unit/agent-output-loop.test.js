@@ -193,3 +193,32 @@ describe('v2.5 B loop: duplicate call reminder', () => {
         expect(String(storedResult.content)).not.toContain('重复调用提醒');
     });
 });
+
+describe('v2.5 fix (V25-2/D2): child run spill injects read_spill once', () => {
+    test('after a child spill, the next child request has exactly one read_spill and unique tool names', async () => {
+        getAgentSettings.mockReturnValue(settingsWith({
+            subagents: { enabled: true, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 6, subagentToolCallBudget: 60, maxSubagentsPerRun: 4 }
+        }));
+        const toolSnapshots = [];
+        let index = 0;
+        consumeResponse.mockImplementation(async () => {
+            const latest = fetchRoundWithFallback.mock.calls[fetchRoundWithFallback.mock.calls.length - 1];
+            toolSnapshots.push((((latest && latest[2] && latest[2].tools) || [])).map(t => t.function.name));
+            if (index === 0) { index++; return modelStep({ toolCalls: [{ id: 'p_sa', name: 'subagent', args: JSON.stringify({ task: 'child read big', name: 'reader' }) }], finishReason: 'tool_calls' }); }
+            if (index === 1) { index++; return modelStep({ toolCalls: [{ id: 'c_read', name: 'read_file', args: JSON.stringify({ path: 'big.txt' }) }], finishReason: 'tool_calls' }); }
+            if (index === 2) { index++; return modelStep({ content: 'CHILD-DONE' }); }
+            index++;
+            return modelStep({ content: 'PARENT-DONE' });
+        });
+        const { event, events } = eventSend();
+        await handleAgentRequest(event, makePayload({ requestId: 'req-output-child-spill' }));
+        const terminal = events.find(item => item.channel === 'stream-end');
+        expect(terminal.data.agentStatus).toBe('completed');
+        expect(terminal.data.finalText).toBe('PARENT-DONE');
+        // [0]=parent step1, [1]=child step1, [2]=child step2 (after spill), [3]=parent step2
+        expect(toolSnapshots[1]).not.toContain('read_spill');
+        const childAfterSpill = toolSnapshots[2];
+        expect(childAfterSpill.filter(name => name === 'read_spill')).toHaveLength(1);
+        expect(new Set(childAfterSpill).size).toBe(childAfterSpill.length);
+    });
+});

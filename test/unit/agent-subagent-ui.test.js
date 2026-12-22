@@ -583,7 +583,7 @@ describe('v2.4 C renderer agent state: subagent events, status line, summary', (
         expect(synced).toHaveLength(1);
         expect(synced[0].request).toEqual({ requestId: 'req-parent#sa1', chatId: 'c1' });
         expect(synced[0].agent.workspace).toMatchObject({ name: '子工作区' });
-        expect(synced[0].agent.subagentWorkspaces.get('sa-1')).toMatchObject({ name: '子工作区' });
+        expect(synced[0].agent.subagentWorkspaces.get('req-parent|sa-1')).toMatchObject({ name: '子工作区' });
         // A child approval without a cached workspace falls back to the parent
         // run-start workspace instead of the currently selected chat.
         Agent.handleOrphanApprovalEvent({
@@ -597,6 +597,46 @@ describe('v2.4 C renderer agent state: subagent events, status line, summary', (
         Agent.handleOrphanApprovalEvent({ type: 'agent-approval-resolved', requestId: 'req-parent#sa1', approvalId: 'ap-child' });
         expect(synced).toHaveLength(3);
         expect(Object.keys(synced[2].agent.approvals)).toEqual([]);
+    });
+
+    test('V25-5: same subagentId sa-1 in two chats keeps separate workspace snapshots', () => {
+        const { c, Agent } = setupRendererAgent();
+        const synced = [];
+        c.AgentUi = { syncApprovals: (request, agent) => synced.push({ request, agent }) };
+        Agent.handleOrphanApprovalEvent({
+            type: 'agent-run-start', requestId: 'req-A', chatId: 'cA',
+            workspace: { id: 'ws-A', name: '父A', path: 'C:\\A' }
+        });
+        Agent.handleOrphanApprovalEvent({
+            type: 'agent-subagent-start', requestId: 'req-A', chatId: 'cA', subagentId: 'sa-1',
+            workspace: { id: 'ws-A-child', name: '子A', path: 'C:\\A' }
+        });
+        Agent.handleOrphanApprovalEvent({
+            type: 'agent-run-start', requestId: 'req-B', chatId: 'cB',
+            workspace: { id: 'ws-B', name: '父B', path: 'C:\\B' }
+        });
+        Agent.handleOrphanApprovalEvent({
+            type: 'agent-subagent-start', requestId: 'req-B', chatId: 'cB', subagentId: 'sa-1',
+            workspace: { id: 'ws-B-child', name: '子B', path: 'C:\\B' }
+        });
+        Agent.handleOrphanApprovalEvent({
+            type: 'agent-approval-request', requestId: 'req-A#sa1', chatId: 'cA',
+            approvalId: 'ap-A', callId: 'call-A', tool: 'write_file', risk: 'write',
+            subagent: { subagentId: 'sa-1', name: 'writer', depth: 1 }
+        });
+        Agent.handleOrphanApprovalEvent({
+            type: 'agent-approval-request', requestId: 'req-B#sa1', chatId: 'cB',
+            approvalId: 'ap-B', callId: 'call-B', tool: 'write_file', risk: 'write',
+            subagent: { subagentId: 'sa-1', name: 'writer', depth: 1 }
+        });
+        expect(synced).toHaveLength(2);
+        expect(synced[0].request).toEqual({ requestId: 'req-A#sa1', chatId: 'cA' });
+        expect(synced[1].request).toEqual({ requestId: 'req-B#sa1', chatId: 'cB' });
+        expect(synced[0].agent.workspace).toMatchObject({ name: '子A' });
+        expect(synced[1].agent.workspace).toMatchObject({ name: '子B' });
+        expect(synced[0].agent.subagentWorkspaces.get('req-A|sa-1')).toMatchObject({ name: '子A' });
+        expect(synced[1].agent.subagentWorkspaces.get('req-B|sa-1')).toMatchObject({ name: '子B' });
+        expect(synced[0].agent.subagentWorkspaces.has('sa-1')).toBe(false);
     });
 });
 

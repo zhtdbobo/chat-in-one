@@ -678,8 +678,50 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
 
 | 文件:用例 | 处置 | 原因 |
 |---|---|---|
-| 新增 `test/unit/agent-context-budget.test.js`（23 项） | 新增：`buildContextBudget` 字段/取整/clamp/未知窗口/remaining/actions 合并/prune_old（4）；AC-17 同输入 24 组快照对比（messages sha256/长度/角色/trimmed/skipped/estimatedTokens/limitTokens/notices 与 v2.4.0 一致，仅新增 actions/oldResultsTrimmed）+ 7 种动作统计 + 不修改输入（3）；真实 `handleAgentRequest` 限频（首步/percent≥2/actions 变化才发）、`context-budget` 记录、85%/98% notice 每 run 一次、未知窗口不警告、prune/spill 计数（5）；`Agent.statusText`/`handleEvent`（2）；`AgentUi.renderAgentStatus` 上下文段与 data-level（2）；运行详情上下文区块（指标/警告/动作/未知窗口/旧 run 不显示/仅 spill-pruned/外部 Codex/DSH 口径/50 条上限）（7） | v2.5 C（AC-14..AC-17） |
-| 新增 `test/fixtures/agent-fitbudget-scenarios.js`、`test/fixtures/agent-fitbudget-v2.4.0.json` | 新增：AC-17 对比输入与从 HEAD `932d953`（修改前）代码路径捕获的 `fitBudget` 输出快照（24 组） | v2.5 C AC-17 |
+| 新增 `test/unit/agent-context-budget.test.js`（23 项） | 新增：`buildContextBudget` 字段/取整/clamp/未知窗口/remaining/actions 合并/prune_old（4）；AC-17 同输入 26 组快照对比（messages sha256/长度/角色/trimmed/skipped/estimatedTokens/limitTokens/notices 与 v2.4.0 一致，仅新增 actions/oldResultsTrimmed）+ 7 种动作统计 + 不修改输入（3）；真实 `handleAgentRequest` 限频（首步/percent≥2/actions 变化才发）、`context-budget` 记录、85%/98% notice 每 run 一次、未知窗口不警告、prune/spill 计数（5）；`Agent.statusText`/`handleEvent`（2）；`AgentUi.renderAgentStatus` 上下文段与 data-level（2）；运行详情上下文区块（指标/警告/动作/未知窗口/旧 run 不显示/仅 spill-pruned/外部 Codex/DSH 口径/50 条上限）（7） | v2.5 C（AC-14..AC-17） |
+| 新增 `test/fixtures/agent-fitbudget-scenarios.js`、`test/fixtures/agent-fitbudget-v2.4.0.json` | 新增：AC-17 对比输入与从 HEAD `932d953`（修改前）代码路径捕获的 `fitBudget` 输出快照（26 组） | v2.5 C AC-17 |
 
 - 最终快照（清 `ELECTRON_RUN_AS_NODE`）：`npx jest --ci --runInBand` **76 套件 / 1044 项**（基线 75/1021，+1 套件 +23 项）；`npm run test:subagent` main 9 + crash 1 + verify 1；`test:electron` 73；`test:agent` 48+1+3；`test:stress` 7+1；`test:agent-only` 27；`test:external` 13 —— 全部 exit 0。
 - 详细：`docs/agent-v2.5-c-notes.md`。
+
+---
+
+## 24. v2.5 独立验收（测试工程师，2026-12-22，HEAD `4144db4` + 工作区）
+
+- 性质：独立验收（未改 `src/`、未改既有测试与断言、未 git commit）。新增文件：
+
+| 文件:用例 | 处置 | 原因 |
+|---|---|---|
+| 新增 `test/unit/agent-v2.5-acceptance.test.js`（29 项） | 新增：A（AC-1 优先级/非法忽略/loop notice；**AC-1/AC-3 符号链接 junction 逃逸 → 1 项失败复现 D1**；AC-2/AC-3 skill 成功与错误码 + 有界 `skill-loaded`；AC-3 只读档 skill/read_spill 无审批；AC-4 无技能/关开关/外部不注入且无技能时 systemContent 与 v2.4.0 一致；AC-6 新记录类型/旧 run 可读）；B（AC-7 阈值边界 L / L-1 + 模型视图合法 JSON + spill 文件；AC-8 read_spill 错误码/分段/跨 run/clamp；AC-9 剪枝头尾/最新一步/配对/代理对 + loop 原文保留；AC-10 3/5/8 每档一次/排除项/不拦截；AC-11 deleteRun/deleteRunsForChat/cleanupRetention 清 spill + 2MB 上限；AC-13 external 不引用 spill/outputPolicy；**AC-7/AC-11 子 run 首次 spill 后 tools 工具名唯一 → 1 项失败复现 D2**）；C（AC-14 事件必填字段/记录无正文/未知窗口不警告；AC-15 85%/98% 每 run 一次；AC-17 快照一致 + 无自动压缩；渲染器 AC-15 状态行/renderAgentStatus/运行详情区块、AC-16 外部 Codex 口径、AC-12 outputStats）；D（AC-18 设置页/源码链路；AC-19 V24-4/V24-5/V24-6 独立用例 + V24-7/V24-8 源码接线；AC-20 title/spec 回写；AC-21 子 max_steps `agent-limit` 接线；AC-22 深度 2 为单测、无 E2E 与回滚记录；AC-23 schemaVersion 2/导出无 spill/skills） | v2.5 独立验收（AC-1..AC-23） |
+| 新增 `test/unit/agent-v2.5-ipc-acceptance.test.js`（4 项） | 新增：真实主进程 store + 真实 IPC handler：`get-settings` 投影 `agent.skills` 与 subagents 6 字段（默认 4）；`save-settings` 归一化 `skills.disabled`（去重/非法名过滤）与 `maxSubagentsPerRun` clamp（99→8、0→1、2.7→3）；未知 agent 字段仍被丢弃、旧 `settings.skills` 不变；默认值/归一化函数；`list-agent-skills`（workspaceId 主进程解析、不泄露正文、非法工作区 `invalid_workspace`）；`set-agent-skill-enabled` 持久化并影响列表、`refresh-agent-skills` 清缓存后发现新技能、非法名被拒；`export.js` `schemaVersion: 2` 且无 spill | v2.5 独立验收（AC-5/AC-18/AC-23） |
+
+- 不删/不改既有断言：`agent-v2.5-acceptance.test.js` 中 2 项按**预期行为**断言失败（D1、D2 复现证据），未放宽、未 skip；其余 31 项通过。
+- 最终快照（清 `ELECTRON_RUN_AS_NODE`，2026-12-22 09:00:15–09:02:10，HEAD `4144db4` + 工作区并行 UI 修复）：
+  - `npx jest --ci --runInBand`：**78 套件（77 通过 / 1 失败：`agent-v2.5-acceptance.test.js`）/ 1077 项（1075 通过 / 2 失败：D1、D2 复现用例）**；客户端既有基线 **76 套件 / 1044 项全绿**（08:47 首轮与 08:56 终快照一致）。
+  - `npm run test:subagent` main 9 + crash 1 + verify 1；`test:electron` 73；`test:agent` 48+1+3；`test:stress` 7+1；`test:agent-only` 27；`test:external` 13 —— 全部 exit 0。
+- 并行改动说明：验收期间 UI 走查修复落盘（08:56:50–08:57:29）：`src/js/skillsSettings.js`、`index.html`、`src/assets/css/agent.css`、`src/js/agentUi.js`、`src/js/main/agent/skills.js`（仅 `listSkillsForIpc` 错误项增 `name/path`；D1 所在 `:245` 未改）、`test/unit/agent-context-budget.test.js`、`test/unit/agent-skills-ui.test.js`（2 处文案断言随实现精确同步：合计/剩余加 `tokens`、spill/pruned 标签去重、来源徽标「工作区」→「项目」，未放宽断言）。本人工件未改 `src/`、未改既有测试。
+- 验收结论：**不通过**（AC 通过 20 / 部分通过 2（AC-21、AC-22）/ 未通过 1（AC-1）/ 未验证 0；缺陷 应修 2（D1 `skills.js:245 root.realPath` 导致符号链接/junction 使技能发现抛错、全部技能静默失效；D2 子 run 首次 spill 后 `read_spill` schema 重复注入）、低 1（D3 `read_spill` 的 `eof` 在代理对下提前为 true））。
+- 报告：`docs/agent-v2.5-acceptance-report.md`；安全评审交叉印证 `docs/reviews/security-review-v2.5.md`（V25-1/V25-2/V25-3 与 D1/D2/D3 一致）。
+
+---
+
+## 25. v2.5 验收/安全评审缺陷修复（2026-12-22，HEAD `4144db4` + 工作区）
+
+- 性质：修复安全评审 V25-1..V25-7 与独立验收 D1/D2/D3；未改独立验收测试断言（`agent-v2.5-acceptance.test.js` / `agent-v2.5-ipc-acceptance.test.js` 原样运行并转绿）；同步 UI 规格与 notes 数字口径。
+- 测试变更（均不删既有断言、无 `.skip`/`.only`）：
+
+| 文件:用例 | 处置 | 原因 |
+|---|---|---|
+| `test/unit/agent-skills.test.js` +3（20→23） | 修正符号链接逃逸用例：先 `mkdirSync` 父目录、断言 junction 创建成功、`errors` 含 `skill_path_escape` 且合法技能仍列出；新增「根内文件符号链接允许」（无文件符号链接权限时 mock lstat 覆盖同分支）、「条目异常记 `skill_entry_error` 不中断发现」、「缓存命中不重枚举但仍发现新技能」 | V25-1 / V25-7 |
+| `test/unit/agent-skills-loop.test.js` +2（3→5） | 新增：项目技能一次 `project_skills_loaded` info notice + 记录、无技能不发；`discoverSkills` 抛错发 `skill_discovery_failed` warn notice + 记录且 run 继续、不注入目录/无 skill 工具 | V25-6 / V25-1 |
+| `test/unit/agent-spill.test.js`（既有用例内补断言） | 新增 `a😀b😀c` 的 `eof` 断言：`offset=0,limit=4` → `eof:false`；`offset=4` → `c`/`eof:true`；整段 `eof:true` | V25-3 / D3 |
+| `test/unit/agent-output-loop.test.js` +1（3→4） | 新增：子 run 首次 spill 后下一步 child tools 中 `read_spill` 只出现一次且工具名唯一 | V25-2 / D2 |
+| `test/unit/agent-subagent-ui.test.js` +1（25→26）；V24-8 断言更新 | 新增：两个对话同名 `sa-1` 的 orphan 子审批各自显示本对话子工作区、缓存键为 `req-A|sa-1`/`req-B|sa-1`；V24-8 断言从裸 `sa-1` 改为 scoped key `req-parent|sa-1`（契约更新） | V25-5 |
+| `test/unit/agent-subagent-renderer.test.js` +1（5→6） | 新增：scoped 缓存按 approval `requestId` 前缀查找、嵌套 `#saN` 链、未知 scope 回退父工作区不取其他对话 | V25-5 |
+
+- 最终快照（清 `ELECTRON_RUN_AS_NODE`）：
+  - 定向独立验收：`npx jest --ci --runInBand test/unit/agent-v2.5-acceptance.test.js test/unit/agent-v2.5-ipc-acceptance.test.js` → **2 套件 / 33 项全部通过**（D1、D2 复现用例转绿）。
+  - `npx jest --ci --runInBand`：**78 套件 / 1085 项全部通过**（基线 78 套件 / 1077 项 = 客户端 76/1044 + 独立验收 2/33；本轮 +8 项：agent-skills +3、agent-skills-loop +2、agent-output-loop +1、agent-subagent-ui +1、agent-subagent-renderer +1）。
+  - `npm run test:subagent` main 9 + crash 1 + verify 1；`test:electron` 73；`test:agent` 48+1+3；`test:stress` 7+1；`test:agent-only` 27；`test:external` 13 —— 全部 exit 0。
+- 未做项：V25-4（独立验收 `agent-v2.5-acceptance.test.js:433` 断言跨 run 为 `outside_spill_dir`，本轮不改该测试、保持兼容；侧信道登记下一轮）；U-10/U-11 与 README/发布说明/回滚实测属发布准备。
+- 详细逐项：`docs/agent-v2.5-fix-notes.md`。

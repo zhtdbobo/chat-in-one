@@ -392,6 +392,9 @@ async function runAgentLoop(ctx) {
     const subagentMeta = subagentId
         ? { subagentId, name: subagentName || '', depth: Number(depth) || 1 }
         : null;
+    // v2.5 fix (V25-2): the read_spill schema may be added mid-run; keep the
+    // schema token estimate in sync for fitBudget/context-budget.
+    let effectiveToolSchemaTokens = Number(toolSchemaTokens) > 0 ? Number(toolSchemaTokens) : 0;
     const runState = state && typeof state === 'object' ? state : {};
     let {
         terminalStatus = null, finalText = null, lastWarning = null, lastModel = modelName,
@@ -472,10 +475,19 @@ async function runAgentLoop(ctx) {
                         contextBudgetState.spilledCount += 1;
                         if (!readSpillAvailable) {
                             try {
-                                const readSpillSchema = buildToolSchemasFor(registry)
-                                    .find(schema => schema && schema.function && schema.function.name === 'read_spill');
-                                if (readSpillSchema) toolSchemas.push(readSpillSchema);
-                                readSpillAvailable = true;
+                                const alreadyPresent = Array.isArray(toolSchemas)
+                                    && toolSchemas.some(schema => schema && schema.function && schema.function.name === 'read_spill');
+                                if (alreadyPresent) {
+                                    readSpillAvailable = true;
+                                } else {
+                                    const readSpillSchema = buildToolSchemasFor(registry)
+                                        .find(schema => schema && schema.function && schema.function.name === 'read_spill');
+                                    if (readSpillSchema) {
+                                        toolSchemas.push(readSpillSchema);
+                                        effectiveToolSchemaTokens += textBudget.estimateToolSchemas([readSpillSchema]);
+                                        readSpillAvailable = true;
+                                    }
+                                }
                             } catch (_) { /* schema becomes available next spill */ }
                         }
                         const preview = spill.sliceHeadSafe(fullContent, spill.SPILL_PREVIEW_HEAD_CHARS)
@@ -636,7 +648,7 @@ async function runAgentLoop(ctx) {
                 contextWindowTokens: validContextWindow,
                 outputReserve: explicitMaxTokens || context.AGENT_OUTPUT_RESERVE_TOKENS,
                 safetyRatio: 0.1,
-                toolSchemaTokens,
+                toolSchemaTokens: effectiveToolSchemaTokens,
                 currentRunStart: 1 + currentRunStartIndex,
                 maxToolResultChars: maxResultChars
             });
@@ -650,7 +662,7 @@ async function runAgentLoop(ctx) {
                 step,
                 fitted,
                 outputReserve: contextOutputReserve,
-                toolSchemaTokens,
+                toolSchemaTokens: effectiveToolSchemaTokens,
                 contextWindowTokens: validContextWindow,
                 prunedCount: contextBudgetState.prunedCount,
                 spilledCount: contextBudgetState.spilledCount
@@ -1794,9 +1806,34 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                     emitter.emit('agent-notice', notice);
                     runStore.appendRecord(run.runId, { type: 'notice', ...notice });
                 }
+                // v2.5 fix (V25-6): workspace (project) skills are injected
+                // automatically; surface a one-time info notice per run so the
+                // user knows workspace content is visible to the model.
+                const disabledSkillNames = new Set(Array.isArray(skillsSettings.disabled) ? skillsSettings.disabled.map(String) : []);
+                const projectSkillCount = (skillDiscovery.skills || []).filter(skill => skill
+                    && skill.source === 'workspace'
+                    && !disabledSkillNames.has(skill.name)
+                    && skill.disableModelInvocation !== true).length;
+                if (projectSkillCount > 0) {
+                    const notice = {
+                        level: 'info', code: 'project_skills_loaded',
+                        message: '已加载 ' + projectSkillCount + ' 个项目技能（来自工作区 .chat-in-one/skills 或 .agents/skills）；模型只看到名称与描述，需要时才会加载正文。'
+                    };
+                    emitter.emit('agent-notice', notice);
+                    runStore.appendRecord(run.runId, { type: 'notice', ...notice });
+                }
             } catch (error) {
                 skillDiscovery = null;
                 skillsDirectoryText = '';
+                // v2.5 fix (V25-1): never silently drop all skills on a
+                // discovery failure — surface a bounded warning notice/record.
+                const reason = String(error && error.message ? error.message : error || '未知错误').slice(0, 200);
+                const notice = {
+                    level: 'warn', code: 'skill_discovery_failed',
+                    message: '技能发现失败，本次未注入技能目录：' + reason
+                };
+                emitter.emit('agent-notice', notice);
+                runStore.appendRecord(run.runId, { type: 'notice', ...notice });
             }
         }
         const skillsToolAllowed = skillsAllowed && !!skillsDirectoryText;

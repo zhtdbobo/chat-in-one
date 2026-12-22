@@ -21,7 +21,7 @@
 
 新增（测试）：
 - `test/unit/agent-context-budget.test.js`（23 项：builder 4 + AC-17 快照 3 + loop 5 + statusText/handleEvent 2 + renderAgentStatus 2 + run-record 7）
-- `test/fixtures/agent-fitbudget-scenarios.js`、`test/fixtures/agent-fitbudget-v2.4.0.json` — 从 v2.4.0 代码路径捕获的 `fitBudget` 输出快照（24 组输入：未超限、未知窗口、16 档裁剪网格、8 档当前 run 网格）
+- `test/fixtures/agent-fitbudget-scenarios.js`、`test/fixtures/agent-fitbudget-v2.4.0.json` — 从 v2.4.0 代码路径捕获的 `fitBudget` 输出快照（26 组输入：未超限、未知窗口、16 档裁剪网格、8 档当前 run 网格）
 
 新增文档：`docs/agent-v2.5-c-notes.md`（本文件）；`docs/test-change-log-v2.md` 追加 §23
 
@@ -42,7 +42,7 @@
 - 新增动作统计（按执行阶段顺序，count 为受影响工具消息/单元数）：
   `stub_current`、`fold_current`、`stub_old`、`fold_old`、`drop_old`、`shrink_latest`、`fold_latest`。
 - `oldResultsTrimmed`：当前 run 旧步骤与历史 run 旧步骤中被 stub 或整步折叠的工具结果数（同一单元按折叠后的工具消息数只计一次）。
-- 裁剪顺序、`messages` 输出、`trimmed/estimatedTokens/limitTokens/notices` 与 v2.4.0 逐字节一致；AC-17 用 24 组输入的 sha256 + 字段快照锁定（快照取自修改前的 HEAD `932d953` 代码路径）。
+- 裁剪顺序、`messages` 输出、`trimmed/estimatedTokens/limitTokens/notices` 与 v2.4.0 逐字节一致；AC-17 用 26 组输入的 sha256 + 字段快照锁定（快照取自修改前的 HEAD `932d953` 代码路径）。
 
 ### 2.3 loop.js
 - 每个 `runAgentLoop`（父/子独立）持有 `contextBudgetState = { prunedCount, spilledCount, lastEmitted }`：
@@ -77,7 +77,7 @@
 | AC-14 预算事件与记录 | 完成 | `contextBudget.buildContextBudget` + `loop.js` 每步限频发 `agent-context-budget`（字段 `step/estimatedInput/outputReserve/contextWindowTokens/percent/actions/remaining` + `limitTokens/toolSchemaTokens/unknownWindow/prunedCount/spilledCount/oldResultsTrimmed`）与 `context-budget` 记录；`RECORD_TYPES` 新增；`agent-context-budget.test.js` builder 4 项 + loop 5 项（首步/≥2% 变化才发、记录、prune/spill 统计）；旧 run 无记录可读（`buildRunRecordView` 不渲染区块用例）。 |
 | AC-15 展示与警告 | 完成 | `agent.js statusText` + `agentUi.renderAgentStatus` 的 `上下文 ~N% · 已裁剪 M 处旧结果` / `上下文 未知窗口`；运行详情上下文区块（窗口/估算/输出预留/剩余/percent/实际 usage/spill/pruned 统计/actions）；85%/98% notice 每 run 一次 + 区块 warn/bad 徽标与警告文案；未知窗口不显示百分比、不警告；渲染器测试 11 项。 |
 | AC-16 外部引擎口径 | 完成 | `buildRunRecordView` 按 `header.backend`/`header.external` 渲染 `data-mode="external"` 区块：`Codex 用量（thread 差分）`（`dsh-acp` 为 `DSH (ACP) 用量（thread 差分）`）+ 口径说明 + 用量，不显示内置百分比/动作；`external/run.js` `stream-end.external.usageAccounting:'thread-delta'`；渲染器测试 1 项（含 codex-cli/dsh-acp）。 |
-| AC-17 不改裁剪策略 | 完成 | `fitBudget` 仅新增 `actions`/`oldResultsTrimmed`；24 组输入 `messages` sha256、长度、角色、trimmed/skipped/estimatedTokens/limitTokens/notices 与 v2.4.0 快照完全一致（`agent-fitbudget-v2.4.0.json`）；输入不被修改；未加自动摘要压缩，`#context-compress-btn`/`compressCurrentChatContext` 未改。 |
+| AC-17 不改裁剪策略 | 完成 | `fitBudget` 仅新增 `actions`/`oldResultsTrimmed`；26 组输入 `messages` sha256、长度、角色、trimmed/skipped/estimatedTokens/limitTokens/notices 与 v2.4.0 快照完全一致（`agent-fitbudget-v2.4.0.json`）；输入不被修改；未加自动摘要压缩，`#context-compress-btn`/`compressCurrentChatContext` 未改。 |
 
 ## 4. 测试
 

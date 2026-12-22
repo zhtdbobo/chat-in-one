@@ -28,7 +28,7 @@
 - `src/assets/css/agent.css` — 末尾追加 v2.5 A 技能设置与 skill 工具卡样式
 
 修改（测试）：
-- 新增 `test/unit/agent-skills.test.js`（22 项）、`test/unit/agent-skills-loop.test.js`（3 项）、`test/unit/agent-skills-ui.test.js`（7 项）
+- 新增 `test/unit/agent-skills.test.js`（20 项）、`test/unit/agent-skills-loop.test.js`（3 项）、`test/unit/agent-skills-ui.test.js`（7 项）
 - `test/unit/agent-m3-acceptance.test.js` — `exposed.agent` 精确断言补 `skills:{enabled:true,disabled:[]}`（2 处）
 - `docs/test-change-log-v2.md` — 追加 §21 本轮 v2.5 A 章节
 
