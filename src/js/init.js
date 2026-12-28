@@ -144,17 +144,12 @@ function updateWelcomeScreen() {
         const allCompanions = typeof getAllCompanions === 'function' ? getAllCompanions() : [];
         const skill = allCompanions.find(s => s.id === state.activeSkillId);
         if (skill) {
-            const info = typeof getCompanionIconInfo === 'function' ? getCompanionIconInfo(skill.name) : { icon: 'ph-robot', color: 'var(--brand-color)' };
+            const color = skill.color || 'var(--brand-color)';
+            const emojiHtml = skill.emoji ? `<span style="font-size:38px;line-height:1">${escapeHtml(skill.emoji)}</span>` : `<i class="ph ph-user-focus" style="color: ${color}; font-size: 40px;"></i>`;
 
             welcomeScreen.innerHTML = `
-                <div class="logo-circle" style="background: ${info.color}15; border: 2px solid ${info.color}">
-                    <i class="ph-fill ${info.icon}" style="color: ${info.color}; font-size: 40px;"></i>
-                </div>
-                <h1 style="color: ${info.color}">${escapeHtml(skill.name)}</h1>
-                <p style="font-weight: 500; opacity: 0.9;">${escapeHtml(skill.desc || '已就绪')}</p>
-                <div class="prompt-preview" style="margin-top: 20px; padding: 16px; background: var(--bg-surface-elevated); border-radius: 12px; border: 1px solid var(--border-subtle); max-width: 80%; width: 400px; text-align: left;">
-                    <div style="font-size: 13px; color: var(--text-secondary); line-height: 1.6; font-style: italic;">"${escapeHtml(skill.prompt)}"</div>
-                </div>
+                <div class="logo-circle" style="display:flex;align-items:center;justify-content:center;background: ${color}15; border: 2px solid ${color}">${emojiHtml}</div>
+                <h1>${escapeHtml(skill.name)}</h1>
             `;
             return;
         }
@@ -167,7 +162,7 @@ function updateWelcomeScreen() {
     welcomeScreen.innerHTML = `
         <div class="logo-circle"><i class="ph ph-robot"></i></div>
         <h1>${isConfigured ? '准备就绪' : '您好，我是您的 AI 助理'}</h1>
-        <p>${isConfigured ? '开启您的 AI 之旅，发送第一条消息吧！' : '请点击左下角「设置」配置 API 以开始使用。'}</p>
+        ${isConfigured ? '' : '<p>请点击左下角「设置」配置 API 以开始使用。</p>'}
     `;
 }
 

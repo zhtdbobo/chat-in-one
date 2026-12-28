@@ -388,6 +388,14 @@ async function refreshMcpSelectorServers() {
     return mcpSelectorServers;
 }
 
+// Global MCP behavior: all configured & enabled MCP servers apply to every
+// built-in chat (per-chat selector removed from header). Tool calls still ask.
+function getEnabledMcpServerIds() {
+    return (Array.isArray(mcpSelectorServers) ? mcpSelectorServers : [])
+        .filter(s => s && s.enabled !== false && s.id)
+        .map(s => String(s.id)).slice(0, 32);
+}
+
 function syncMcpSelector() {
     const control = document.getElementById('agent-mcp-control');
     const btn = document.getElementById('agent-mcp-btn');

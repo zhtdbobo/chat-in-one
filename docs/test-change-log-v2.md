@@ -743,3 +743,14 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
   - `npx jest --ci --runInBand`：**78 套件 / 1091 项全部通过**（客户端 76 套件 / 1052 项 + 独立验收 2 套件 / 39 项；较 `c2b769b` 的 1085 项 +6 为本轮复验新增）。
   - `npm run test:subagent` main 9 + crash 1 + verify 1；`test:electron` 73；`test:agent` 48+1+3；`test:stress` 7+1；`test:agent-only` 27；`test:external` 13 —— 全部 exit 0。
 - 报告：`docs/agent-v2.5-acceptance-report.md` §9（§1–§8 保留修复前「不通过」历史）。
+
+
+## 14. v2.6.0 测试变更记录（2026-12-28）
+
+因产品需求调整（去掉重复的底部添加工作区行、移除右上角按对话 MCP 选择器改为「已启用 MCP 全局对所有内置对话生效」），同步更新以下测试断言，主进程 MCP `mcpServerIds` IPC 契约单测保持不变：
+
+- `test/unit/agent-v2.1-acceptance.test.js`：静态门禁断言从「`chat.js` 生成 `add-workspace-row`」改为「不再生成重复底部行」（顶部 `#add-workspace-btn` 仍必须存在）。
+- `test/electron/agent-loop.cjs`：`startUIAgentRun` 同步设置 `mcpSelectorServers` 缓存；`a4:mcp-chat-selection` 改为两组：无启用 MCP（含只残留旧 `state.enabledMcpServerIds`）不注入/不 spawn，已配置启用 MCP 在 `chat.mcpServerIds` 为空时仍自动发送 `mcpServerIds` 并注入命名空间工具，且断言 `#agent-mcp-control` 已从 DOM 移除。`full-auto` MCP 仍 ask 场景补自包含缓存赋值。
+- `test/electron/agent-only.cjs`：MCP 第 6/7 段由「按对话选择器勾选/计数/Esc」改为「顶栏选择器 DOM 不存在 + `getEnabledMcpServerIds()` 全局列表随启用/禁用/重启用正确变化 + 禁用/删除仍清理旧引用」；`v21:sidebar-grouping-and-order` 的 `hasAddBtn` 改为断言顶部按钮存在且底部行不存在。计数仍为 27 checks。
+- `test/electron/agent-external.cjs`：外部模式下 `mcpHidden` 断言改为选择器 DOM 不存在（`!mcp` 即 true）。计数仍为 13 checks。
+- 新增：`test/unit/agency-agents.test.js`（角色目录/ZIP 安全/更新缓存与加速源回退生命周期）、`test/unit/external-auto-detect.test.js`（本机自动检测、版本基线、无路径泄露投影）、`test/electron/agency-agents-smoke.cjs`（`npm run test:agency`，10 checks 真实 Electron E2E）；`test/unit/renderer-regressions.test.js` 增补全局 MCP 请求参数用例、`test/unit/agent-tools.test.js` 增补 fake-ip 代理回退与 SSRF 安全边界用例、`test/unit/agent-v2.3-security-fixes.test.js` 增补 asar 解包与 GBK 解码回归用例。

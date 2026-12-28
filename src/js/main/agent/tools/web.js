@@ -7,6 +7,8 @@ const dns = require('node:dns');
 const net = require('node:net');
 const http = require('node:http');
 const https = require('node:https');
+const tls = require('node:tls');
+const { execFile } = require('node:child_process');
 
 const USER_AGENT = 'chat-in-one-agent/1.0';
 const ACCEPT_HEADER = 'text/html,application/xhtml+xml,application/json,application/xml,text/plain;q=0.9,*/*;q=0.5';
@@ -121,6 +123,33 @@ function isBlockedAddress(address) {
     return true;
 }
 
+function isLoopbackAddress(address) {
+    const ip = stripBrackets(address).toLowerCase();
+    if (ip === '::1') return true;
+    return net.isIP(ip) === 4 && ip.startsWith('127.');
+}
+
+// Domain names resolving to loopback (hosts overrides) or fake-ip ranges
+// (Clash/mihomo 198.18.0.0/15) are common local proxy setups; tell the user
+// and the model why SSRF protection refused and what to check instead of
+// blindly retrying or falling back to unconfined commands.
+function blockedResolvedMessage(host, address) {
+    const base = '目标主机解析到私网、回环或保留地址（' + address + '），已拒绝抓取：' + host;
+    if (isLoopbackAddress(address)) {
+        return base + '。提示：该域名被本机解析到回环地址，通常是系统 hosts 文件或本地代理/加速工具（如 Watt Toolkit、Clash 等）的映射；请检查 C:\\Windows\\System32\\drivers\\etc\\hosts 中对应域名条目或相关加速/代理规则';
+    }
+    const v4 = stripBrackets(address);
+    if (isFakeIpAddress(v4)) {
+        return base + '。提示：198.18.0.0/15 常被代理软件的 fake-ip DNS 使用；可在代理软件中将该域名加入 fake-ip-filter（排除 fake-ip）后重试';
+    }
+    return base;
+}
+
+function isFakeIpAddress(address) {
+    const ip = stripBrackets(address);
+    return net.isIP(ip) === 4 && /^198\.(18|19)\./.test(ip);
+}
+
 function taggedError(code, message, tag) {
     const error = new Error(message);
     error.code = tag || code;
@@ -137,10 +166,11 @@ function createPinnedLookup(allowPrivate) {
         if (typeof options === 'function') { cb = options; opts = {}; }
         opts = opts || {};
         const host = stripBrackets(hostname);
-        const finishError = (code, message) => {
+        const finishError = (code, message, extra) => {
             const error = new Error(message);
             error.code = code;
             error.safeMessage = message;
+            if (extra && typeof extra === 'object') Object.assign(error, extra);
             cb(error);
         };
         if (net.isIP(host)) {
@@ -157,7 +187,8 @@ function createPinnedLookup(allowPrivate) {
             if (!allowPrivate) {
                 for (const entry of addresses) {
                     if (isBlockedAddress(entry.address)) {
-                        return finishError('E_BLOCKED_ADDRESS', '目标主机解析到私网、回环或保留地址（' + entry.address + '），已拒绝抓取：' + host);
+                        return finishError('E_BLOCKED_ADDRESS', blockedResolvedMessage(host, entry.address),
+                            isFakeIpAddress(entry.address) ? { fakeIp: true } : undefined);
                     }
                 }
             }
@@ -190,7 +221,7 @@ async function assertHostAllowed(hostname, { allowPrivate = false } = {}) {
     if (!allowPrivate) {
         for (const entry of addresses) {
             if (isBlockedAddress(entry.address)) {
-                return { ok: false, error: { code: 'blocked_address', message: '目标主机解析到私网、回环或保留地址（' + entry.address + '），已拒绝抓取：' + host } };
+                return { ok: false, error: { code: 'blocked_address', message: blockedResolvedMessage(host, entry.address) } };
             }
         }
     }
@@ -288,82 +319,207 @@ function abortError() {
     return error;
 }
 
-// Performs one HTTP(S) request with the pinned lookup. Resolves with
-// { status, statusMessage, headers, body, bodyTruncated, redirect }.
-function requestUrl(url, { signal, allowPrivate }) {
+function parseHttpProxy(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return null;
+    const withScheme = text.includes('://') ? text : 'http://' + text;
+    let url;
+    try { url = new URL(withScheme); } catch (_) { return null; }
+    if (url.protocol !== 'http:' || !url.hostname) return null;
+    const port = Number(url.port || 80);
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
+    const info = { host: stripBrackets(url.hostname), port };
+    if (url.username || url.password) {
+        info.auth = 'Basic ' + Buffer.from(decodeURIComponent(url.username) + ':' + decodeURIComponent(url.password), 'utf8').toString('base64');
+    }
+    return info;
+}
+
+// Read Windows system proxy (HKCU Internet Settings ProxyServer). Cached for
+// 30s so we do not spawn reg.exe on every request. PAC-only setups are not
+// handled here (return null -> direct fetch error preserved).
+let systemProxyCache = { value: null, expiresAt: 0 };
+function getWindowsSystemProxy() {
+    return new Promise(resolve => {
+        if (process.platform !== 'win32') return resolve(null);
+        const now = Date.now();
+        if (systemProxyCache.expiresAt > now) return resolve(systemProxyCache.value);
+        execFile('reg.exe', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'], {
+            windowsHide: true, timeout: 4000
+        }, (error, stdout) => {
+            let result = null;
+            try {
+                if (!error && stdout) {
+                    const text = Buffer.isBuffer(stdout) ? stdout.toString('utf8') : String(stdout);
+                    const enabledMatch = /ProxyEnable\s+REG_DWORD\s+0x([0-9a-f]+)/i.exec(text);
+                    const serverMatch = /ProxyServer\s+REG_SZ\s+([^\r\n]+)/i.exec(text);
+                    if (enabledMatch && parseInt(enabledMatch[1], 16) === 1 && serverMatch) {
+                        const raw = serverMatch[1].trim();
+                        let server = raw;
+                        if (raw.includes('=')) {
+                            const parts = raw.split(';').map(s => s.trim());
+                            server = (parts.find(s => s.toLowerCase().startsWith('https=')) || parts.find(s => s.toLowerCase().startsWith('http=')) || '').split('=').slice(1).join('=');
+                        }
+                        result = parseHttpProxy(server);
+                    }
+                }
+            } catch (_) { result = null; }
+            systemProxyCache = { value: result, expiresAt: Date.now() + 30000 };
+            resolve(result);
+        });
+    });
+}
+
+async function resolveFetchProxy(settings = {}) {
+    if (typeof settings.fetchProxyUrl === 'string' && settings.fetchProxyUrl.trim()) {
+        return parseHttpProxy(settings.fetchProxyUrl);
+    }
+    if (settings.fetchSystemProxyFallback === false) return null;
+    const envProxy = process.env.HTTPS_PROXY || process.env.https_proxy || '';
+    const envParsed = envProxy ? parseHttpProxy(envProxy) : null;
+    if (envParsed) return envParsed;
+    return getWindowsSystemProxy();
+}
+
+function baseFetchHeaders(url) {
+    return {
+        'User-Agent': USER_AGENT,
+        'Accept': ACCEPT_HEADER,
+        'Accept-Encoding': 'identity',
+        'Host': url.host,
+        'Connection': 'close'
+    };
+}
+
+// Performs one HTTP(S) request, directly with pinned lookup or through an
+// explicit HTTP proxy. Proxy mode never resolves the target hostname locally
+// (avoids fake-ip DNS and local hosts overrides); literal private/loopback IPs
+// are still rejected by precheckLiteralHost before reaching here.
+function requestUrl(url, { signal, allowPrivate, proxy }) {
     return new Promise((resolve, reject) => {
         const isHttps = url.protocol === 'https:';
         const hostname = stripBrackets(url.hostname);
-        const options = {
+        const targetPort = url.port || (isHttps ? 443 : 80);
+        const path = (url.pathname || '/') + (url.search || '');
+        const baseOptions = {
             protocol: url.protocol,
             hostname,
-            port: url.port || (isHttps ? 443 : 80),
-            path: (url.pathname || '/') + (url.search || ''),
+            port: targetPort,
+            path,
             method: 'GET',
-            headers: {
-                'User-Agent': USER_AGENT,
-                'Accept': ACCEPT_HEADER,
-                'Accept-Encoding': 'identity',
-                'Host': url.host,
-                'Connection': 'close'
-            },
-            lookup: createPinnedLookup(allowPrivate)
+            headers: baseFetchHeaders(url),
+            agent: proxy ? false : undefined
         };
-        if (isHttps && !net.isIP(hostname)) options.servername = hostname;
-        let settled = false;
-        const settle = (fn, value) => { if (settled) return; settled = true; fn(value); };
-        const cleanup = () => { try { signal?.removeEventListener('abort', onAbort); } catch (_) {} };
-        let request;
-        const onAbort = () => { try { request?.destroy(abortError()); } catch (_) {} };
-        try {
-            request = (isHttps ? https : http).request(options);
-        } catch (error) {
-            return reject(error);
+        if (!proxy) {
+            baseOptions.agent = undefined;
+            baseOptions.lookup = createPinnedLookup(allowPrivate);
         }
+        let settled = false;
+        let connectReq = null;
+        let tunnelSocket = null;
+        const destroyExtras = () => {
+            for (const item of [connectReq, tunnelSocket]) {
+                try { item?.destroy?.(); } catch (_) {}
+            }
+        };
+        const settle = (fn, value) => { if (settled) return; settled = true; cleanup(); fn(value); };
+        const cleanup = () => {
+            try { signal?.removeEventListener('abort', onAbort); } catch (_) {}
+            destroyExtras();
+        };
+        let request;
+        const onAbort = () => {
+            try { request?.destroy(abortError()); } catch (_) {}
+            destroyExtras();
+        };
         if (signal) {
-            if (signal.aborted) { request.destroy(abortError()); return reject(abortError()); }
+            if (signal.aborted) { return reject(abortError()); }
             signal.addEventListener('abort', onAbort, { once: true });
         }
-        request.on('error', error => { cleanup(); settle(reject, error); });
-        request.on('response', response => {
-            const status = response.statusCode || 0;
-            const headers = response.headers || {};
-            if (REDIRECT_STATUSES.has(status)) {
-                const location = Array.isArray(headers.location) ? headers.location[0] : headers.location;
-                response.resume();
-                cleanup();
-                return settle(resolve, { status, headers, body: Buffer.alloc(0), bodyTruncated: false, redirect: location || null });
-            }
-            if (status < 200 || status >= 300) {
-                response.resume();
-                cleanup();
-                return settle(resolve, { status, headers, body: Buffer.alloc(0), bodyTruncated: false });
-            }
-            const chunks = [];
-            let total = 0;
-            let bodyTruncated = false;
-            response.on('data', chunk => {
-                const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-                if (total + buffer.length > MAX_BODY_BYTES) {
-                    const remaining = MAX_BODY_BYTES - total;
-                    if (remaining > 0) chunks.push(buffer.subarray(0, remaining));
-                    total = MAX_BODY_BYTES;
-                    bodyTruncated = true;
-                    try { response.destroy(); } catch (_) {}
-                    cleanup();
-                    settle(resolve, { status, statusMessage: response.statusMessage || '', headers, body: Buffer.concat(chunks, total), bodyTruncated: true });
-                    return;
+        const attachRequest = req => {
+            request = req;
+            req.on('error', error => settle(reject, error));
+            req.on('response', response => {
+                const status = response.statusCode || 0;
+                const headers = response.headers || {};
+                if (REDIRECT_STATUSES.has(status)) {
+                    const location = Array.isArray(headers.location) ? headers.location[0] : headers.location;
+                    response.resume();
+                    return settle(resolve, { status, headers, body: Buffer.alloc(0), bodyTruncated: false, redirect: location || null });
                 }
-                chunks.push(buffer);
-                total += buffer.length;
+                if (status < 200 || status >= 300) {
+                    response.resume();
+                    return settle(resolve, { status, headers, body: Buffer.alloc(0), bodyTruncated: false });
+                }
+                const chunks = [];
+                let total = 0;
+                let bodyTruncated = false;
+                response.on('data', chunk => {
+                    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                    if (total + buffer.length > MAX_BODY_BYTES) {
+                        const remaining = MAX_BODY_BYTES - total;
+                        if (remaining > 0) chunks.push(buffer.subarray(0, remaining));
+                        total = MAX_BODY_BYTES;
+                        bodyTruncated = true;
+                        try { response.destroy(); } catch (_) {}
+                        return settle(resolve, { status, statusMessage: response.statusMessage || '', headers, body: Buffer.concat(chunks, total), bodyTruncated: true });
+                    }
+                    chunks.push(buffer);
+                    total += buffer.length;
+                });
+                response.on('end', () => settle(resolve, { status, statusMessage: response.statusMessage || '', headers, body: Buffer.concat(chunks, total), bodyTruncated }));
+                response.on('error', error => settle(reject, error));
             });
-            response.on('end', () => {
-                cleanup();
-                settle(resolve, { status, statusMessage: response.statusMessage || '', headers, body: Buffer.concat(chunks, total), bodyTruncated });
+            req.end();
+        };
+        try {
+            if (!proxy) {
+                const options = { ...baseOptions };
+                if (isHttps && !net.isIP(hostname)) options.servername = hostname;
+                attachRequest((isHttps ? https : http).request(options));
+                return;
+            }
+            if (url.protocol === 'http:') {
+                const headers = baseFetchHeaders(url);
+                if (proxy.auth) headers['Proxy-Authorization'] = proxy.auth;
+                const options = {
+                    protocol: 'http:', hostname: proxy.host, port: proxy.port,
+                    path: url.toString(), method: 'GET', headers, agent: false
+                };
+                attachRequest(http.request(options));
+                return;
+            }
+            // HTTPS via HTTP CONNECT tunnel; TLS verified against target host.
+            const connectHeaders = { Host: hostname + ':' + targetPort };
+            if (proxy.auth) connectHeaders['Proxy-Authorization'] = proxy.auth;
+            connectReq = http.request({
+                protocol: 'http:', hostname: proxy.host, port: proxy.port,
+                method: 'CONNECT', path: hostname + ':' + targetPort, headers: connectHeaders, agent: false
             });
-            response.on('error', error => { cleanup(); settle(reject, error); });
-        });
-        request.end();
+            connectReq.on('error', error => settle(reject, error));
+            connectReq.on('connect', (connectRes, socket) => {
+                if (settled || signal?.aborted) { socket.destroy(); return; }
+                if (connectRes.statusCode !== 200) {
+                    socket.destroy();
+                    return settle(reject, taggedError('E_PROXY_CONNECT', 'HTTP 代理 CONNECT 失败（状态码 ' + (connectRes.statusCode || 0) + '）'));
+                }
+                tunnelSocket = tls.connect({
+                    socket,
+                    servername: net.isIP(hostname) ? undefined : hostname,
+                    rejectUnauthorized: true
+                });
+                tunnelSocket.on('error', error => settle(reject, error));
+                const headers = baseFetchHeaders(url);
+                attachRequest(https.request({
+                    protocol: 'https:', hostname, port: targetPort, path, method: 'GET',
+                    headers, servername: net.isIP(hostname) ? undefined : hostname,
+                    agent: false, createConnection: () => tunnelSocket
+                }));
+            });
+            connectReq.end();
+        } catch (error) {
+            settle(reject, error);
+        }
     });
 }
 
@@ -389,12 +545,28 @@ async function executeFetch(args, ctx = {}) {
     }
     let currentUrl = initial.url;
     let redirects = 0;
+    let proxy = null;
     try {
         while (true) {
             if (ctx.signal?.aborted) throw abortError();
             const literal = precheckLiteralHost(currentUrl, allowPrivate);
             if (!literal.ok) return { ok: false, error: literal.error };
-            const response = await requestUrl(currentUrl, { signal: controller.signal, allowPrivate });
+            let response;
+            try {
+                response = await requestUrl(currentUrl, { signal: controller.signal, allowPrivate, proxy });
+            } catch (error) {
+                // Fake-ip DNS (198.18.0.0/15) means a local TUN/proxy client is
+                // hijacking DNS. Fall back to the system HTTP proxy (CONNECT
+                // tunnel) so domain traffic is proxied just like the browser.
+                // Never do this for loopback/private resolutions (SSRF risk).
+                if (!proxy && !allowPrivate && error?.fakeIp === true) {
+                    proxy = await resolveFetchProxy(settings);
+                    if (!proxy) throw error;
+                    response = await requestUrl(currentUrl, { signal: controller.signal, allowPrivate, proxy });
+                } else {
+                    throw error;
+                }
+            }
             if (REDIRECT_STATUSES.has(response.status)) {
                 const location = response.redirect;
                 if (!location) return { ok: false, error: { code: 'http_error', message: 'HTTP ' + response.status + ' 重定向缺少 Location', httpStatus: response.status } };
@@ -437,6 +609,7 @@ async function executeFetch(args, ctx = {}) {
                 finalUrl: currentUrl.toString(),
                 text,
                 truncated,
+                ...(proxy ? { viaProxy: true } : {}),
                 ...(bodyTruncated ? { bodyTruncated: true } : {}),
                 ...(redirects ? { redirects } : {}),
                 totalChars: fullLength
@@ -446,6 +619,9 @@ async function executeFetch(args, ctx = {}) {
         const code = error?.code || '';
         if (code === 'E_BLOCKED_ADDRESS') {
             return { ok: false, error: { code: 'blocked_address', message: error.safeMessage || '目标地址属于私网、回环或保留网段，已拒绝抓取' } };
+        }
+        if (code === 'E_PROXY_CONNECT') {
+            return { ok: false, error: { code: 'proxy_error', message: String(error?.message || '代理连接失败').slice(0, 300) } };
         }
         if (code === 'E_DNS_LOOKUP') {
             return { ok: false, error: { code: 'dns_error', message: error.safeMessage || '无法解析主机名' } };
@@ -498,6 +674,8 @@ module.exports = {
     isBlockedIPv6,
     parseIPv6,
     isBlockedAddress,
+    isFakeIpAddress,
+    resolveFetchProxy,
     assertHostAllowed,
     validateFetchUrl,
     createPinnedLookup,

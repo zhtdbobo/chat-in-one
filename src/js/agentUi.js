@@ -716,12 +716,14 @@ const AgentUi = {
         const guide = document.getElementById('agent-first-guide');
         const guideVisible = !!chat && !chat.legacyComparison && !this.isFirstGuideDismissed();
         if (guide) guide.hidden = !guideVisible;
-        if (permission) permission.hidden = !chat || guideVisible;
+        // Keep the element for aria-describedby/screen readers, hidden visually
+        // to avoid repeating the placeholder and the top permission dropdown.
+        if (permission) permission.hidden = true;
         const input = document.getElementById('message-input');
         if (input) {
             if (this._placeholderOriginal == null) this._placeholderOriginal = input.getAttribute('placeholder') || '';
             const placeholder = chat
-                ? '描述你要做的事…（读文件和搜索自动执行，写文件、执行命令必先问你）'
+                ? '描述你要做的事…'
                 : this._placeholderOriginal;
             if (input.getAttribute('placeholder') !== placeholder) input.setAttribute('placeholder', placeholder);
         }

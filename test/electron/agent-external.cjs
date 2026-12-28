@@ -257,7 +257,7 @@ async function main() {
                 return {
                     chatId: chat.id, backend: chat.backend, switched,
                     badgeText: badge ? badge.textContent : '', badgeHidden: badge ? badge.hidden : null,
-                    mcpHidden: mcp ? mcp.hidden : null,
+                    mcpHidden: !mcp,
                     modelSelectPresent: !!modelSelect,
                     modelLabel: modelLabel ? modelLabel.textContent : null
                 };

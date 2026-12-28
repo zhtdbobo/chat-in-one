@@ -370,3 +370,12 @@ test('V21-S3: collapsed workspace localStorage parsing is bounded', () => {
     raw=JSON.stringify(['a'.repeat(201)]);
     expect(c.loadCollapsedWorkspaces().size).toBe(0);
 });
+
+test('global MCP: all enabled servers are sent for every chat without per-chat selection', () => {
+    const { c, chat } = setup();
+    c.getEnabledMcpServerIds = () => ['mcp-global-a', 'mcp-global-b'];
+    chat.mcpServerIds = ['mcp-only-old-chat'];
+    c.sendMessage();
+    const req = c.window.api.sendMessageStream.mock.calls[0][0];
+    expect(req.mcpServerIds).toEqual(['mcp-global-a', 'mcp-global-b']);
+});

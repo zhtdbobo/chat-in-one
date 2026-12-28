@@ -435,13 +435,6 @@ function renderChatList() {
     if (unassignedEl) chatListEl.appendChild(unassignedEl);
     const legacyEl = renderSpecialGroupElement('legacy-comparison', legacy);
     if (legacyEl) chatListEl.appendChild(legacyEl);
-    const addRow = document.createElement('button');
-    addRow.type = 'button';
-    addRow.id = 'add-workspace-row';
-    addRow.className = 'workspace-add-row';
-    addRow.innerHTML = '<i class="ph ph-folder-plus"></i> 添加工作区…';
-    if (typeof isChatBusy === 'function' && isChatBusy()) addRow.disabled = true;
-    chatListEl.appendChild(addRow);
     const activeEl = chatListEl.querySelector('.chat-item.active');
     if (activeEl && typeof activeEl.scrollIntoView === 'function') {
         try { activeEl.scrollIntoView({ block: 'nearest' }); } catch (_) {}
@@ -524,7 +517,7 @@ function renderMessages(messages) {
         renderSkillsBar();
         welcomeScreen.style.display = 'flex';
         if (companionsPanel) {
-            companionsPanel.style.display = (state.settings.showCompanionsInNewChat !== false) ? '' : 'none';
+            companionsPanel.style.display = 'none'; // roles live on the dedicated 专家角色 page + header dropdown
         }
     } else {
         // --- Legacy comparison record: read-only column layout ---

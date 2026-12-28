@@ -1,10 +1,11 @@
 {
   "name": "chat-in-one",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "description": "chat-in-one",
   "main": "main.js",
   "scripts": {
     "build:assets": "node scripts/build-highlight.js",
+    "sync:agency-agents": "node scripts/sync-agency-agents.cjs",
     "prestart": "npm run build:assets",
     "start": "electron .",
     "clean": "if exist dist rd /s /q dist",
@@ -19,6 +20,7 @@
     "test:stress": "electron test/electron/long-text-stress.cjs && electron test/electron/agent-stress.cjs",
     "test:agent-stress": "electron test/electron/agent-stress.cjs",
     "test:agent-only": "electron test/electron/agent-only.cjs",
+    "test:agency": "electron test/electron/agency-agents-smoke.cjs",
     "test:external": "electron test/electron/agent-external.cjs",
     "test:subagent": "electron test/electron/agent-subagent.cjs",
     "pretest:agent": "npm run build:assets",
@@ -85,6 +87,9 @@
       "installerHeaderIcon": "src/assets/icon.ico"
     },
     "asar": true,
+    "asarUnpack": [
+      "src/js/main/agent/sandbox/helper/*.cs"
+    ],
     "files": [
       "**/*",
       "!dist"

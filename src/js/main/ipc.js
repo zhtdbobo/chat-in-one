@@ -581,6 +581,33 @@ function setupIpcHandlers() {
         }
     });
 
+    // User-initiated local auto-detection (Codex CLI / DSH). Probes --version
+    // read-only, saves executablePath in main store only, returns path-free
+    // projections; never enables backends implicitly.
+    handleTrusted('detect-external-engines', async (event, payload = {}) => {
+        try {
+            const externalRegistry = require('./agent/external/backendRegistry');
+            const externalProbe = require('./agent/external/probe');
+            let ids = externalRegistry.listBackends().map(b => b.id);
+            if (payload && payload.backendId) {
+                if (!externalRegistry.getBackend(payload.backendId)) {
+                    return { ok: false, code: 'external_backend_invalid', error: '未知的外部引擎' };
+                }
+                ids = [payload.backendId];
+            }
+            const results = [];
+            for (const id of ids) {
+                try { results.push(await externalProbe.detectLocalBackend(id)); }
+                catch (error) {
+                    results.push({ ok: false, backendId: id, id, found: false, reason: 'probe_failed', message: String(error?.message || error).slice(0, 200) });
+                }
+            }
+            return { ok: true, results };
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '自动检测外部引擎失败' };
+        }
+    });
+
     handleTrusted('choose-external-engine-path', async (event, payload = {}) => {
         try {
             const externalRegistry = require('./agent/external/backendRegistry');
@@ -816,6 +843,29 @@ function setupIpcHandlers() {
         } catch (error) {
             return { ok: false, error: error?.message || String(error) };
         }
+    });
+
+    // Built-in agency-agents expert roles: bundled baseline + on-demand enable
+    // + user-triggered upstream catalog refresh (all handleTrusted).
+    handleTrusted('list-agency-agents', () => {
+        try { return require('./agency/manager').getDefaultManager().listSummary(); }
+        catch (error) { return { ok: false, error: error?.message || String(error) }; }
+    });
+    handleTrusted('get-agency-agent-prompts', (event, payload = {}) => {
+        try { return require('./agency/manager').getDefaultManager().getPrompts(payload?.ids); }
+        catch (error) { return { ok: false, error: error?.message || String(error) }; }
+    });
+    handleTrusted('set-agency-agent-enabled', (event, payload = {}) => {
+        try { return require('./agency/manager').getDefaultManager().setEnabled(payload); }
+        catch (error) { return { ok: false, error: error?.message || String(error) }; }
+    });
+    handleTrusted('update-agency-agents', async () => {
+        try { return await require('./agency/manager').getDefaultManager().updateFromUpstream(); }
+        catch (error) { return { ok: false, error: error?.message || '更新角色库失败，请稍后再试' }; }
+    });
+    handleTrusted('reset-agency-agents', () => {
+        try { return require('./agency/manager').getDefaultManager().resetToBuiltin(); }
+        catch (error) { return { ok: false, error: error?.message || String(error) }; }
     });
 
     // ------------------------------------------------------------------

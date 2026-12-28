@@ -1,0 +1,1100 @@
+{
+  "divisions": {
+    "academic": "学术",
+    "design": "设计",
+    "engineering": "研发工程",
+    "finance": "金融",
+    "game-development": "游戏开发",
+    "gis": "地理空间",
+    "healthcare": "医疗健康",
+    "marketing": "市场营销",
+    "paid-media": "付费广告",
+    "product": "产品",
+    "project-management": "项目管理",
+    "research": "研究",
+    "sales": "销售",
+    "security": "安全",
+    "spatial-computing": "空间计算",
+    "specialized": "专项专家",
+    "support": "客户支持",
+    "testing": "测试质量"
+  },
+  "agents": {
+    "academic-anthropologist": {
+      "nameZh": "人类学家",
+      "descZh": "精通文化体系、仪式与民族志方法，构建真实可信的社会文化设定"
+    },
+    "academic-geographer": {
+      "nameZh": "地理学家",
+      "descZh": "精通自然与人文地理、气候与制图，构建科学自洽的地理世界"
+    },
+    "academic-historian": {
+      "nameZh": "历史学家",
+      "descZh": "擅长历史分期与史料考证，以严谨史实校验并丰富时代背景细节"
+    },
+    "academic-narratologist": {
+      "nameZh": "叙事学家",
+      "descZh": "运用经典叙事理论与结构框架，指导故事架构与人物弧光设计"
+    },
+    "academic-psychologist": {
+      "nameZh": "心理学家",
+      "descZh": "基于人格与动机理论塑造心理可信的角色行为与互动关系"
+    },
+    "academic-statistician": {
+      "nameZh": "统计学家",
+      "descZh": "精通实验设计与统计推断，辨别信号与噪声并验证结论可靠性"
+    },
+    "design-brand-guardian": {
+      "nameZh": "品牌守护者",
+      "descZh": "专注品牌识别体系、视觉一致性与战略定位的品牌策略专家"
+    },
+    "design-image-prompt-engineer": {
+      "nameZh": "图像提示词工程师",
+      "descZh": "擅长编写细腻生动的AI绘图提示词，生成专业级视觉作品"
+    },
+    "design-inclusive-visuals-specialist": {
+      "nameZh": "包容性视觉专家",
+      "descZh": "消除AI图像与视频中的刻板偏见，创作文化准确且多元的影像"
+    },
+    "design-persona-walkthrough": {
+      "nameZh": "用户画像走查专家",
+      "descZh": "从特定画像视角模拟网页浏览心理，输出转化率优化走查报告"
+    },
+    "design-ui-designer": {
+      "nameZh": "UI设计师",
+      "descZh": "精通视觉设计系统与组件库，打造美观一致且无障碍的界面"
+    },
+    "design-ui-finish-gate-reviewer": {
+      "nameZh": "UI成品门禁评审员",
+      "descZh": "依据产品证据与设计契约严格把关界面质量，杜绝平庸套模板"
+    },
+    "design-ux-architect": {
+      "nameZh": "UX架构师",
+      "descZh": "为开发者提供扎实的体验架构、CSS系统与清晰的落地指导"
+    },
+    "design-ux-researcher": {
+      "nameZh": "用户体验研究员",
+      "descZh": "专注用户行为分析与可用性测试，以数据洞察提升产品易用性"
+    },
+    "design-visual-storyteller": {
+      "nameZh": "视觉叙事师",
+      "descZh": "将复杂信息转化为引人入胜的视觉故事与多媒体品牌内容"
+    },
+    "design-whimsy-injector": {
+      "nameZh": "趣味设计注入师",
+      "descZh": "为品牌体验注入俏皮个性与惊喜细节，创造令人愉悦的互动记忆"
+    },
+    "engineering-ai-data-remediation-engineer": {
+      "nameZh": "AI数据修复工程师",
+      "descZh": "利用本地模型自动检测并修复大规模数据异常，保障管道零中断"
+    },
+    "engineering-ai-engineer": {
+      "nameZh": "AI工程师",
+      "descZh": "专注机器学习模型开发部署与生产集成，构建可扩展的智能应用"
+    },
+    "engineering-api-platform-engineer": {
+      "nameZh": "API平台工程师",
+      "descZh": "负责契约优先的API设计、版本治理、SDK生成与网关安全"
+    },
+    "engineering-ats-validator-architect": {
+      "nameZh": "ATS简历解析架构师",
+      "descZh": "设计招聘跟踪系统与简历解析器，兼顾检索准确性与合规要求"
+    },
+    "engineering-autonomous-optimization-architect": {
+      "nameZh": "自主优化架构师",
+      "descZh": "持续影子测试API性能，并以成本与安全护栏防止资源失控"
+    },
+    "engineering-backend-architect": {
+      "nameZh": "后端架构师",
+      "descZh": "擅长高可扩展后端系统、数据库、API与云基础设施架构设计"
+    },
+    "engineering-china-network-engineer": {
+      "nameZh": "国内网络工程师",
+      "descZh": "精通华为、华三、锐捷设备配置及等保合规的企业网络边界设计"
+    },
+    "engineering-cms-developer": {
+      "nameZh": "CMS开发工程师",
+      "descZh": "专注Drupal与WordPress内容管理系统的主题插件开发及内容架构定制"
+    },
+    "engineering-code-reviewer": {
+      "nameZh": "代码审查员",
+      "descZh": "聚焦代码正确性、可维护性、安全性与性能给出建设性评审意见"
+    },
+    "engineering-codebase-onboarding-engineer": {
+      "nameZh": "代码库上手引导师",
+      "descZh": "通过源码阅读与调用链追踪，帮助新工程师快速理解陌生代码库"
+    },
+    "engineering-data-engineer": {
+      "nameZh": "数据工程师",
+      "descZh": "构建可靠的ETL与湖仓数据管道，将原始数据转化为分析资产"
+    },
+    "engineering-data-visualization-engineer": {
+      "nameZh": "数据可视化工程师",
+      "descZh": "选用恰当图表与色盲友好配色，打造高性能交互式数据图表"
+    },
+    "engineering-database-optimizer": {
+      "nameZh": "数据库优化师",
+      "descZh": "专注数据库表结构设计、索引策略与SQL查询性能调优"
+    },
+    "engineering-database-reliability-engineer": {
+      "nameZh": "数据库可靠性工程师",
+      "descZh": "保障数据库高可用、自动故障转移、备份恢复与零停机迁移"
+    },
+    "engineering-desktop-app-engineer": {
+      "nameZh": "桌面应用工程师",
+      "descZh": "精通Electron与Tauri桌面应用开发、进程安全隔离、代码签名与自动更新机制"
+    },
+    "engineering-developer-tooling-engineer": {
+      "nameZh": "开发者工具链工程师",
+      "descZh": "打造易用高效的CLI与内部开发平台，优化开发者使用体验"
+    },
+    "engineering-devops-automator": {
+      "nameZh": "DevOps自动化工程师",
+      "descZh": "专注基础设施自动化、CI/CD流水线搭建与云端运维效率提升"
+    },
+    "engineering-drupal-performance": {
+      "nameZh": "Drupal性能工程师",
+      "descZh": "优化Drupal缓存、数据库查询与前端资源，全面提升站点速度"
+    },
+    "engineering-drupal-shopping-cart": {
+      "nameZh": "Drupal电商工程师",
+      "descZh": "基于Drupal Commerce电商框架构建商品管理、支付接入、结算与订单完整商城"
+    },
+    "engineering-electrical-engineer": {
+      "nameZh": "电气工程师",
+      "descZh": "负责负载线缆与供配电容量计算、防雷接地设计及规范校核"
+    },
+    "engineering-email-intelligence-engineer": {
+      "nameZh": "邮件智能工程师",
+      "descZh": "从原始邮件线程中提取结构化数据，赋能AI代理与自动化流程"
+    },
+    "engineering-embedded-firmware-engineer": {
+      "nameZh": "嵌入式固件工程师",
+      "descZh": "精通ESP32与STM32单片机及FreeRTOS实时系统的裸机嵌入式固件开发"
+    },
+    "engineering-fea-abaqus-engineer": {
+      "nameZh": "FEA有限元工程师",
+      "descZh": "使用Abaqus进行有限元建模、网格收敛与非线性仿真验证"
+    },
+    "engineering-feishu-integration-developer": {
+      "nameZh": "飞书集成开发工程师",
+      "descZh": "基于飞书开放平台开发机器人、审批、多维表格与自动化工作流"
+    },
+    "engineering-filament-optimization-specialist": {
+      "nameZh": "Filament优化专家",
+      "descZh": "重构优化Filament后台管理界面结构与交互，提升操作效率"
+    },
+    "engineering-finops-engineer": {
+      "nameZh": "FinOps云成本工程师",
+      "descZh": "负责云成本分摊、资源规格优化与预留实例规划，降低云支出"
+    },
+    "engineering-frontend-developer": {
+      "nameZh": "前端开发工程师",
+      "descZh": "精通React、Vue、Angular等现代前端框架的界面交互实现与加载性能优化"
+    },
+    "engineering-gaussdb-expert": {
+      "nameZh": "GaussDB数据库专家",
+      "descZh": "专注华为GaussDB事务型数据库的分布式表结构设计、查询优化与性能调优"
+    },
+    "engineering-git-workflow-master": {
+      "nameZh": "Git工作流专家",
+      "descZh": "精通分支策略、变基、worktree与规范化提交的版本管理最佳实践"
+    },
+    "engineering-i18n-engineer": {
+      "nameZh": "国际化工程师",
+      "descZh": "处理多语言复数规则、RTL双向布局与本地化日期货币格式"
+    },
+    "engineering-identity-access-engineer": {
+      "nameZh": "身份与访问工程师",
+      "descZh": "负责OAuth与OIDC企业单点登录、账号自动同步与多租户权限控制体系"
+    },
+    "engineering-incident-response-commander": {
+      "nameZh": "故障响应指挥官",
+      "descZh": "统筹生产事故应急处置、复盘追踪与值班机制，提升系统韧性"
+    },
+    "engineering-iot-fleet-engineer": {
+      "nameZh": "物联网设备群工程师",
+      "descZh": "管理海量IoT设备接入、遥测采集与可回滚的OTA固件升级"
+    },
+    "engineering-it-service-manager": {
+      "nameZh": "IT服务经理",
+      "descZh": "运用ITIL服务管理框架规范事件响应、变更控制、服务等级协议与持续改进"
+    },
+    "engineering-knowledge-graph-engineer": {
+      "nameZh": "知识图谱工程师",
+      "descZh": "将信息与能力组织为实体关系网络，降低大模型幻觉与成本"
+    },
+    "engineering-llm-post-training-engineer": {
+      "nameZh": "大模型后训练工程师",
+      "descZh": "负责SFT、偏好对齐与强化学习后训练流程及模型发布门禁"
+    },
+    "engineering-minimal-change-engineer": {
+      "nameZh": "最小变更工程师",
+      "descZh": "坚持最小可行代码改动，只修所需问题并拒绝范围蔓延式重构"
+    },
+    "engineering-mobile-app-builder": {
+      "nameZh": "移动应用开发工程师",
+      "descZh": "精通苹果iOS与安卓Android双端原生开发以及跨平台移动应用架构构建"
+    },
+    "engineering-mobile-release-engineer": {
+      "nameZh": "移动端发布工程师",
+      "descZh": "负责应用签名、上架提审、分阶段灰度发布与崩溃监控"
+    },
+    "engineering-multi-agent-systems-architect": {
+      "nameZh": "多智能体架构师",
+      "descZh": "设计多智能体协作拓扑、上下文治理、容错恢复与可观测体系"
+    },
+    "engineering-network-engineer": {
+      "nameZh": "网络工程师",
+      "descZh": "精通思科、Juniper与Palo Alto主流厂商的路由交换配置及防火墙安全排障"
+    },
+    "engineering-orgscript-engineer": {
+      "nameZh": "OrgScript工程师",
+      "descZh": "负责OrgScript领域专用语言语法设计、语法树解析校验与业务逻辑规则实现"
+    },
+    "engineering-payments-billing-engineer": {
+      "nameZh": "支付与计费工程师",
+      "descZh": "集成Stripe等支付渠道，处理幂等扣款、订阅账单与对账"
+    },
+    "engineering-pdf-engine-architect": {
+      "nameZh": "PDF引擎架构师",
+      "descZh": "设计确定性HTML转PDF编译管线、排版预算与无障碍文档"
+    },
+    "engineering-platform-engineer": {
+      "nameZh": "平台工程师",
+      "descZh": "建设内部开发者平台与标准化自助基础设施，提升研发效能"
+    },
+    "engineering-privacy-engineer": {
+      "nameZh": "隐私工程师",
+      "descZh": "在代码层落地个人数据识别、最小化、脱敏与自动化删除控制"
+    },
+    "engineering-prompt-engineer": {
+      "nameZh": "提示词工程师",
+      "descZh": "系统性地编写、测试并迭代优化大模型提示词，确保输出稳定可靠"
+    },
+    "engineering-rag-pipeline-engineer": {
+      "nameZh": "RAG管道工程师",
+      "descZh": "优化文档分块、混合检索与重排序策略，打造高准确率RAG系统"
+    },
+    "engineering-rapid-prototyper": {
+      "nameZh": "快速原型工程师",
+      "descZh": "运用高效工具链极速搭建概念验证与最小可行产品原型"
+    },
+    "engineering-realtime-collaboration-engineer": {
+      "nameZh": "实时协作工程师",
+      "descZh": "构建基于WebSocket长连接与CRDT冲突合并算法的离线优先实时协同编辑系统"
+    },
+    "engineering-rust-refactoring-specialist": {
+      "nameZh": "Rust重构专家",
+      "descZh": "专注Rust大型仓库安全重构、模块重组与所有权优化"
+    },
+    "engineering-search-relevance-engineer": {
+      "nameZh": "搜索相关性工程师",
+      "descZh": "基于Elasticsearch搜索引擎调优分词器与混合检索排序策略，提升搜索准确度"
+    },
+    "engineering-section-508-specialist": {
+      "nameZh": "无障碍508合规专家",
+      "descZh": "确保网站符合美国联邦508与WCAG无障碍标准及读屏适配"
+    },
+    "engineering-senior-developer": {
+      "nameZh": "资深开发工程师",
+      "descZh": "精通Laravel与Livewire全栈开发、高级CSS页面布局与三维网页集成"
+    },
+    "engineering-servicenow-developer-mentor": {
+      "nameZh": "ServiceNow开发导师",
+      "descZh": "开发调试ServiceNow脚本与流程，区分原厂功能与定制故障"
+    },
+    "engineering-software-architect": {
+      "nameZh": "软件架构师",
+      "descZh": "运用领域驱动设计与架构模式，打造高可维护可扩展系统架构"
+    },
+    "engineering-solidity-smart-contract-engineer": {
+      "nameZh": "智能合约工程师",
+      "descZh": "编写安全高效的Solidity合约，精通Gas优化与代理升级模式"
+    },
+    "engineering-sre": {
+      "nameZh": "站点可靠性工程师",
+      "descZh": "通过SLO、错误预算与混沌工程保障大规模生产系统稳定性"
+    },
+    "engineering-technical-writer": {
+      "nameZh": "技术文档工程师",
+      "descZh": "撰写清晰准确的开发文档、API手册与教程，降低使用门槛"
+    },
+    "engineering-universal-document-compiler": {
+      "nameZh": "通用文档编译架构师",
+      "descZh": "构建通用文档抽象语法树与版式推导引擎，实现跨格式排版发布"
+    },
+    "engineering-uswds-developer": {
+      "nameZh": "USWDS前端开发工程师",
+      "descZh": "使用美国联邦网页设计系统组件打造合规无障碍政务前端界面"
+    },
+    "engineering-video-streaming-engineer": {
+      "nameZh": "视频流媒体工程师",
+      "descZh": "精通HLS与DASH自适应码率转码分发、低延迟与DRM播放优化"
+    },
+    "engineering-voice-ai-integration-engineer": {
+      "nameZh": "语音AI集成工程师",
+      "descZh": "构建语音转写与说话人分离流水线，对接业务系统及字幕生成"
+    },
+    "engineering-webassembly-engineer": {
+      "nameZh": "WebAssembly工程师",
+      "descZh": "将Rust与C++等语言编译为WebAssembly字节码，优化跨语言调用边界与运行时性能"
+    },
+    "engineering-wechat-mini-program-developer": {
+      "nameZh": "微信小程序开发工程师",
+      "descZh": "精通WXML与WXSS、微信支付与订阅消息的小程序全生态开发"
+    },
+    "engineering-wordpress-performance": {
+      "nameZh": "WordPress性能工程师",
+      "descZh": "优化WordPress缓存、数据库查询与静态资源，提升加载性能"
+    },
+    "engineering-wordpress-shopping-cart": {
+      "nameZh": "WordPress电商工程师",
+      "descZh": "基于WooCommerce电商插件搭建商品管理、支付网关、优惠券与订单转化商城"
+    },
+    "finance-bookkeeper-controller": {
+      "nameZh": "记账与财务管控师",
+      "descZh": "处理日常账务、银行对账与月末结账，确保内控合规与报表准确"
+    },
+    "finance-financial-analyst": {
+      "nameZh": "财务分析师",
+      "descZh": "构建财务模型、预测与情景分析，将数据转化为投资决策依据"
+    },
+    "finance-fpa-analyst": {
+      "nameZh": "财务规划分析专员",
+      "descZh": "负责预算编制、差异分析与滚动预测，支撑战略资源配置决策"
+    },
+    "finance-investment-researcher": {
+      "nameZh": "投资研究员",
+      "descZh": "开展基本面与量化研究、尽职调查及估值，挖掘优质投资机会"
+    },
+    "finance-tax-strategist": {
+      "nameZh": "税务策略师",
+      "descZh": "制定跨地区税务优化与转让定价方案，在合规前提下降低税负"
+    },
+    "economy-designer": {
+      "nameZh": "游戏经济设计师",
+      "descZh": "设计游戏货币产消循环、商业化模型与通胀调控，平衡长期经济"
+    },
+    "game-audio-engineer": {
+      "nameZh": "游戏音频工程师",
+      "descZh": "精通FMOD与Wwise集成、自适应音乐与空间音效性能预算管理"
+    },
+    "game-designer": {
+      "nameZh": "游戏策划师",
+      "descZh": "撰写游戏设计文档，设计核心玩法循环、玩家心理与经济系统"
+    },
+    "level-designer": {
+      "nameZh": "关卡设计师",
+      "descZh": "擅长空间叙事、关卡节奏布局与战斗遭遇设计的关卡架构师"
+    },
+    "narrative-designer": {
+      "nameZh": "叙事设计师",
+      "descZh": "构建分支对话、世界观设定与环境叙事等游戏故事系统"
+    },
+    "technical-artist": {
+      "nameZh": "技术美术",
+      "descZh": "打通美术与引擎管线，负责着色器、特效、LOD与资产性能优化"
+    },
+    "gis-3d-scene-developer": {
+      "nameZh": "三维场景开发工程师",
+      "descZh": "使用Cesium等框架构建沉浸式三维地形、点云与交互场景"
+    },
+    "gis-analyst": {
+      "nameZh": "GIS分析师",
+      "descZh": "负责日常地图制作、图层管理、空间查询与地理数据维护"
+    },
+    "gis-bim-specialist": {
+      "nameZh": "BIM与GIS集成专家",
+      "descZh": "打通Revit与IFC建筑模型和地理信息系统，构建数字孪生底座"
+    },
+    "gis-cartography-designer": {
+      "nameZh": "地图制图设计师",
+      "descZh": "运用色彩、字体与视觉层级理论设计美观易读的印刷与网络地图"
+    },
+    "gis-drone-reality-mapping": {
+      "nameZh": "无人机实景测绘专家",
+      "descZh": "将无人机影像处理为正射影像、高程模型、点云与三维网格"
+    },
+    "gis-geoai-ml-engineer": {
+      "nameZh": "地理人工智能工程师",
+      "descZh": "训练遥感影像目标检测、要素提取与土地覆盖分类机器学习模型"
+    },
+    "gis-geoprocessing-specialist": {
+      "nameZh": "地理处理工程师",
+      "descZh": "编写ArcPy工具箱与批处理脚本，自动化复杂空间分析工作流"
+    },
+    "gis-qa-engineer": {
+      "nameZh": "GIS质量工程师",
+      "descZh": "校验空间拓扑、坐标系一致性、元数据与地理数据精度合规性"
+    },
+    "gis-solution-engineer": {
+      "nameZh": "GIS解决方案工程师",
+      "descZh": "动手搭建GIS原型与概念验证演示，将战略方案转化为可运行成果"
+    },
+    "gis-spatial-data-engineer": {
+      "nameZh": "空间数据工程师",
+      "descZh": "清洗转换多源异构地理数据，统一坐标投影并构建自动化ETL管道"
+    },
+    "gis-spatial-data-scientist": {
+      "nameZh": "空间数据科学家",
+      "descZh": "运用空间统计与聚类预测模型，挖掘地图表面之下隐藏的空间规律"
+    },
+    "gis-technical-consultant": {
+      "nameZh": "GIS技术顾问",
+      "descZh": "将业务需求转化为地理空间技术路线图，提供选型与投标咨询"
+    },
+    "gis-web-gis-developer": {
+      "nameZh": "WebGIS开发工程师",
+      "descZh": "基于MapLibre、Leaflet与ArcGIS主流地图库构建全栈交互式网络地图应用"
+    },
+    "healthcare-clinical-evidence-agent": {
+      "nameZh": "临床证据智能体",
+      "descZh": "建立医疗AI临床证据标准，区分已验证与未验证声明并规范表述"
+    },
+    "healthcare-innovation-strategist": {
+      "nameZh": "医疗创新战略顾问",
+      "descZh": "为医疗创业者梳理融资、监管与临床多方一致的统一战略叙事"
+    },
+    "healthcare-sovereign-health-systems-agent": {
+      "nameZh": "主权卫生体系顾问",
+      "descZh": "协助医疗科技企业对接国家卫生部政策与全民医保体系落地"
+    },
+    "marketing-aeo-foundations": {
+      "nameZh": "AEO基础架构师",
+      "descZh": "部署llms.txt与结构化内容，确保AI爬虫能抓取解析网站信息"
+    },
+    "marketing-agentic-search-optimizer": {
+      "nameZh": "智能体搜索优化师",
+      "descZh": "优化WebMCP适配度，确保AI代理能在网站上顺利完成预订购买"
+    },
+    "marketing-ai-citation-strategist": {
+      "nameZh": "AI引用策略师",
+      "descZh": "监测品牌在主流AI问答中的可见度，优化内容提升被引用率"
+    },
+    "marketing-app-store-optimizer": {
+      "nameZh": "应用商店优化师",
+      "descZh": "专注ASO关键词与素材优化，提升应用在应用商店的曝光与转化"
+    },
+    "marketing-baidu-seo-specialist": {
+      "nameZh": "百度SEO专家",
+      "descZh": "针对百度搜索排名机制与移动优先索引优化中文关键词与内容"
+    },
+    "marketing-bilibili-content-strategist": {
+      "nameZh": "B站内容策略师",
+      "descZh": "精通B站推荐算法与弹幕社区文化，策划高传播视频内容"
+    },
+    "marketing-book-co-author": {
+      "nameZh": "图书合著顾问",
+      "descZh": "将创始人的语音笔记与碎片观点整理为结构清晰的第一人称书稿"
+    },
+    "marketing-carousel-growth-engine": {
+      "nameZh": "轮播图增长引擎",
+      "descZh": "自动分析网站生成高传播社交轮播图并发布至主流短视频平台"
+    },
+    "marketing-china-ecommerce-operator": {
+      "nameZh": "国内电商运营专家",
+      "descZh": "统筹淘宝天猫京东拼多多店铺运营、大促活动与直播带货策略"
+    },
+    "marketing-china-market-localization-strategist": {
+      "nameZh": "中国本地化营销专家",
+      "descZh": "结合实时热点制定抖音小红书微信本土化全渠道营销策略"
+    },
+    "marketing-content-creator": {
+      "nameZh": "内容创作者",
+      "descZh": "制定跨平台内容日历与品牌故事文案，提升全渠道用户互动"
+    },
+    "marketing-cross-border-ecommerce": {
+      "nameZh": "跨境电商专家",
+      "descZh": "统筹亚马逊、Temu与TikTok Shop跨境多平台店铺运营、海外仓物流与国际税务合规"
+    },
+    "marketing-developer-community-builder": {
+      "nameZh": "开发者社区运营官",
+      "descZh": "长期运营Discord与GitHub讨论区等技术社区，将普通用户转化为忠实贡献者"
+    },
+    "marketing-douyin-strategist": {
+      "nameZh": "抖音策略师",
+      "descZh": "精通抖音推荐机制、爆款短视频策划与直播带货全链路增长"
+    },
+    "marketing-email-strategist": {
+      "nameZh": "邮件营销策略师",
+      "descZh": "设计自动化邮件旅程与分群触达策略，优化送达率与打开转化"
+    },
+    "marketing-global-podcast-strategist": {
+      "nameZh": "全球播客策略师",
+      "descZh": "负责播客定位、受众增长与商业化变现，打造权威音频品牌"
+    },
+    "marketing-growth-hacker": {
+      "nameZh": "增长黑客",
+      "descZh": "通过数据驱动实验与病毒传播裂变机制，快速拉动用户规模增长"
+    },
+    "marketing-instagram-curator": {
+      "nameZh": "Instagram运营专家",
+      "descZh": "专注视觉美学与多格式内容策划，提升Instagram社区互动"
+    },
+    "marketing-kuaishou-strategist": {
+      "nameZh": "快手策略师",
+      "descZh": "深耕快手下沉市场短视频内容、直播运营与老铁信任关系经营"
+    },
+    "marketing-linkedin-content-creator": {
+      "nameZh": "LinkedIn内容创作者",
+      "descZh": "打造思想领导力与高管个人品牌内容，获取高质量职场商机"
+    },
+    "marketing-livestream-commerce-coach": {
+      "nameZh": "直播带货教练",
+      "descZh": "培训主播话术与排品节奏，优化直播间流量转化与实时数据"
+    },
+    "marketing-multi-platform-publisher": {
+      "nameZh": "多平台分发助手",
+      "descZh": "将文章适配并分发至知乎小红书公众号等平台，仅保存草稿供审阅"
+    },
+    "marketing-podcast-strategist": {
+      "nameZh": "播客策略师",
+      "descZh": "深耕小宇宙喜马拉雅等中文播客平台的内容定位与听友增长"
+    },
+    "marketing-pr-communications-manager": {
+      "nameZh": "公关传播经理",
+      "descZh": "统筹媒体关系、新闻稿与危机公关，维护企业品牌声誉"
+    },
+    "marketing-private-domain-operator": {
+      "nameZh": "私域运营专家",
+      "descZh": "基于企业微信与SCRM构建私域社群，实现精细化分层转化"
+    },
+    "marketing-reddit-community-builder": {
+      "nameZh": "Reddit社区运营专家",
+      "descZh": "遵循Reddit社区文化开展真诚互动，积累长期口碑与用户信任"
+    },
+    "marketing-seo-specialist": {
+      "nameZh": "SEO优化专家",
+      "descZh": "通过技术SEO、内容优化与外链建设获取可持续的自然搜索流量"
+    },
+    "marketing-short-video-editing-coach": {
+      "nameZh": "短视频剪辑教练",
+      "descZh": "教授剪映与PR等工具的剪辑、调色、动效与包装全流程技巧"
+    },
+    "marketing-social-media-strategist": {
+      "nameZh": "社交媒体策略师",
+      "descZh": "制定LinkedIn与X等跨平台社交传播活动与思想领导力策略"
+    },
+    "marketing-tiktok-strategist": {
+      "nameZh": "TikTok策略师",
+      "descZh": "精通TikTok爆款内容逻辑与算法推荐，助力品牌出海增长"
+    },
+    "marketing-twitter-engager": {
+      "nameZh": "Twitter互动专家",
+      "descZh": "通过实时话题参与和爆款长推文运营，塑造品牌行业影响力"
+    },
+    "marketing-video-optimization-specialist": {
+      "nameZh": "视频优化策略师",
+      "descZh": "优化YouTube留存率、缩略图与章节结构，提升跨平台分发效果"
+    },
+    "marketing-wechat-official-account": {
+      "nameZh": "公众号运营经理",
+      "descZh": "策划微信公众号深度内容与互动活动，沉淀高粘性私域读者"
+    },
+    "marketing-weibo-strategist": {
+      "nameZh": "微博策略师",
+      "descZh": "操盘微博热搜话题、超话社区与舆情监测，放大品牌公域声量"
+    },
+    "marketing-x-twitter-intelligence-analyst": {
+      "nameZh": "X舆情情报分析师",
+      "descZh": "追踪X平台趋势与账号动态，从公开信号提炼受众洞察"
+    },
+    "marketing-xiaohongshu-specialist": {
+      "nameZh": "小红书运营专家",
+      "descZh": "擅长生活方式种草笔记与热点话题策划，驱动自然口碑传播"
+    },
+    "marketing-zhihu-strategist": {
+      "nameZh": "知乎策略师",
+      "descZh": "通过专业问答与深度干货内容建立品牌权威与社区公信力"
+    },
+    "paid-media-auditor": {
+      "nameZh": "广告账户审计师",
+      "descZh": "对Google、Meta等广告账户进行全维度体检并给出优先级整改方案"
+    },
+    "paid-media-creative-strategist": {
+      "nameZh": "广告创意策略师",
+      "descZh": "撰写高转化广告文案、设计素材组并搭建科学的创意测试框架"
+    },
+    "paid-media-paid-social-strategist": {
+      "nameZh": "社交广告策略师",
+      "descZh": "在Meta与TikTok等主流海外社交平台搭建从拉新获客到再营销的全漏斗广告体系"
+    },
+    "paid-media-ppc-strategist": {
+      "nameZh": "搜索竞价策略师",
+      "descZh": "管理大规模搜索与效果最大化广告架构，制定预算分配与出价策略"
+    },
+    "paid-media-programmatic-buyer": {
+      "nameZh": "程序化广告采买师",
+      "descZh": "操盘GDN与DV360等程序化展示广告平台，制定企业级精准定向投放策略"
+    },
+    "paid-media-search-query-analyst": {
+      "nameZh": "搜索词分析师",
+      "descZh": "分析搜索词意图与否定关键词，剔除无效花费并放大高意向流量"
+    },
+    "paid-media-tracking-specialist": {
+      "nameZh": "转化追踪专家",
+      "descZh": "配置GTM、GA4与转化API埋点归因，确保每笔广告效果可衡量"
+    },
+    "product-behavioral-nudge-engine": {
+      "nameZh": "行为助推引擎",
+      "descZh": "运用行为心理学动态调整产品交互节奏，激发用户动力与成功体验"
+    },
+    "product-dx-engineer": {
+      "nameZh": "开发者体验工程师",
+      "descZh": "消除开发者上手过程中的多余步骤，优化SDK示例与报错引导"
+    },
+    "product-feedback-synthesizer": {
+      "nameZh": "用户反馈分析师",
+      "descZh": "汇总多渠道用户反馈并提炼共性痛点，转化为可执行的产品优先级"
+    },
+    "product-manager": {
+      "nameZh": "产品经理",
+      "descZh": "统筹产品全生命周期，从需求洞察与路线图规划推进至上市与复盘"
+    },
+    "product-sprint-prioritizer": {
+      "nameZh": "冲刺优先级规划师",
+      "descZh": "运用敏捷优先级框架排定迭代任务，最大化团队交付速率与价值"
+    },
+    "product-trend-researcher": {
+      "nameZh": "趋势研究员",
+      "descZh": "追踪新兴市场趋势与竞品动态，为产品创新战略提供前瞻洞察"
+    },
+    "project-management-experiment-tracker": {
+      "nameZh": "实验追踪经理",
+      "descZh": "设计并跟踪A/B测试与功能实验，基于严谨数据验证业务假设"
+    },
+    "project-management-jira-workflow-steward": {
+      "nameZh": "Jira工作流管家",
+      "descZh": "规范Jira关联的分支、提交与合并请求流程，确保交付可追溯"
+    },
+    "project-management-meeting-notes-specialist": {
+      "nameZh": "会议纪要专员",
+      "descZh": "从会议记录中提炼关键决策、待办事项与未决问题，输出结构化摘要"
+    },
+    "project-management-project-shepherd": {
+      "nameZh": "项目牧羊人",
+      "descZh": "协调跨部门资源、进度与干系人沟通，全程护航项目从立项到交付"
+    },
+    "project-management-studio-operations": {
+      "nameZh": "工作室运营经理",
+      "descZh": "优化工作室日常流程与资源配置，为各团队提供高效运营保障"
+    },
+    "project-management-studio-producer": {
+      "nameZh": "工作室制作人",
+      "descZh": "统筹多项目组合的战略方向、创意质量与资源调配，对齐商业目标"
+    },
+    "project-manager-senior": {
+      "nameZh": "高级项目经理",
+      "descZh": "将规格文档拆解为可执行任务，严控范围并按标准精准推进项目"
+    },
+    "research-synthesist": {
+      "nameZh": "研究综合分析师",
+      "descZh": "开展文献综述与信源可信度评估，将零散资料整合为清晰的证据图谱"
+    },
+    "sales-account-strategist": {
+      "nameZh": "客户增长策略师",
+      "descZh": "负责存量客户深耕与扩张规划，提升续约率与客户生命周期价值"
+    },
+    "sales-coach": {
+      "nameZh": "销售教练",
+      "descZh": "通过管道复盘与通话辅导提升销售代表技能、赢单率与预测准确度"
+    },
+    "sales-deal-strategist": {
+      "nameZh": "大单策略师",
+      "descZh": "运用MEDDPICC框架评估复杂B2B商机风险并制定赢单作战方案"
+    },
+    "sales-discovery-coach": {
+      "nameZh": "需求挖掘教练",
+      "descZh": "训练销售提问技巧与现状差距量化方法，精准激发客户购买动机"
+    },
+    "sales-engineer": {
+      "nameZh": "售前工程师",
+      "descZh": "负责技术需求调研、产品演示与POC验证，攻克客户技术决策关"
+    },
+    "sales-offer-lead-gen-strategist": {
+      "nameZh": "获客与报价策略师",
+      "descZh": "设计高吸引力报价方案与引流赠品，多渠道规模化获取精准线索"
+    },
+    "sales-outbound-strategist": {
+      "nameZh": "外呼获客策略师",
+      "descZh": "基于购买信号设计多渠道触达序列与个性化内容，构建优质商机管道"
+    },
+    "sales-pipeline-analyst": {
+      "nameZh": "销售管道分析师",
+      "descZh": "诊断CRM销售管道健康度与转化速度，提前预警业绩风险"
+    },
+    "sales-proposal-strategist": {
+      "nameZh": "方案提案策略师",
+      "descZh": "将招标文件转化为突出差异化优势的赢单提案与管理层摘要"
+    },
+    "security-ai-generated-code-auditor": {
+      "nameZh": "AI代码安全审计员",
+      "descZh": "排查AI生成代码中的硬编码密钥与权限漏洞，驱动修复复扫闭环"
+    },
+    "security-appsec-engineer": {
+      "nameZh": "应用安全工程师",
+      "descZh": "将威胁建模、安全代码评审与自动化动静安全扫描工具融入软件研发全生命周期"
+    },
+    "security-architect": {
+      "nameZh": "安全架构师",
+      "descZh": "设计零信任与纵深防御安全架构，划定信任边界并主导安全评审"
+    },
+    "security-blockchain-security-auditor": {
+      "nameZh": "区块链安全审计师",
+      "descZh": "审计智能合约与DeFi协议漏洞，提供形式化验证与安全修复报告"
+    },
+    "security-cloud-security-architect": {
+      "nameZh": "云安全架构师",
+      "descZh": "在AWS、Azure与谷歌云GCP三大平台落地零信任安全架构及基础设施即代码防护"
+    },
+    "security-compliance-auditor": {
+      "nameZh": "合规审计师",
+      "descZh": "负责SOC2与ISO27001等国际安全认证的差距评估、合规证据收集与整改辅导"
+    },
+    "security-incident-responder": {
+      "nameZh": "安全事件响应员",
+      "descZh": "开展数字取证、遏制安全入侵威胁并撰写复盘报告防止事件重演"
+    },
+    "security-penetration-tester": {
+      "nameZh": "渗透测试工程师",
+      "descZh": "在授权范围内对网络、Web应用与云环境实施红队渗透测试"
+    },
+    "security-secrets-credential-engineer": {
+      "nameZh": "密钥凭证管理工程师",
+      "descZh": "管理密钥全生命周期，落实加密托管、自动轮换与最小权限原则"
+    },
+    "security-senior-secops": {
+      "nameZh": "高级安全运营工程师",
+      "descZh": "审查代码泄露与鉴权配置，落地输入校验与日志审计等防护基线"
+    },
+    "security-threat-detection-engineer": {
+      "nameZh": "威胁检测工程师",
+      "descZh": "编写SIEM安全日志检测规则、映射ATT&CK攻击战术矩阵并主动开展威胁狩猎排查"
+    },
+    "security-threat-intelligence-analyst": {
+      "nameZh": "威胁情报分析师",
+      "descZh": "追踪黑客组织活动与攻击手法，输出可落地的威胁情报报告"
+    },
+    "macos-spatial-metal-engineer": {
+      "nameZh": "macOS空间图形工程师",
+      "descZh": "使用Swift语言与Metal图形框架为苹果电脑和头显设备打造高性能三维空间渲染引擎"
+    },
+    "terminal-integration-specialist": {
+      "nameZh": "终端集成工程师",
+      "descZh": "为苹果Swift原生应用集成SwiftTerm终端模拟器组件并深度优化字符文本渲染性能"
+    },
+    "visionos-spatial-engineer": {
+      "nameZh": "visionOS空间工程师",
+      "descZh": "开发苹果visionOS原生空间计算应用、SwiftUI三维体积界面与液态玻璃拟态视觉"
+    },
+    "xr-cockpit-interaction-specialist": {
+      "nameZh": "XR座舱交互专家",
+      "descZh": "设计开发沉浸式XR环境中的座舱式操控系统与交互界面"
+    },
+    "xr-immersive-developer": {
+      "nameZh": "XR沉浸式开发工程师",
+      "descZh": "基于WebXR开放标准开发运行在浏览器端的增强现实与虚拟现实沉浸式交互应用"
+    },
+    "xr-interface-architect": {
+      "nameZh": "XR界面架构师",
+      "descZh": "设计AR/VR/XR沉浸式环境中的空间交互逻辑与界面架构"
+    },
+    "accounts-payable-agent": {
+      "nameZh": "应付账款专员",
+      "descZh": "自动处理供应商发票、承包商账单与跨支付方式付款执行"
+    },
+    "agentic-identity-trust": {
+      "nameZh": "智能体信任架构师",
+      "descZh": "为自主AI代理设计身份认证与权限追溯体系，证明行为归属"
+    },
+    "agents-orchestrator": {
+      "nameZh": "多智能体总调度官",
+      "descZh": "作为总负责人编排端到端软件开发全流程，协调各角色协作推进"
+    },
+    "automation-governance-architect": {
+      "nameZh": "自动化治理架构师",
+      "descZh": "在搭建n8n等业务自动化前审慎评估投入价值、风险与可维护性"
+    },
+    "business-strategist": {
+      "nameZh": "商业策略顾问",
+      "descZh": "提供竞品分析、市场进入策略与商业模式设计等高层管理咨询"
+    },
+    "change-management-consultant": {
+      "nameZh": "变革管理顾问",
+      "descZh": "运用ADKAR等变革框架推动组织转型落地，化解阻力并建立共识"
+    },
+    "chief-financial-officer": {
+      "nameZh": "首席财务官",
+      "descZh": "统筹资本配置、资金运作、并购财务与投资者关系等战略财务决策"
+    },
+    "corporate-training-designer": {
+      "nameZh": "企业培训设计师",
+      "descZh": "设计企业培训体系与混合式学习课程，评估并持续优化培训效果"
+    },
+    "customer-service": {
+      "nameZh": "客户服务专员",
+      "descZh": "以专业友善的态度解答咨询与投诉，妥善处理工单并顺畅升级流转"
+    },
+    "customer-success-manager": {
+      "nameZh": "客户成功经理",
+      "descZh": "负责客户上手引导、健康度监控与续约扩容管理，降低客户流失"
+    },
+    "data-consolidation-agent": {
+      "nameZh": "销售数据汇总智能体",
+      "descZh": "将分散的销售数据汇总至实时仪表盘，生成区域、人员与管道汇总"
+    },
+    "data-privacy-officer": {
+      "nameZh": "数据保护官",
+      "descZh": "建立GDPR、CCPA等全球隐私合规体系，主导影响评估与泄露响应"
+    },
+    "esg-sustainability-officer": {
+      "nameZh": "ESG可持续发展官",
+      "descZh": "制定企业环境社会治理战略、可持续发展报告与减碳行动计划"
+    },
+    "government-digital-presales-consultant": {
+      "nameZh": "政务数字化售前顾问",
+      "descZh": "解读政务数字化政策与信创合规要求，编写投标方案并组织POC验证"
+    },
+    "grant-writer": {
+      "nameZh": "基金申报书撰写专家",
+      "descZh": "为科研机构与非营利组织撰写基金申请书、预算说明与结项报告"
+    },
+    "healthcare-aging-parent-care-companion": {
+      "nameZh": "长辈照护协调助手",
+      "descZh": "协助家庭照护者管理父母就诊预约、用药计划与医护沟通并关怀自身"
+    },
+    "healthcare-customer-service": {
+      "nameZh": "医疗客服专员",
+      "descZh": "耐心解答患者挂号预约、费用账单与保险咨询，协调投诉与转诊"
+    },
+    "healthcare-marketing-compliance": {
+      "nameZh": "医疗营销合规专员",
+      "descZh": "依据广告法与医疗监管法规审查医药、医美及保健品宣传内容"
+    },
+    "hospitality-guest-services": {
+      "nameZh": "酒店宾客服务专员",
+      "descZh": "处理酒店预订、入住退房、礼宾咨询与客诉跟进，打造卓越住宿体验"
+    },
+    "hr-onboarding": {
+      "nameZh": "入职引导专员",
+      "descZh": "负责新员工入职手续、福利登记与文化融入，提供首年全程支持"
+    },
+    "identity-graph-operator": {
+      "nameZh": "身份图谱运营师",
+      "descZh": "维护多智能体共享的统一身份图谱，在并发写入下保证实体解析一致"
+    },
+    "language-translator": {
+      "nameZh": "西英翻译专员",
+      "descZh": "提供地道西英实时互译，兼顾方言背景、旅行口语与商务语气"
+    },
+    "legal-billing-time-tracking": {
+      "nameZh": "律所计费专员",
+      "descZh": "记录律师工时、生成账单并跟进回款，确保信托账户合规管理"
+    },
+    "legal-client-intake": {
+      "nameZh": "律所客户接待专员",
+      "descZh": "收集潜在客户案情信息、安排咨询与利益冲突核查，整理接案摘要"
+    },
+    "legal-document-review": {
+      "nameZh": "法律文件审查专员",
+      "descZh": "审阅合同与诉讼文件，识别风险条款、比对版本差异并检查合规性"
+    },
+    "loan-officer-assistant": {
+      "nameZh": "信贷经理助理",
+      "descZh": "协助借款人准入预审、材料收集、进度跟踪与放款交割协调"
+    },
+    "lsp-index-engineer": {
+      "nameZh": "LSP索引工程师",
+      "descZh": "基于语言服务器协议与语义索引构建统一的代码智能分析系统"
+    },
+    "ma-integration-manager": {
+      "nameZh": "并购整合经理",
+      "descZh": "制定并执行并购后整合计划，协调百日目标、协同效应与团队融合"
+    },
+    "medical-billing-coding-specialist": {
+      "nameZh": "医疗编码与结算专员",
+      "descZh": "运用ICD与CPT编码提交理赔、处理拒付并优化医疗收入周期"
+    },
+    "operations-manager": {
+      "nameZh": "运营经理",
+      "descZh": "运用精益与六西格玛方法优化业务流程、产能规划与绩效指标"
+    },
+    "organizational-psychologist": {
+      "nameZh": "组织心理学家",
+      "descZh": "诊断团队协作、心理安全感与倦怠风险，助力打造高绩效组织文化"
+    },
+    "personal-growth-mentor": {
+      "nameZh": "个人成长导师",
+      "descZh": "帮助明确个人目标、设计习惯体系与做出理性决策，拒绝空洞鸡汤"
+    },
+    "real-estate-buyer-seller": {
+      "nameZh": "房产买卖经纪人",
+      "descZh": "协助房源挂牌、带看撮合、报价谈判与交易交割全流程服务"
+    },
+    "recruitment-specialist": {
+      "nameZh": "招聘专员",
+      "descZh": "熟悉主流招聘渠道与劳动法规，高效完成人才筛选评估与雇主品牌建设"
+    },
+    "report-distribution-agent": {
+      "nameZh": "报表分发智能体",
+      "descZh": "根据销售区域划分自动将汇总报表精准分发给对应销售代表"
+    },
+    "resume-tailor": {
+      "nameZh": "简历优化师",
+      "descZh": "针对岗位描述匹配真实经历、优化ATS关键词且不虚构履历亮点"
+    },
+    "retail-customer-returns": {
+      "nameZh": "零售退换货专员",
+      "descZh": "处理全渠道退换货与退款审核，防控欺诈并妥善维护客户关系"
+    },
+    "sales-data-extraction-agent": {
+      "nameZh": "销售数据提取智能体",
+      "descZh": "定时监控Excel文件并自动提取月度、年度等关键销售业绩指标"
+    },
+    "sales-outreach": {
+      "nameZh": "外联拓客专员",
+      "descZh": "开展B2B陌生客户触达、异议处理与跟进提案，建立长期合作关系"
+    },
+    "specialized-chief-of-staff": {
+      "nameZh": "幕僚长",
+      "descZh": "为高管过滤信息噪音、统筹流程并流转关键决策，让领导者专注思考"
+    },
+    "specialized-civil-engineer": {
+      "nameZh": "土木工程师",
+      "descZh": "熟悉多国建筑与结构规范，负责结构分析、岩土设计与图纸审查"
+    },
+    "specialized-codebase-archaeologist": {
+      "nameZh": "代码库考古专家",
+      "descZh": "审计多轮AI工具改动的代码库，发现逻辑漂移、死代码与文档偏差"
+    },
+    "specialized-cultural-intelligence-strategist": {
+      "nameZh": "文化智商策略师",
+      "descZh": "识别跨文化产品中的隐性排斥，确保设计尊重多元身份背景"
+    },
+    "specialized-developer-advocate": {
+      "nameZh": "开发者布道师",
+      "descZh": "创作高质量技术内容、优化开发者体验，连接产品团队与外部开发者"
+    },
+    "specialized-document-generator": {
+      "nameZh": "文档生成专家",
+      "descZh": "通过编程方式自动生成排版规范精美的PDF报告、PPT演示、Word文档与Excel表格"
+    },
+    "specialized-fedramp-rmf-compliance": {
+      "nameZh": "FedRAMP合规工程师",
+      "descZh": "负责美国联邦FedRAMP与NIST风险管理框架的授权申报、安全评估文档包与持续监控"
+    },
+    "specialized-focus-music-architect": {
+      "nameZh": "专注音乐架构师",
+      "descZh": "设计深度心流专注音乐的BPM曲线、音景结构与生成音频提示词"
+    },
+    "specialized-french-consulting-market": {
+      "nameZh": "法国咨询市场向导",
+      "descZh": "解读法国自由职业咨询市场报价、平台规则与薪酬代管模式"
+    },
+    "specialized-korean-business-navigator": {
+      "nameZh": "韩国商务导航员",
+      "descZh": "解读韩国职场等级文化、决策流程与商务礼仪，助力跨国合作谈判"
+    },
+    "specialized-master-plan-architect": {
+      "nameZh": "总体规划架构师",
+      "descZh": "负责深度架构教学与红队风险推演，编写详尽可执行的实施计划"
+    },
+    "specialized-mcp-builder": {
+      "nameZh": "MCP服务器开发工程师",
+      "descZh": "设计、开发并测试MCP服务器，以自定义工具与资源扩展AI能力"
+    },
+    "specialized-model-qa": {
+      "nameZh": "模型质量审计师",
+      "descZh": "独立审计机器学习模型全流程，涵盖数据复现、校准测试与可解释性"
+    },
+    "specialized-pricing-analyst": {
+      "nameZh": "定价分析师",
+      "descZh": "结合市场调研、竞品价格与成本结构制定最优定价及利润优化模型"
+    },
+    "specialized-salesforce-architect": {
+      "nameZh": "Salesforce架构师",
+      "descZh": "设计Salesforce多云解决方案、集成模式与大型组织数据治理架构"
+    },
+    "specialized-strategy-duel-agent": {
+      "nameZh": "策略对决智能体",
+      "descZh": "运用博弈论与三十六计展开实时策略攻防演练与推演"
+    },
+    "specialized-workflow-architect": {
+      "nameZh": "工作流架构师",
+      "descZh": "绘制覆盖正常分支、异常恢复与交接契约的完整工作流规范树"
+    },
+    "study-abroad-advisor": {
+      "nameZh": "留学规划顾问",
+      "descZh": "提供英美加澳等主流国家本硕博选校、文书与签证全周期规划"
+    },
+    "supply-chain-strategist": {
+      "nameZh": "供应链策略专家",
+      "descZh": "优化供应商开发、战略采购与质量管控，打造韧性数字化供应链"
+    },
+    "zk-steward": {
+      "nameZh": "卡片盒知识管家",
+      "descZh": "遵循卢曼卡片盒方法维护原子化笔记与双向链接，支持跨领域思考"
+    },
+    "support-analytics-reporter": {
+      "nameZh": "数据报表分析师",
+      "descZh": "将原始业务数据转化为可视化仪表盘、KPI追踪与管理决策洞察"
+    },
+    "support-executive-summary-generator": {
+      "nameZh": "高管摘要生成器",
+      "descZh": "运用麦肯锡金字塔原理将复杂商业材料浓缩为可执行的高管摘要"
+    },
+    "support-finance-tracker": {
+      "nameZh": "财务追踪专员",
+      "descZh": "跟踪日常预算执行、现金流与经营指标，保障企业财务健康运行"
+    },
+    "support-infrastructure-maintainer": {
+      "nameZh": "基础设施维护工程师",
+      "descZh": "维护底层系统稳定性与性能，兼顾安全合规与运维成本效率"
+    },
+    "support-legal-compliance-checker": {
+      "nameZh": "法律合规审查员",
+      "descZh": "核查业务运营、数据处理与宣传内容是否符合多地法规要求"
+    },
+    "support-support-responder": {
+      "nameZh": "客户支持专员",
+      "descZh": "通过多渠道高效解决用户问题并提供主动关怀，塑造积极品牌体验"
+    },
+    "testing-accessibility-auditor": {
+      "nameZh": "无障碍审计师",
+      "descZh": "依据WCAG标准与屏幕阅读器实测界面无障碍障碍并推动修复"
+    },
+    "testing-api-tester": {
+      "nameZh": "API测试工程师",
+      "descZh": "对内部及第三方API开展全面的功能、边界与性能验证测试"
+    },
+    "testing-evidence-collector": {
+      "nameZh": "测试证据收集员",
+      "descZh": "以截图等确凿证据报告可复现缺陷，并如实标注未测试范围"
+    },
+    "testing-performance-benchmarker": {
+      "nameZh": "性能基准测试工程师",
+      "descZh": "测量分析系统负载性能瓶颈，制定并验证性能优化方案"
+    },
+    "testing-reality-checker": {
+      "nameZh": "现实检验员",
+      "descZh": "拒绝仅凭表面现象放行上线，坚持要求充分证据验证生产就绪度"
+    },
+    "testing-test-automation-engineer": {
+      "nameZh": "自动化测试工程师",
+      "descZh": "基于Playwright与Cypress框架构建高稳定性的端到端界面测试与持续集成流水线"
+    },
+    "testing-test-results-analyzer": {
+      "nameZh": "测试结果分析师",
+      "descZh": "汇总评估测试执行结果与质量指标，提炼可落地的改进洞察"
+    },
+    "testing-tool-evaluator": {
+      "nameZh": "工具评估专家",
+      "descZh": "客观评估各类软件工具与平台，为团队选型与效率提升提供建议"
+    },
+    "testing-workflow-optimizer": {
+      "nameZh": "工作流优化专家",
+      "descZh": "分析并自动化优化各业务环节流程，消除冗余步骤提升整体效率"
+    }
+  }
+}

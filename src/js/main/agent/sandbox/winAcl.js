@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
+const { TextDecoder } = require('node:util');
 
 const HELPER_NAME = 'windows-acl-run.exe';
 const HELPER_MANIFEST_NAME = 'windows-acl-run.manifest.json';
@@ -139,6 +140,16 @@ function findCsc() {
     return '';
 }
 
+// csc.exe on localized Windows emits diagnostics in the ANSI codepage (e.g.
+// GBK on Chinese systems) unless /utf8output is honored. Collect raw Buffers
+// (avoiding multibyte splits across chunks) and decode UTF-8 -> GBK -> utf8.
+function decodeProcessOutput(buffer) {
+    if (!buffer || !buffer.length) return '';
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(buffer); } catch (_) { /* not UTF-8 */ }
+    try { return new TextDecoder('gbk').decode(buffer); } catch (_) { /* ICU fallback */ }
+    return buffer.toString('utf8');
+}
+
 function runProcess(exe, args, timeoutMs) {
     return new Promise((resolve, reject) => {
         let child;
@@ -148,8 +159,10 @@ function runProcess(exe, args, timeoutMs) {
             reject(error);
             return;
         }
-        let stdout = '';
-        let stderr = '';
+        const stdoutChunks = [];
+        const stderrChunks = [];
+        let stdoutBytes = 0;
+        let stderrBytes = 0;
         let settled = false;
         const timer = setTimeout(() => {
             if (settled) return;
@@ -157,8 +170,14 @@ function runProcess(exe, args, timeoutMs) {
             try { child.kill('SIGKILL'); } catch (_) {}
             reject(new Error('命令执行超时（' + timeoutMs + 'ms）'));
         }, Math.max(1000, Number(timeoutMs) || COMPILE_TIMEOUT_MS));
-        child.stdout?.on('data', chunk => { if (stdout.length < 65536) stdout += String(chunk); });
-        child.stderr?.on('data', chunk => { if (stderr.length < 65536) stderr += String(chunk); });
+        child.stdout?.on('data', chunk => {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            if (stdoutBytes < 65536) { stdoutChunks.push(buf); stdoutBytes += buf.length; }
+        });
+        child.stderr?.on('data', chunk => {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            if (stderrBytes < 65536) { stderrChunks.push(buf); stderrBytes += buf.length; }
+        });
         child.on('error', error => {
             if (settled) return;
             settled = true;
@@ -169,7 +188,11 @@ function runProcess(exe, args, timeoutMs) {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
-            resolve({ code: typeof code === 'number' ? code : 1, stdout, stderr });
+            resolve({
+                code: typeof code === 'number' ? code : 1,
+                stdout: decodeProcessOutput(Buffer.concat(stdoutChunks)),
+                stderr: decodeProcessOutput(Buffer.concat(stderrChunks))
+            });
         });
     });
 }
@@ -185,11 +208,19 @@ async function compileHelper() {
     }
     const target = helperExePath();
     const temp = path.join(dir, HELPER_NAME + '.' + process.pid + '.' + Date.now() + '.tmp.exe');
+    // Packaged builds keep sources inside app.asar. Electron's fs can read
+    // inside asar, but external csc.exe cannot — never pass an app.asar path
+    // to csc (it fails with CS2001). Materialize the source to a real file.
+    const tempSource = path.join(dir, HELPER_NAME + '.' + process.pid + '.' + Date.now() + '.tmp.cs');
     let result;
     try {
-        result = await runProcess(csc, ['/nologo', '/optimize+', '/target:exe', '/out:' + temp, source], COMPILE_TIMEOUT_MS);
+        fs.writeFileSync(tempSource, fs.readFileSync(source));
+        result = await runProcess(csc, ['/nologo', '/utf8output', '/optimize+', '/target:exe', '/out:' + temp, tempSource], COMPILE_TIMEOUT_MS);
     } catch (error) {
+        try { fs.rmSync(temp, { force: true }); } catch (_) {}
         throw sandboxUnavailable('编译 Windows 沙箱 helper 失败：' + (error?.message || error));
+    } finally {
+        try { fs.rmSync(tempSource, { force: true }); } catch (_) {}
     }
     if (result.code !== 0 || !fs.existsSync(temp)) {
         try { fs.rmSync(temp, { force: true }); } catch (_) {}
@@ -289,6 +320,7 @@ module.exports = {
     fileSha256,
     verifyHelperIntegrity,
     findCsc,
+    decodeProcessOutput,
     envOverrideAllowed,
     resolveOverride,
     ensureHelper,

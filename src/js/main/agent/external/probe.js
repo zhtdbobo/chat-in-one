@@ -47,8 +47,11 @@ function findOnPath(names, sourceEnv = process.env) {
         if (!path.isAbsolute(dir)) continue;
         for (const name of names) {
             for (const ext of exts) {
-                const candidate = path.join(dir, name + ext);
-                if (path.isAbsolute(candidate) && isFileExecutable(candidate)) return candidate;
+                const extList = process.platform === 'win32' && ext !== ext.toLowerCase() ? [ext.toLowerCase(), ext] : [ext];
+                for (const e of extList) {
+                    const candidate = path.join(dir, name + e);
+                    if (path.isAbsolute(candidate) && isFileExecutable(candidate)) return candidate;
+                }
             }
         }
     }
@@ -72,6 +75,12 @@ function commonInstallCandidates(backendId = registry.CODEX_CLI) {
         out.push(path.win32.join(base, 'npm', 'codex.cmd'));
         out.push(path.win32.join(base, 'npm', 'codex.exe'));
     }
+    if (process.env.LOCALAPPDATA) {
+        out.push(path.win32.join(process.env.LOCALAPPDATA, 'Programs', 'OpenAI', 'Codex', 'codex.exe'));
+        out.push(path.win32.join(process.env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links', 'codex.exe'));
+    }
+    if (process.env.USERPROFILE) out.push(path.win32.join(process.env.USERPROFILE, '.local', 'bin', 'codex.exe'));
+    if (process.env.npm_config_prefix) out.push(path.win32.join(process.env.npm_config_prefix, 'codex.cmd'));
     return out;
 }
 
@@ -216,6 +225,58 @@ async function probeExternalBackend(backendId, options = {}) {
     return { ...base, ...value, configured, enabled, cached: false };
 }
 
+// Fresh local scan for user-initiated auto-detection (button click in settings).
+// Scans PATH then common install dirs — does not use env overrides and does not
+// require a pre-existing configured path. Returns { path, source } or { path: null }.
+function detectLocalExecutable(backendId, options = {}) {
+    const searchPath = options.searchPath !== false;
+    if (searchPath) {
+        const fromPath = findOnPath([engineNameFor(backendId)], options.env || process.env);
+        if (fromPath) return { path: fromPath, source: 'path' };
+        const candidates = options.candidates || commonInstallCandidates(backendId);
+        for (const candidate of candidates) {
+            if (isFileExecutable(candidate)) return { path: candidate, source: 'install' };
+        }
+    }
+    return { path: null, source: null };
+}
+
+// Explicit user-triggered auto-detect + read-only `--version` check + save path
+// into main-process settings. Never enables the backend implicitly and NEVER
+// returns the executable path to callers/renderer (path-free projection).
+async function detectLocalBackend(backendId, options = {}) {
+    const backend = registry.getBackend(backendId);
+    if (!backend) return { ok: false, backendId, found: false, error: '未知的外部引擎' };
+    const found = detectLocalExecutable(backendId, options);
+    if (!found.path) return { ok: true, backendId, id: backendId, name: backend.name, found: false, source: null };
+    const candidate = found.path;
+    const allowedExt = ['.exe', '.cmd', '.bat'];
+    const extOk = process.platform !== 'win32' || allowedExt.includes(path.extname(candidate).toLowerCase());
+    if (!path.isAbsolute(candidate) || !extOk || !isFileExecutable(candidate)) {
+        return { ok: true, backendId, id: backendId, name: backend.name, found: false, source: found.source };
+    }
+    const readVersionFn = options.readVersion || readVersion;
+    const versionInfo = await readVersionFn(candidate, { timeoutMs: options.timeoutMs || PROBE_TIMEOUT_MS, env: options.env });
+    const supported = versionInfo.ok && registry.isVersionSupportedFor(backendId, versionInfo.version);
+    const versionSupportedReason = !versionInfo.ok
+        ? versionInfo.code
+        : (supported ? null : 'version_too_old');
+    let savedEnabled = false;
+    if (supported) {
+        clearProbeCache();
+        const savePath = options.savePath || ((id, p, storeOverride) => require('../../store').setExternalEnginePath(id, p, storeOverride));
+        const saved = savePath(backendId, candidate, options.store);
+        savedEnabled = saved && saved.enabled === true;
+    }
+    // IMPORTANT: return only whitelisted non-path fields (no executablePath).
+    return {
+        ok: true, backendId, id: backendId, name: backend.name,
+        found: true, source: found.source, configured: supported,
+        available: supported, version: supported ? versionInfo.version : (versionInfo.version || null),
+        minVersion: backend.minVersion, enabled: savedEnabled, reason: versionSupportedReason
+    };
+}
+
 module.exports = {
     CACHE_TTL_MS,
     PROBE_TIMEOUT_MS,
@@ -223,6 +284,9 @@ module.exports = {
     parseVersion,
     findOnPath,
     discoverExecutable,
+    detectLocalExecutable,
+    detectLocalBackend,
+    commonInstallCandidates,
     envOverrideAllowed,
     resolveAllowEnv,
     isConfiguredEngine,

@@ -348,6 +348,98 @@ test('pinned DNS lookup validates every resolved address and resolves only once'
     } finally { lookupSpy3.mockRestore(); }
 });
 
+test('pinned DNS lookup explains loopback hosts overrides and fake-ip DNS in blocked_address errors', async () => {
+    const loopbackSpy = jest.spyOn(dns, 'lookup').mockImplementation((host, options, callback) => {
+        callback(null, [{ address: '127.0.0.1', family: 4 }]);
+    });
+    try {
+        const pinned = web.createPinnedLookup(false);
+        const error = await new Promise(resolve => pinned('api.github.com', {}, resolve));
+        expect(error.code).toBe('E_BLOCKED_ADDRESS');
+        expect(error.safeMessage).toContain('hosts');
+        expect(error.safeMessage).toContain('api.github.com');
+    } finally { loopbackSpy.mockRestore(); }
+
+    const fakeIpSpy = jest.spyOn(dns, 'lookup').mockImplementation((host, options, callback) => {
+        callback(null, [{ address: '198.18.0.45', family: 4 }]);
+    });
+    try {
+        const pinned = web.createPinnedLookup(false);
+        const error = await new Promise(resolve => pinned('nodejs.org', {}, resolve));
+        expect(error.code).toBe('E_BLOCKED_ADDRESS');
+        expect(error.safeMessage).toContain('fake-ip');
+    } finally { fakeIpSpy.mockRestore(); }
+});
+
+test('fetch_url falls back to HTTP proxy on fake-ip DNS, keeps loopback and literal-IP SSRF blocks strict', async () => {
+    const originPort = server.address().port;
+    const connectTargets = [];
+    const proxyHits = [];
+    const proxyServer = http.createServer((req, res) => {
+        proxyHits.push({ url: req.url, host: req.headers.host });
+        // Simulated upstream proxy fetches from the target host on our behalf.
+        const upstream = http.request({ host: '127.0.0.1', port: originPort, path: new URL(req.url).pathname, headers: { Host: req.headers.host } }, upRes => {
+            res.writeHead(upRes.statusCode || 502, { 'Content-Type': upRes.headers['content-type'] || 'text/plain' });
+            upRes.pipe(res);
+        });
+        upstream.on('error', () => { res.writeHead(502); res.end(); });
+        upstream.end();
+    });
+    proxyServer.on('connect', (req, socket) => {
+        connectTargets.push(req.url);
+        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        socket.destroy();
+    });
+    await new Promise(resolve => proxyServer.listen(0, '127.0.0.1', resolve));
+    const proxyPort = proxyServer.address().port;
+    const proxyUrl = 'http://127.0.0.1:' + proxyPort;
+
+    const fakeIpSpy = jest.spyOn(dns, 'lookup').mockImplementation((host, options, callback) => {
+        callback(null, [{ address: '198.18.0.99', family: 4 }]);
+    });
+    try {
+        // 1) Domain resolving to fake-ip falls back to HTTP proxy and succeeds.
+        const okResult = await web.executeFetch({ url: 'http://fakeip.test/page', max_chars: 2000 }, {
+            settings: { fetchTimeoutMs: 3000, fetchProxyUrl: proxyUrl }
+        });
+        expect(okResult.ok).toBe(true);
+        expect(okResult.viaProxy).toBe(true);
+        expect(okResult.text).toContain('PUBLIC-MARKER-42');
+        expect(proxyHits[0].url).toContain('http://fakeip.test/page');
+
+        // 2) HTTPS over proxy issues CONNECT with the domain (not the fake IP).
+        const httpsResult = await web.executeFetch({ url: 'https://fakeip.test/data', max_chars: 2000 }, {
+            settings: { fetchTimeoutMs: 3000, fetchProxyUrl: proxyUrl }
+        });
+        expect(httpsResult.ok).toBe(false);
+        expect(httpsResult.error.code).toBe('proxy_error');
+        expect(connectTargets).toContain('fakeip.test:443');
+    } finally { fakeIpSpy.mockRestore(); }
+
+    // 3) Loopback-resolving hostname must NEVER fall back to proxy (SSRF guard).
+    const loopSpy = jest.spyOn(dns, 'lookup').mockImplementation((host, options, callback) => {
+        callback(null, [{ address: '127.0.0.1', family: 4 }]);
+    });
+    try {
+        const beforeHits = proxyHits.length;
+        const res = await web.executeFetch({ url: 'http://rebind.test/page', max_chars: 2000 }, {
+            settings: { fetchTimeoutMs: 3000, fetchProxyUrl: proxyUrl }
+        });
+        expect(res.ok).toBe(false);
+        expect(res.error.code).toBe('blocked_address');
+        expect(proxyHits.length).toBe(beforeHits);
+    } finally { loopSpy.mockRestore(); }
+
+    // 4) Literal fake-ip / private IP URLs are still rejected without proxy.
+    const literalRes = await web.executeFetch({ url: 'http://198.18.0.45/page' }, {
+        settings: { fetchTimeoutMs: 3000, fetchProxyUrl: proxyUrl }
+    });
+    expect(literalRes.ok).toBe(false);
+    expect(literalRes.error.code).toBe('blocked_address');
+
+    await new Promise(resolve => proxyServer.close(resolve));
+});
+
 test('protected git metadata paths include the .git file and hooks/config/info', () => {
     expect(isProtectedPath(workspaceDir, path.join(workspaceDir, '.git'))).toBe(true);
     expect(isProtectedPath(workspaceDir, path.join(workspaceDir, '.git', 'config'))).toBe(true);

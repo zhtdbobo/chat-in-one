@@ -945,6 +945,7 @@ async function runMainPhase() {
             chat.systemPrompt = 'M2 acceptance';
             state.settings.enableSearch = ${enableSearch ? 'true' : 'false'};
             state.settings.mcpServers = ${JSON.stringify(mcpServers)};
+            if (typeof mcpSelectorServers !== 'undefined') mcpSelectorServers = ${JSON.stringify(mcpServers)};
             state.enabledMcpServerIds = ${JSON.stringify(mcpServerIds)};
             if (typeof Agent !== 'undefined' && typeof Agent.syncHeader === 'function') Agent.syncHeader();
             messageInput.value = ${JSON.stringify(userText || (SCENARIO_TAG(scenario) + ' 验收 ' + scenario))};
@@ -3265,12 +3266,12 @@ async function runMainPhase() {
             stage.current = 'a4:mcp-selection';
             setMcpServers(fakeMcpServers());
             resetMcpMarkers();
-            // 1) 只设置旧的全局 enabledMcpServerIds，chat.mcpServerIds 为空 → 不接通 MCP
+            // 1) 无已配置/已启用的 MCP 服务器（只残留旧 enabledMcpServerIds 变量）→ 不接通 MCP
             rendererSendPayloads.length = 0;
             const legacy = await startUIAgentRun({
                 scenario: 'a4-mcp-none', workspaceId,
-                mcpServers: fakeMcpServers(), mcpServerIds: ['mcp-e2e'],
-                userText: SCENARIO_TAG('a4-mcp-none') + ' 旧全局勾选不生效'
+                mcpServers: [], mcpServerIds: ['mcp-e2e'],
+                userText: SCENARIO_TAG('a4-mcp-none') + ' 未配置启用 MCP 不接通'
             });
             const legacyRaw = await waitTerminal(legacy.requestId, 20000);
             const legacyPayload = rendererSendPayloads.find(payload => payload && payload.requestId === legacy.requestId);
@@ -3286,18 +3287,19 @@ async function runMainPhase() {
             assert.equal(legacyTerminal.data.finalText, 'A4-MCP-NONE-DONE', '未选 MCP 的最终回答不符');
             assertTranscriptPaired(legacyTerminal.data.agentRunId, 'a4-mcp-none');
 
-            // 2) chat.mcpServerIds = ['mcp-e2e'] → 接通并注入命名空间工具
+            // 2) 已启用的 MCP 全局生效（chat.mcpServerIds 为空也自动随请求发送），顶栏按对话选择器已移除
             resetMcpMarkers();
             rendererSendPayloads.length = 0;
             const selected = await startUIAgentRun({
                 scenario: 'a4-mcp-none2', workspaceId,
-                mcpServers: fakeMcpServers(), chatMcpServerIds: ['mcp-e2e'],
-                userText: SCENARIO_TAG('a4-mcp-none2') + ' 按对话选择 MCP'
+                mcpServers: fakeMcpServers(), chatMcpServerIds: null,
+                userText: SCENARIO_TAG('a4-mcp-none2') + ' 全局启用 MCP 自动生效'
             });
             const selectedRaw = await waitTerminal(selected.requestId, 20000);
             const selectedPayload = rendererSendPayloads.find(payload => payload && payload.requestId === selected.requestId);
-            assert.ok(selectedPayload, '未捕获按对话选择 MCP 的渲染层请求');
-            assert.deepEqual(selectedPayload.mcpServerIds, ['mcp-e2e'], 'chat.mcpServerIds 应随请求发送');
+            assert.ok(selectedPayload, '未捕获全局 MCP 的渲染层请求');
+            assert.deepEqual(selectedPayload.mcpServerIds, ['mcp-e2e'], '已启用 MCP 服务器 id 应自动随全局请求发送');
+            assert.equal(await exec(`document.getElementById('agent-mcp-control') === null`), true, '顶栏按对话 MCP 选择器应已移除');
             const selectedBodies = bodiesByScenario.get('a4-mcp-none2') || [];
             assert.equal(selectedBodies.length, 1, '选中 MCP 的对话应 1 次请求完成');
             const selectedNames = (selectedBodies[0].tools || []).map(tool => tool && tool.function ? tool.function.name : tool && tool.name);
@@ -3365,6 +3367,7 @@ async function runMainPhase() {
                 chat.systemPrompt = 'A4 full-auto MCP acceptance';
                 state.settings.enableSearch = false;
                 state.settings.mcpServers = ${JSON.stringify(fakeMcpServers())};
+                if (typeof mcpSelectorServers !== 'undefined') mcpSelectorServers = ${JSON.stringify(fakeMcpServers())};
                 state.enabledMcpServerIds = [];
                 if (typeof Agent !== 'undefined' && typeof Agent.syncHeader === 'function') Agent.syncHeader();
                 if (typeof AgentUi !== 'undefined' && typeof AgentUi.syncPermissionUi === 'function') AgentUi.syncPermissionUi();

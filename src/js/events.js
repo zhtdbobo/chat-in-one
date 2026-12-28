@@ -62,11 +62,35 @@ function setupEvents() {
     companionsBtn.addEventListener('click', openCompanionsManager);
     if (closeCompanionsBtn) closeCompanionsBtn.addEventListener('click', closeCompanionsManager);
 
-    // Add companion button - re-query to ensure element is found
-    const addCompanionBtnEl = document.getElementById('add-companion-btn');
-    if (addCompanionBtnEl) {
-        addCompanionBtnEl.addEventListener('click', addCompanion);
+    // DSH-style modal dialogs: click backdrop to close, Esc closes topmost only.
+    for (const [id, closeFn] of [
+        ['settings-modal', () => { if (typeof closeSettings === 'function') closeSettings(); }],
+        ['about-modal', () => { if (typeof closeAbout === 'function') closeAbout(); }],
+        ['companions-modal', () => closeCompanionsManager()]
+    ]) {
+        const el = document.getElementById(id);
+        if (el && !el.__backdropCloseBound) {
+            el.__backdropCloseBound = true;
+            el.addEventListener('click', ev => { if (ev.target === el) closeFn(); });
+        }
     }
+    document.addEventListener('keydown', ev => {
+        if (ev.key !== 'Escape') return;
+        const vis = el => el && el.style.display !== 'none' && !el.hidden;
+        if (vis(document.getElementById('agency-prompt-modal'))) {
+            ev.preventDefault(); ev.stopPropagation();
+            if (typeof closeAgencyPromptPreview === 'function') closeAgencyPromptPreview();
+        } else if (vis(document.getElementById('about-modal'))) {
+            ev.preventDefault(); ev.stopPropagation();
+            if (typeof closeAbout === 'function') closeAbout();
+        } else if (vis(document.getElementById('companions-modal'))) {
+            ev.preventDefault(); ev.stopPropagation();
+            closeCompanionsManager();
+        } else if (vis(document.getElementById('settings-modal'))) {
+            ev.preventDefault(); ev.stopPropagation();
+            if (typeof closeSettings === 'function') closeSettings();
+        }
+    }, true);
 
     // Import / Export
     document.getElementById('export-chats-btn').addEventListener('click', enterExportMode);
@@ -265,7 +289,7 @@ function setupEvents() {
             }
             return;
         }
-        if (target.closest('#add-workspace-btn, #add-workspace-row')) {
+        if (target.closest('#add-workspace-btn')) {
             event.preventDefault();
             if (typeof Agent !== 'undefined' && typeof Agent.createChatInNewWorkspace === 'function') void Agent.createChatInNewWorkspace();
             return;
@@ -302,6 +326,11 @@ function setupEvents() {
         }
         if (target.closest('#agent-backend-badge')) {
             event.preventDefault();
+            const currentBadgeChat = typeof currentChatBackend === 'function' ? currentChatBackend() : 'builtin';
+            const isExt = typeof isExternalBackendId === 'function' && isExternalBackendId(currentBadgeChat);
+            // Never attempt switching to an unconfigured external engine from the
+            // badge (avoids noisy "外部引擎未配置" toast on accidental clicks).
+            if (!isExt && typeof anyExternalBackendReady === 'function' && !anyExternalBackendReady()) return;
             // Toggle between builtin and an external engine for the current chat.
             if (typeof selectChatBackend === 'function') {
                 const current = currentChatBackend();

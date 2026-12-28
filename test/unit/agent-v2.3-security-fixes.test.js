@@ -80,6 +80,8 @@ describe('V23-1: packaged-build env override gate for the sandbox helper', () =>
             expect(manifest.size).toBe(fs.statSync(exe).size);
             expect(manifest.sha256).toBe(winAcl.fileSha256(exe));
             expect(winAcl.verifyHelperIntegrity(exe)).toEqual({ ok: true });
+            // Temporary .cs copy used for csc compilation must be cleaned up.
+            expect(fs.readdirSync(dir).filter(name => name.endsWith('.tmp.cs'))).toEqual([]);
 
             // size tamper -> size_mismatch
             fs.appendFileSync(exe, 'X');
@@ -101,6 +103,23 @@ describe('V23-1: packaged-build env override gate for the sandbox helper', () =>
             winAcl.resetHelperCacheForTests();
             try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) { /* best effort */ }
         }
+    });
+});
+
+describe('packaged sandbox helper compilation (app.asar CS2001 regression)', () => {
+    test('package.json unpacks the C# helper source so external tools never hit app.asar-only paths', () => {
+        const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8'));
+        expect(pkg.build.asar).toBe(true);
+        const unpack = [].concat(pkg.build.asarUnpack || []);
+        expect(unpack.some(pattern => /sandbox[\\/]helper/.test(pattern) || pattern.includes('*.cs'))).toBe(true);
+    });
+
+    test('decodeProcessOutput decodes GBK csc diagnostics and split UTF-8 without mojibake', () => {
+        // GBK bytes of 错误 (csc.exe localized output on Chinese Windows)
+        expect(winAcl.decodeProcessOutput(Buffer.from([0xb4, 0xed, 0xce, 0xf3]))).toBe('错误');
+        const utf8 = Buffer.from('未能找到源文件：错误', 'utf8');
+        expect(winAcl.decodeProcessOutput(utf8)).toBe('未能找到源文件：错误');
+        expect(winAcl.decodeProcessOutput(Buffer.alloc(0))).toBe('');
     });
 });
 

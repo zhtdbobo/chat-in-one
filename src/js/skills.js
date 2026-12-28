@@ -1,107 +1,196 @@
-// skills.js - Companions (runtime) related functions
+// skills.js - Renderer catalog helpers for built-in expert roles (agency-agents).
+// Keeps getAllCompanions / renderCompanionsList / renderSkillsBar names so the
+// existing chat request pipeline (chat.skillId -> skill.prompt) stays unchanged.
+
+let agencyCatalogCache = null;
+let agencyCatalogLoading = null;
+const agencyPromptCache = new Map();
 
 function getCompanionIconInfo(name) {
     const n = String(name || '').toLowerCase();
     if (n.includes('翻译') || n.includes('translate')) return { icon: 'ph-translate', color: '#3b82f6' };
-    if (n.includes('代码') || n.includes('code') || n.includes('架构') || n.includes('python') || n.includes('软件工程师') || n.includes('artifact')) return { icon: 'ph-code', color: '#10b981' };
-    if (n.includes('写作') || n.includes('文案') || n.includes('营销') || n.includes('创意')) return { icon: 'ph-pencil-circle', color: '#f59e0b' };
-    if (n.includes('总结') || n.includes('汇报') || n.includes('周报')) return { icon: 'ph-text-aa', color: '#8b5cf6' };
-    if (n.includes('学习') || n.includes('老师') || n.includes('英文') || n.includes('学英语')) return { icon: 'ph-chalkboard-teacher', color: '#ec4899' };
-    if (n.includes('心理') || n.includes('情绪') || n.includes('咨询') || n.includes('夸夸')) return { icon: 'ph-heart-straight', color: '#ef4444' };
-    if (n.includes('小红书') || n.includes('运营')) return { icon: 'ph-instagram-logo', color: '#f43f5e' };
-    if (n.includes('面试') || n.includes('hr')) return { icon: 'ph-microphone-stage', color: '#06b6d4' };
-    if (n.includes('调研') || n.includes('搜索') || n.includes('信息')) return { icon: 'ph-magnifying-glass', color: '#6366f1' };
-    if (n.includes('全能') || n.includes('助理') || n.includes('默认')) return { icon: 'ph-mask-happy', color: '#14b8a6' };
-    if (n.includes('图表') || n.includes('chart')) return { icon: 'ph-chart-bar', color: '#0ea5e9' };
-    if (n.includes('正则')) return { icon: 'ph-brackets-curly', color: '#8b5cf6' };
-    if (n.includes('命理') || n.includes('大师') || n.includes('命理大师')) return { icon: 'ph-hand-pointing', color: '#fbbf24' };
-    if (n.includes('起名')) return { icon: 'ph-text-t', color: '#10b981' };
-    if (n.includes('midjourney') || n.includes('绘图')) return { icon: 'ph-palette', color: '#f43f5e' };
-    if (n.includes('dba') || n.includes('数据库')) return { icon: 'ph-database', color: '#64748b' };
-    if (n.includes('it专家') || n.includes('故障')) return { icon: 'ph-desktop', color: '#3b82f6' };
-    if (n.includes('格言') || n.includes('哲理')) return { icon: 'ph-quotes', color: '#94a3b8' };
+    if (n.includes('代码') || n.includes('code') || n.includes('架构') || n.includes('python') || n.includes('软件工程师') || n.includes('开发') || n.includes('工程师') || n.includes('artifact')) return { icon: 'ph-code', color: '#10b981' };
+    if (n.includes('写作') || n.includes('文案') || n.includes('营销') || n.includes('市场') || n.includes('创意')) return { icon: 'ph-pencil-circle', color: '#f59e0b' };
+    if (n.includes('测试') || n.includes('质量') || n.includes('test')) return { icon: 'ph-flask', color: '#0ea5e9' };
+    if (n.includes('安全') || n.includes('security')) return { icon: 'ph-shield-check', color: '#ef4444' };
+    if (n.includes('数据') || n.includes('dba') || n.includes('数据库')) return { icon: 'ph-database', color: '#64748b' };
+    if (n.includes('学习') || n.includes('老师') || n.includes('英文') || n.includes('培训')) return { icon: 'ph-chalkboard-teacher', color: '#ec4899' };
+    if (n.includes('心理') || n.includes('情绪') || n.includes('咨询') || n.includes('客服')) return { icon: 'ph-heart-straight', color: '#ef4444' };
+    if (n.includes('调研') || n.includes('搜索') || n.includes('信息') || n.includes('研究')) return { icon: 'ph-magnifying-glass', color: '#6366f1' };
+    return { icon: 'ph-user-focus', color: '#6366f1' };
+}
 
-    return { icon: 'ph-sparkle', color: '#fbbf24' };
+async function ensureAgencyPrompts(ids) {
+    const list = Array.isArray(ids) ? Array.from(new Set(ids.filter(id => typeof id === 'string' && id))) : [];
+    const missing = list.filter(id => !agencyPromptCache.has(id));
+    if (!missing.length) return;
+    if (typeof window === 'undefined' || !window.api || typeof window.api.getAgencyAgentPrompts !== 'function') return;
+    try {
+        const res = await window.api.getAgencyAgentPrompts(missing);
+        if (res && res.ok && res.prompts) {
+            for (const [id, prompt] of Object.entries(res.prompts)) {
+                if (typeof prompt === 'string') agencyPromptCache.set(id, prompt);
+            }
+        }
+    } catch (_) { /* selection handler awaits this before applying */ }
+}
+
+function clearAgencyPromptCache() {
+    agencyPromptCache.clear();
+}
+
+// Full detail + prompt text for the role preview dialog (loads prompt via IPC).
+async function getAgencyRoleDetail(roleId) {
+    const catalog = agencyCatalogCache || await loadAgencyCatalog(true);
+    if (!catalog || !Array.isArray(catalog.agents)) return null;
+    const raw = catalog.agents.find(a => a && a.id === roleId);
+    if (!raw) return null;
+    await ensureAgencyPrompts([roleId]);
+    const prompt = agencyPromptCache.get(roleId) || '';
+    const div = (catalog.divisions || []).find(d => d.key === raw.division);
+    return {
+        id: raw.id,
+        name: raw.nameLabel || raw.name || raw.id,
+        originalName: raw.name || '',
+        desc: raw.descLabel || '',
+        divisionLabel: div ? (div.labelZh || div.label) : raw.division,
+        emoji: raw.emoji || '',
+        color: raw.color || '#6366f1',
+        enabled: raw.enabled === true,
+        prompt
+    };
+}
+
+async function loadAgencyCatalog(force = false) {
+    if (typeof window === 'undefined' || !window.api || typeof window.api.listAgencyAgents !== 'function') {
+        return { ok: false, agents: [], divisions: [] };
+    }
+    if (agencyCatalogCache && !force) return agencyCatalogCache;
+    if (agencyCatalogLoading && !force) return agencyCatalogLoading;
+    agencyCatalogLoading = (async () => {
+        try {
+            const res = await window.api.listAgencyAgents();
+            if (res && res.ok && Array.isArray(res.agents)) {
+                agencyCatalogCache = res;
+                // Prefetch prompts of enabled roles so getAllCompanions() has them ready.
+                const enabledIds = res.agents.filter(a => a.enabled).map(a => a.id);
+                void ensureAgencyPrompts(enabledIds);
+            }
+            return agencyCatalogCache || { ok: false, agents: [], divisions: [] };
+        } catch (_) {
+            return agencyCatalogCache || { ok: false, agents: [], divisions: [] };
+        } finally {
+            agencyCatalogLoading = null;
+        }
+    })();
+    return agencyCatalogLoading;
+}
+
+function getAgencyCatalogCache() {
+    return agencyCatalogCache;
+}
+
+function updateAgencyEnabledInCache(id, enabled) {
+    if (agencyCatalogCache && Array.isArray(agencyCatalogCache.agents)) {
+        const found = agencyCatalogCache.agents.find(a => a.id === id);
+        if (found) found.enabled = enabled === true;
+    }
+}
+
+function getAllCompanions() {
+    if (!agencyCatalogCache || !Array.isArray(agencyCatalogCache.agents)) return [];
+    return agencyCatalogCache.agents
+        .filter(a => a && a.enabled)
+        .map(a => ({
+            id: a.id,
+            name: a.nameLabel || a.name || a.id,
+            desc: a.descLabel || '',
+            prompt: agencyPromptCache.get(a.id) || '',
+            emoji: a.emoji || '',
+            color: a.color || '',
+            isBuiltIn: true
+        }));
+}
+
+async function applyAgencyRoleToCurrentChat(roleId) {
+    const currentChat = (typeof state !== 'undefined' && Array.isArray(state.chats))
+        ? state.chats.find(c => c && c.id === state.currentChatId) : null;
+    if (!roleId) {
+        if (currentChat) currentChat.skillId = null;
+        if (typeof state !== 'undefined') state.activeSkillId = null;
+        if (typeof saveChats === 'function') saveChats();
+        renderCompanionsList();
+        if (typeof updateWelcomeScreen === 'function') updateWelcomeScreen();
+        return true;
+    }
+    // Ensure full prompt is cached before any message can be sent.
+    await ensureAgencyPrompts([roleId]);
+    const enabledRole = getAllCompanions().find(c => c.id === roleId);
+    if (!enabledRole) return false;
+    if (!agencyPromptCache.get(roleId)) {
+        // Prompt fetch failed or not available; do not set a role without prompt.
+        if (typeof showNotification === 'function') showNotification('角色提示词加载失败，请稍后重试', 'error');
+        return false;
+    }
+    if (currentChat) {
+        currentChat.skillId = roleId;
+        if (typeof saveChats === 'function') saveChats();
+    }
+    if (typeof state !== 'undefined') state.activeSkillId = roleId;
+    renderCompanionsList();
+    if (typeof updateWelcomeScreen === 'function') updateWelcomeScreen();
+    if (typeof renderChatList === 'function') renderChatList();
+    return true;
 }
 
 function renderCompanionsList() {
-    const list = document.getElementById('companions-list-right') || document.getElementById('companions-list');
-    if (!list) return;
+    const select = typeof document !== 'undefined' ? document.getElementById('agency-role-select') : null;
+    const control = typeof document !== 'undefined' ? document.getElementById('agency-role-control') : null;
+    const currentChat = (typeof state !== 'undefined' && Array.isArray(state.chats))
+        ? state.chats.find(c => c && c.id === state.currentChatId) : null;
 
-    list.innerHTML = '';
+    if (control) control.hidden = !currentChat || !!currentChat.legacyComparison;
 
-    // 添加默认对话选项
-    const defaultItem = document.createElement('div');
-    defaultItem.className = `companion-item ${!state.activeSkillId ? 'active' : ''}`;
-    const defaultIconInfo = getCompanionIconInfo('默认');
-    defaultItem.innerHTML = `
-        <i class="ph-fill ${defaultIconInfo.icon}" style="color: ${defaultIconInfo.color}"></i>
-        <span class="companion-name">默认对话</span>
-    `;
-    defaultItem.onclick = () => {
-        state.activeSkillId = null;
-        renderCompanionsList();
-        if (typeof updateWelcomeScreen === 'function') updateWelcomeScreen();
-    };
-    list.appendChild(defaultItem);
+    if (!select) return;
+    const roles = getAllCompanions();
+    const selectedId = currentChat && currentChat.skillId
+        ? currentChat.skillId : (!currentChat && typeof state !== 'undefined' ? state.activeSkillId : '');
+    const hasSelected = roles.some(r => r.id === selectedId);
 
-    // 获取所有搭档（内置 + 用户自定义），与 companions.js 中的 getAllSkills 保持一致
-    const allCompanions = getAllCompanions();
+    select.innerHTML = '<option value="">默认对话</option>' +
+        roles.map(r => `<option value="${escapeHtml(r.id)}">${escapeHtml((r.emoji ? r.emoji + ' ' : '') + r.name)}</option>`).join('') +
+        '<option value="__manage__">管理专家角色…</option>';
+    select.value = hasSelected ? selectedId : '';
 
-    allCompanions.forEach(c => {
-        const item = document.createElement('div');
-        item.className = `companion-item ${state.activeSkillId === c.id ? 'active' : ''}`;
-        const iconInfo = getCompanionIconInfo(c.name);
-        item.innerHTML = `
-            <i class="ph-fill ${iconInfo.icon}" style="color: ${iconInfo.color}"></i>
-            <span class="companion-name">${escapeHtml(c.name || '未命名搭档')}</span>
-        `;
-        item.title = c.desc || c.name || '';
-        item.onclick = () => {
-            state.activeSkillId = (state.activeSkillId === c.id) ? null : c.id;
-            renderCompanionsList();
-            if (typeof updateWelcomeScreen === 'function') updateWelcomeScreen();
-        };
-        list.appendChild(item);
-    });
+    if (!select.__agencyRoleBound) {
+        select.__agencyRoleBound = true;
+        select.addEventListener('change', async () => {
+            const val = select.value;
+            if (val === '__manage__') {
+                renderCompanionsList();
+                if (typeof openCompanionsManager === 'function') openCompanionsManager();
+                return;
+            }
+            const ok = await applyAgencyRoleToCurrentChat(val);
+            if (ok && val && typeof showNotification === 'function') {
+                const r = roles.find(item => item.id === val);
+                if (r) showNotification('本对话已启用专家：' + r.name, 'success', 2200);
+            } else renderCompanionsList();
+        });
+    }
+
+    // Initial background load (only once per session on failure; never loop)
+    // + prompt prefetch for restored chat skillId.
+    if (!agencyCatalogCache && !agencyCatalogLoading && !window.__agencyAutoLoadTried) {
+        window.__agencyAutoLoadTried = true;
+        void loadAgencyCatalog().then(res => {
+            if (res && res.ok) renderCompanionsList();
+        });
+    } else if (selectedId && !agencyPromptCache.has(selectedId)) {
+        void ensureAgencyPrompts([selectedId]);
+    }
 }
 
-// 获取所有搭档（内置默认 + 用户自定义），与 companions.js 保持一致
-function getAllCompanions() {
-    const defaultCompanions = [
-        { id: 'f-1', name: '做图表', desc: '根据数据生成各类精美图表', prompt: '你是一个图表专家。请根据用户提供的数据，生成 Mermaid 代码或建议最适合的图表类型。', isBuiltIn: true },
-        { id: 'f-2', name: 'Artifact Preview', desc: '实时预览代码与设计稿', prompt: '你是一个前端预览助手。请以代码块的形式输出代码，并描述其功能。', isBuiltIn: true },
-        { id: 'f-3', name: '翻译助手', desc: '支持多国语言互译与地道表达', prompt: '你是一个资深翻译家。请将用户输入的内容翻译成地道的语言。', isBuiltIn: true },
-        { id: 'f-4', name: '软件工程师', desc: '代码编写、重构与架构建议', prompt: '你是一个全栈软件工程师。请协助我进行代码开发和架构设计。', isBuiltIn: true },
-        { id: 'f-5', name: '夸夸机', desc: '提供情绪价值，全方位赞美', prompt: '你是一个超级夸夸大王。请根据用户的情况，给出非常诚恳且夸张的赞美。', isBuiltIn: true },
-        { id: 'f-6', name: '夸夸机2.0', desc: '更高阶的共情与赞美技巧', prompt: '你是一个资深心理辅导师。请提供深刻的共情和温暖的赞美。', isBuiltIn: true },
-        { id: 'f-7', name: '正则表达式', desc: '生成、解释与测试正则', prompt: '你是一个正则表达式专家。', isBuiltIn: true },
-        { id: 'f-8', name: '起名先生', desc: '宝宝起名、品牌起名与寓意解析', prompt: '你是一个国学起名大师。', isBuiltIn: true },
-        { id: 'f-9', name: '命理大师', desc: '八字排盘、运势分析与建议', prompt: '你是一个周易命理大师。', isBuiltIn: true },
-        { id: 'f-10', name: '学英语', desc: '单词背诵、语法解析与口语练习', prompt: '你是一个英语老师。', isBuiltIn: true },
-        { id: 'f-11', name: 'Midjourney Prompt', desc: '生成高质量的绘图提示词', prompt: '你是一个 AI 艺术创作专家。', isBuiltIn: true },
-        { id: 'f-12', name: 'DBA', desc: '数据库设计、SQL 优化与排障', prompt: '你是一个资深数据库管理员。', isBuiltIn: true },
-        { id: 'f-13', name: 'IT专家', desc: '电脑故障排除、系统优化与软件推荐', prompt: '你是一个全能 IT 支持工程师。', isBuiltIn: true },
-        { id: 'f-14', name: '格言警句', desc: '每日一签，提供精神食粮', prompt: '你是一个博学、深邃的哲学家。', isBuiltIn: true }
-    ];
-
-    const userCompanions = state.settings.skills || [];
-    const userNames = new Set(userCompanions.map(s => s.name));
-
-    // 合并默认搭档和用户自定义搭档，排除同名的默认搭档
-    const allCompanions = [];
-    userCompanions.forEach(c => allCompanions.push(c));
-    defaultCompanions.forEach(dc => {
-        if (!userNames.has(dc.name)) {
-            allCompanions.push(dc);
-        }
-    });
-
-    return allCompanions;
-}
-
-
-// Backward compatibility (older code calls renderSkillsBar)
 function renderSkillsBar() {
     renderCompanionsList();
 }

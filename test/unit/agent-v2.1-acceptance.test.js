@@ -92,7 +92,7 @@ describe('v2.1 工作区化侧边栏 独立验收', () => {
             expect(indexHtml).toContain('id="' + id + '"');
         }
         const chatJs = fs.readFileSync(path.join(srcRoot, 'js/chat.js'), 'utf8');
-        expect(chatJs).toContain("id = 'add-workspace-row'");
+        expect(chatJs).not.toContain("id = 'add-workspace-row'");
         expect(chatJs).toContain('workspace-group');
         expect(indexHtml).toContain('workspace-chat-list');
         const streamJs = fs.readFileSync(path.join(srcRoot, 'js/main/stream.js'), 'utf8');

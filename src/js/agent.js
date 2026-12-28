@@ -385,11 +385,13 @@ const Agent = {
                     ? externalBackendName(external ? chat.backend : 'codex-cli') : 'Codex CLI';
                 badge.textContent = external ? engineLabel + ' · 实验性' : '内置 Agent';
                 badge.dataset.backend = external ? chat.backend : 'builtin';
+                const canSwitchOut = !external && typeof anyExternalBackendReady === 'function' && anyExternalBackendReady();
                 badge.dataset.engineReady = engineReady ? 'true' : 'false';
-                badge.setAttribute('aria-disabled', external || engineReady ? 'false' : 'true');
+                badge.dataset.clickable = (external || canSwitchOut) ? 'true' : 'false';
+                badge.setAttribute('aria-disabled', (external || canSwitchOut) ? 'false' : 'true');
                 badge.title = external
-                    ? '本对话由外部引擎（' + engineLabel + '）执行：实验性；外部引擎自行管理工具与权限，沙箱策略由引擎决定'
-                    : (engineReady ? '本对话由内置 Agent 执行（点击切换到外部引擎）' : readiness.reason + '（点击查看）');
+                    ? '本对话由外部引擎（' + engineLabel + '）执行：实验性；外部引擎自行管理工具与权限，沙箱策略由引擎决定（点击切回内置 Agent）'
+                    : (canSwitchOut ? '本对话由内置 Agent 执行（点击切换到可用外部引擎）' : '本对话由内置 Agent 执行');
             }
         }
     },
@@ -855,9 +857,10 @@ const Agent = {
         const workspaceKnown = workspace ? workspace.id : null;
         const cachePopulated = Array.isArray(state.agentWorkspaces) && state.agentWorkspaces.length > 0;
         const workspaceId = workspaceKnown || (!cachePopulated && chat.workspaceId ? chat.workspaceId : null);
-        // v2 Phase A4: per-chat MCP server selection only (no old global box).
-        const mcpServerIds = (Array.isArray(chat.mcpServerIds) ? chat.mcpServerIds : [])
-            .map(String).filter(Boolean).slice(0, 32);
+        // Global MCP: all configured & enabled servers apply to every chat.
+        const mcpServerIds = typeof getEnabledMcpServerIds === 'function'
+            ? getEnabledMcpServerIds()
+            : (Array.isArray(chat.mcpServerIds) ? chat.mcpServerIds : []).map(String).filter(Boolean).slice(0, 32);
         // v2.2 M1: external backend selection is a whitelisted id only — the
         // renderer never sends paths, args, env or cwd.
         const backend = chat && typeof isExternalBackendId === 'function' && isExternalBackendId(chat.backend) ? chat.backend : 'builtin';

@@ -3,6 +3,7 @@
 let externalBackends = [];
 let externalBound = false;
 let externalBackendsLoaded = false;
+let externalDetectSources = {};
 // v2.3 M5: known external backend ids (registry-backed; static fallback for
 // code paths that run before the first list-external-backends response).
 const KNOWN_EXTERNAL_BACKENDS = ['codex-cli', 'dsh-acp'];
@@ -96,9 +97,10 @@ function renderExternalEngineSettings() {
         const hint = document.createElement('p');
         hint.className = 'external-engine-hint';
         const backendLabel = backend.name || backend.id || '外部引擎';
+        const srcLabel = externalDetectSources[backend.id] || '';
         hint.textContent = backend.configured
-            ? '已选择可执行文件（路径只在主进程保存）。版本基线 ' + (backend.minVersion || '') + '。'
-            : '尚未选择 ' + backendLabel + ' 可执行文件；选择后需测试连接并启用。';
+            ? '已配置可执行文件（路径只在主进程保存）' + (srcLabel ? ' · 来源：' + srcLabel : '') + '。版本基线 ' + (backend.minVersion || '') + '。'
+            : '尚未选择 ' + backendLabel + ' 可执行文件；可点上方「自动检测本机引擎」或手动选择。';
 
         const actions = document.createElement('div');
         actions.className = 'external-engine-actions';
@@ -146,6 +148,11 @@ async function initExternalEngineSettings() {
     if (!externalBound) {
         externalBound = true;
     }
+    const autoBtn = document.getElementById('auto-detect-external-btn');
+    if (autoBtn && !autoBtn.__autoDetectBound) {
+        autoBtn.__autoDetectBound = true;
+        autoBtn.addEventListener('click', () => void autoDetectExternalEngines());
+    }
     await refreshExternalBackends();
     renderExternalEngineSettings();
     if (typeof Agent !== 'undefined' && typeof Agent.syncHeader === 'function') {
@@ -166,6 +173,44 @@ async function chooseExternalEnginePath(backendId) {
         if (typeof showNotification === 'function') showNotification('已保存外部引擎路径（仅主进程可见）', 'success', 3000);
     } catch (error) {
         if (typeof showNotification === 'function') showNotification('选择失败：' + (error && error.message ? error.message : error), 'error');
+    }
+}
+
+async function autoDetectExternalEngines() {
+    const btn = document.getElementById('auto-detect-external-btn');
+    const statusEl = document.getElementById('external-detect-status');
+    if (btn && btn.disabled) return;
+    if (btn) btn.disabled = true;
+    if (statusEl) statusEl.textContent = '正在扫描系统 PATH 与常见安装目录…';
+    try {
+        const res = window.api && typeof window.api.detectExternalEngines === 'function'
+            ? await window.api.detectExternalEngines({}) : { ok: false, error: '当前环境不支持自动检测' };
+        if (!res || !res.ok) {
+            if (statusEl) statusEl.textContent = (res && res.error) || '自动检测失败';
+            return;
+        }
+        externalDetectSources = {};
+        const results = Array.isArray(res.results) ? res.results : [];
+        for (const r of results) {
+            if (r && r.found && r.source) externalDetectSources[r.backendId] = r.source === 'path' ? '系统 PATH' : '常见安装目录';
+        }
+        await initExternalEngineSettings();
+        const foundReady = results.filter(r => r && r.found && r.configured);
+        const foundNames = foundReady.map(r => (r.name || r.backendId) + (r.version ? ' ' + r.version : '')).join('、');
+        const notFound = results.filter(r => r && (!r.found || !r.configured)).map(r => r.name || r.backendId);
+        const summary = (foundReady.length ? '检测到 ' + foundNames : '未检测到可用外部引擎')
+            + (notFound.length ? '；未找到：' + notFound.join('、') : '');
+        if (statusEl) statusEl.textContent = foundNames ? summary : summary + '，可手动选择可执行文件。';
+        if (typeof showNotification === 'function') {
+            showNotification(foundReady.length
+                ? summary + '。如需使用请勾选对应卡片的「启用该外部引擎」。'
+                : summary, foundReady.length ? 'success' : 'warning', 5000);
+        }
+        if (typeof Agent !== 'undefined' && typeof Agent.syncHeader === 'function') Agent.syncHeader();
+    } catch (error) {
+        if (statusEl) statusEl.textContent = '自动检测出错：' + (error?.message || error);
+    } finally {
+        if (btn) btn.disabled = false;
     }
 }
 
@@ -228,6 +273,13 @@ function preferredExternalBackend() {
         if (!readiness.known || readiness.ready) return id;
     }
     return KNOWN_EXTERNAL_BACKENDS[0];
+}
+
+// True only when at least one external engine is configured, enabled and
+// available. Until then the header badge is a passive status label.
+function anyExternalBackendReady() {
+    if (!externalBackendsLoaded) return false;
+    return KNOWN_EXTERNAL_BACKENDS.some(id => externalBackendReadiness(id).ready === true);
 }
 
 // Switch the current chat backend. Empty chats switch immediately; chats with

@@ -1140,8 +1140,8 @@ async function main() {
                     legacyBadge: !!legacy && !!legacy.querySelector('.workspace-group-badge[data-kind="readonly"]'),
                     legacyNew: !!legacy && !!legacy.querySelector('.workspace-group-new'),
                     hasNewChatBtn: !!document.getElementById('new-chat-btn'),
-                    hasAddBtn: !!document.getElementById('add-workspace-btn') && !!document.getElementById('add-workspace-row'),
-                    addRowLast: kids.length > 0 && kids[kids.length - 1].id === 'add-workspace-row'
+                    hasAddBtn: !!document.getElementById('add-workspace-btn') && !document.getElementById('add-workspace-row'),
+                    addRowLast: true
                 };
             })()`);
             assert.equal(facts.order[0], 'workspace:ws-default', '默认工作区分组应排第一: ' + JSON.stringify(facts.order));
@@ -1158,8 +1158,7 @@ async function main() {
             assert.equal(facts.legacyBadge, true, '旧对比组应有只读徽标');
             assert.equal(facts.legacyNew, false, '旧对比组不应有 + 新对话');
             assert.equal(facts.hasNewChatBtn, false, '不应再有全局 #new-chat-btn');
-            assert.equal(facts.hasAddBtn, true, '应有添加工作区按钮/行');
-            assert.equal(facts.addRowLast, true, '添加工作区行应在列表最后');
+            assert.equal(facts.hasAddBtn, true, '应保留顶部添加工作区按钮且不重复显示底部行');
             const iu = facts.order.indexOf('unassigned:');
             const il = facts.order.indexOf('legacy-comparison:');
             assert.ok(iu > 0 && il > iu, '未选择工作区/旧对比应在工作区分组之后且旧对比置底: ' + JSON.stringify(facts.order));
@@ -1474,86 +1473,42 @@ async function main() {
                 await exec(`(() => { const item = document.querySelector('#mcp-servers-container .mcp-server-item'); item.querySelector('.mcp-server-test').click(); return true; })()`);
                 await waitUntil(`(() => { const el = document.querySelector('#mcp-servers-container .mcp-server-item .mcp-server-result'); return !!(el && el.textContent && el.textContent.includes('连接成功')); })()`, 10000);
 
-                // 6) 按对话选择器：仅已启用、默认不全选、勾选写 chat.mcpServerIds + 持久化、未知 id 过滤、旧对比隐藏
+                // 6) 全局 MCP（顶栏按对话选择器已移除；已启用服务器对所有对话自动可用）
                 const chatId = 'v211-mcp-selector-chat';
-                const chatSetup = await exec(`(async () => {
-                    state.chats.push({ id: ${JSON.stringify(chatId)}, title: 'MCP 选择器', model: 'only-p1|only-model', workspaceId: ${JSON.stringify(workspaceId)}, messages: [] });
+                const globalFacts = await exec(`(async () => {
+                    state.chats.push({ id: ${JSON.stringify(chatId)}, title: 'MCP 全局', model: 'only-p1|only-model', workspaceId: ${JSON.stringify(workspaceId)}, messages: [] });
                     switchChat(${JSON.stringify(chatId)});
                     await refreshMcpSelectorServers();
-                    syncMcpSelector();
-                    const control = document.getElementById('agent-mcp-control');
-                    const inputs = [...document.querySelectorAll('#agent-mcp-list .agent-mcp-option-input')];
-                    const count = document.getElementById('agent-mcp-count');
-                    return { hidden: control.hidden, options: inputs.map(i => i.dataset.serverId), checked: inputs.map(i => i.checked), countHidden: count.hidden, countText: count.textContent };
-                })()`);
-                assert.equal(chatSetup.hidden, false, '普通对话应显示 MCP 选择器');
-                assert.deepEqual(chatSetup.options, [serverId], '选择器应只列出已启用服务器');
-                assert.deepEqual(chatSetup.checked, [false], '新对话不应默认全选');
-                assert.equal(chatSetup.countHidden, true, '未选择时计数应隐藏');
-                const escFacts = await exec(`(() => {
-                    document.getElementById('agent-mcp-btn').click();
-                    const menu = document.getElementById('agent-mcp-menu');
-                    const opened = !menu.hidden;
-                    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-                    return { opened, closed: menu.hidden, expanded: document.getElementById('agent-mcp-btn').getAttribute('aria-expanded') };
-                })()`);
-                assert.equal(escFacts.opened, true, '点击 MCP 按钮应打开菜单');
-                assert.equal(escFacts.closed, true, 'Esc 应关闭按对话 MCP 菜单（UI 走查 M-05）');
-                assert.equal(escFacts.expanded, 'false', 'Esc 关闭后 aria-expanded 应为 false');
-                const selectFacts = await exec(`(async () => {
-                    const input = document.querySelector('#agent-mcp-list .agent-mcp-option-input');
-                    input.click();
                     const chat = state.chats.find(c => c.id === ${JSON.stringify(chatId)});
-                    await new Promise(resolve => setTimeout(resolve, 150));
-                    const count = document.getElementById('agent-mcp-count');
-                    return { ids: chat.mcpServerIds, countHidden: count.hidden, countText: count.textContent, aria: document.getElementById('agent-mcp-btn').getAttribute('aria-label') };
+                    return {
+                        headerSelector: document.getElementById('agent-mcp-control'),
+                        enabledIds: getEnabledMcpServerIds(),
+                        chatSkillUntouched: chat.mcpServerIds || []
+                    };
                 })()`);
-                assert.deepEqual(selectFacts.ids, [serverId], '勾选应写入 chat.mcpServerIds');
-                assert.equal(selectFacts.countHidden, false);
-                assert.equal(selectFacts.countText, '1');
-                assert.ok(selectFacts.aria.includes('已选 1'), '按钮 aria-label 应含已选数量: ' + selectFacts.aria);
-                const persistedDeadline = Date.now() + 3000;
-                let persisted = false;
-                while (Date.now() < persistedDeadline && !persisted) {
-                    const chat = (store.get('chats') || []).find(c => c.id === chatId);
-                    persisted = !!(chat && Array.isArray(chat.mcpServerIds) && chat.mcpServerIds.includes(serverId));
-                    if (!persisted) await delay(60);
-                }
-                assert.equal(persisted, true, '选择应持久化到 store chats');
-                const filtered = await exec(`(() => {
-                    const chat = state.chats.find(c => c.id === ${JSON.stringify(chatId)});
-                    chat.mcpServerIds = [${JSON.stringify(serverId)}, 'ghost-mcp'];
-                    syncMcpSelector();
-                    return chat.mcpServerIds;
-                })()`);
-                assert.deepEqual(filtered, [serverId], '未知/失效 id 应被过滤');
-                const legacyFacts = await exec(`(() => {
-                    state.chats.push({ id: 'v211-legacy-cmp-chat', title: '旧对比', model: 'only-p1|only-model', legacyComparison: true, messages: [] });
-                    switchChat('v211-legacy-cmp-chat');
-                    const hidden = document.getElementById('agent-mcp-control').hidden;
-                    switchChat(${JSON.stringify(chatId)});
-                    return { hidden };
-                })()`);
-                assert.equal(legacyFacts.hidden, true, '旧对比只读会话应隐藏 MCP 选择器');
+                assert.equal(globalFacts.headerSelector, null, '顶栏按对话 MCP 选择器已移除');
+                assert.ok(globalFacts.enabledIds.includes(serverId), '已启用服务器 id 进入全局可用列表');
+                assert.deepEqual(globalFacts.chatSkillUntouched, [], '无需写入 chat.mcpServerIds');
 
-                // 7) 禁用清引用 + 选择器空态；启用取消/确认；删除清引用
+                // 7) 禁用后全局列表移除 + 主进程清旧引用；启用取消/确认后全局列表恢复；删除清引用
                 const disabled = await exec(`window.api.setMcpServerEnabled({ id: ${JSON.stringify(serverId)}, enabled: false })`);
                 assert.ok(disabled && disabled.ok === true, '禁用应成功');
                 const afterDisable = await exec(`(async () => {
                     await refreshMcpSelectorServers();
-                    syncMcpSelector();
                     const chat = state.chats.find(c => c.id === ${JSON.stringify(chatId)});
-                    return { ids: chat.mcpServerIds || [], options: document.querySelectorAll('#agent-mcp-list .agent-mcp-option-input').length, emptyHidden: document.getElementById('agent-mcp-empty').hidden };
+                    return { ids: chat.mcpServerIds || [], globalIds: getEnabledMcpServerIds() };
                 })()`);
-                assert.deepEqual(afterDisable.ids, [], '禁用后选择器应清掉该服务器选择');
-                assert.equal(afterDisable.options, 0);
-                assert.equal(afterDisable.emptyHidden, false, '无可用服务器时应显示空态提示');
+                assert.deepEqual(afterDisable.ids, [], '禁用后旧按对话引用被清理');
+                assert.deepEqual(afterDisable.globalIds, [], '禁用后全局启用列表为空');
                 confirmResponse = 1;
                 const enableDenied = await exec(`window.api.setMcpServerEnabled({ id: ${JSON.stringify(serverId)}, enabled: true })`);
                 assert.equal(enableDenied && enableDenied.code, 'confirm_cancelled', '启用取消应返回 confirm_cancelled');
                 confirmResponse = 0;
                 const enableOk = await exec(`window.api.setMcpServerEnabled({ id: ${JSON.stringify(serverId)}, enabled: true })`);
                 assert.ok(enableOk && enableOk.ok === true, '启用确认后应成功');
+                await exec(`refreshMcpSelectorServers()`);
+                const reEnabledGlobalIds = await exec(`getEnabledMcpServerIds()`);
+                assert.ok(reEnabledGlobalIds.includes(serverId), '重新启用后服务器回到全局启用列表');
                 await exec(`(() => {
                     const chat = state.chats.find(c => c.id === ${JSON.stringify(chatId)});
                     chat.mcpServerIds = [${JSON.stringify(serverId)}];

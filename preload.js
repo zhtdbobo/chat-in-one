@@ -65,6 +65,11 @@ contextBridge.exposeInMainWorld('api', {
     listAgentSkills: (payload) => ipcRenderer.invoke('list-agent-skills', payload || {}),
     refreshAgentSkills: (payload) => ipcRenderer.invoke('refresh-agent-skills', payload || {}),
     setAgentSkillEnabled: (payload) => ipcRenderer.invoke('set-agent-skill-enabled', payload || {}),
+    listAgencyAgents: () => ipcRenderer.invoke('list-agency-agents'),
+    getAgencyAgentPrompts: (ids) => ipcRenderer.invoke('get-agency-agent-prompts', { ids: Array.isArray(ids) ? ids : [] }),
+    setAgencyAgentEnabled: (payload) => ipcRenderer.invoke('set-agency-agent-enabled', payload || {}),
+    updateAgencyAgents: () => ipcRenderer.invoke('update-agency-agents'),
+    resetAgencyAgents: () => ipcRenderer.invoke('reset-agency-agents'),
     // PA-B1: permission grade is main-process owned. requestPermissionMode
     // runs the native full-auto confirmation and returns a one-time token;
     // applyPermissionMode sets the authoritative state (full-auto needs it).
@@ -74,6 +79,7 @@ contextBridge.exposeInMainWorld('api', {
 
     // v2.2 M1: external agent backends (path is main-process owned)
     listExternalBackends: () => ipcRenderer.invoke('list-external-backends'),
+    detectExternalEngines: (payload) => ipcRenderer.invoke('detect-external-engines', payload || {}),
     probeExternalBackend: (payload) => ipcRenderer.invoke('probe-external-backend', payload || {}),
     chooseExternalEnginePath: (payload) => ipcRenderer.invoke('choose-external-engine-path', payload || {}),
     clearExternalEnginePath: (payload) => ipcRenderer.invoke('clear-external-engine-path', payload || {}),
