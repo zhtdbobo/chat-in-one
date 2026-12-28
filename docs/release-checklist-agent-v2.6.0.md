@@ -69,3 +69,10 @@ gh release edit v2.6.0 --draft=false
 - 若 v2.6.0 出现阻断问题：在 GitHub 将 Release 标记回 draft/撤回或标 pre-release；已装 v2.5.x 用户可继续使用 v2.5.0 安装包（回滚前备份 userData）。
 - 回滚注意：v2.6 新增 `store` 顶层键 `agencyAgents` 与用户目录 `agency-agents-catalog.json`，均为增量字段/文件，旧版本读取时忽略，不会破坏旧数据；旧自定义 `settings.skills` 未删。
 - 安装包未经商业 EV 代码签名，SmartScreen 可能提示。
+
+## 6. 发布执行记录（2026-12-28 22:08–22:10，Asia/Shanghai）
+
+- **提交与推送**：发布提交 `a054a53`（`chore(release): v2.6.0 expert roles catalog, DSH-style dialogs, global MCP, engine auto-detect`，40 个文件，未包含用户既有未跟踪文件 `release-notes-v1.2.5.md`）已推送 `origin master`（`4423bf6..a054a53`）；tag `v2.6.0` 指向 `a054a53` 并已推送远端（`git ls-remote` 核对）。
+- **GitHub Release**：`https://github.com/zhtdbobo/chat-in-one/releases/tag/v2.6.0` —— 采用 Draft 创建 → `gh release upload` 传三件 → `--draft=false` 正式发布；复核 `isDraft:false`、`isPrerelease:false`，`targetCommitish: master`，三件资产齐全，GitHub 服务端 `digest`（SHA256）与本地构建 SHA256 完全一致（exe `b0425b45…aa260`、blockmap `c8c7d569…97a0d`、latest.yml `e9e8acfa…2b79`）。
+- **自动更新 feed 验证**：`https://github.com/zhtdbobo/chat-in-one/releases/latest/download/latest.yml`（HTTP 200，`version: 2.6.0`）与 `https://gh-proxy.com/https://github.com/zhtdbobo/chat-in-one/releases/latest/download/latest.yml`（HTTP 200，`version: 2.6.0`）均返回新版本清单。
+- **Gitee 镜像**：GitHub 工作流 `sync-to-gitee.yml` 已随 master push 与 release published 自动触发（代码与 tag 镜像由 Action 执行，不传安装包）。
