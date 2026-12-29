@@ -65,3 +65,10 @@ gh release edit v2.6.6 --draft=false
 
 - 若 v2.6.6 出现阻断问题：在 GitHub 将 Release 撤回或标记 pre-release（`latest.yml` 回指旧版）；已装旧版用户可继续使用 v2.6.0 安装包（回滚前备份 userData）。
 - 回滚注意：本版会话审批记忆与切对话权限保留为内存行为，无破坏性磁盘迁移；`maxSteps: 0` 在旧版读取时会走 `clampNumber(...,1,50)` 回退为旧默认 20，不破坏旧版运行。Windows 沙箱仍仅限制工作区写入（`enforcement:'partial'`）。安装包未经商业 EV 代码签名，SmartScreen 可能提示。
+
+## 6. 发布执行记录（2026-12-29 18:49–18:51，Asia/Shanghai）
+
+- **提交与推送**：发布提交 `4ad73f41a0f325fa61f643cb6952cce9d59e46e6`（`chore(release): v2.6.6 unlimited default steps, fewer approval prompts, DSH session stats & subagent settings, DSH-like sidebar/settings layout, fast mirror update check`，46 个文件，未包含用户既有未跟踪文件 `release-notes-v1.2.5.md`）已推送 `origin master`（`a23d4b4..4ad73f4`）；tag `v2.6.6` 指向 `4ad73f4` 并已推送远端（`git ls-remote` 核对一致）。
+- **GitHub Release**：`https://github.com/zhtdbobo/chat-in-one/releases/tag/v2.6.6` —— 采用 Draft 创建 → `gh release upload` 传三件 → `gh release edit --draft=false --latest` 正式发布并设为最新；复核 `isDraft:false`、`isPrerelease:false`、`targetCommitish: master`，三件资产 `state: uploaded`，GitHub 服务端 `digest`（SHA256）与本地构建 SHA256 完全一致（exe `dcad6575333cbdae34f21da8418786e1ed1ade105c95a09e9f14f39559f3bf2a`、blockmap `8a5655260f8337a1b74f34343149ed68205eb6a87a05007de134cd4968e1437a`、latest.yml `111ba9e3dac59314e4076d3d4e3dbfd5ddf73aa7ef66e5dbf5de953ed7e251af`）。
+- **自动更新 feed 验证**：`https://github.com/zhtdbobo/chat-in-one/releases/latest/download/latest.yml`（HTTP 200，`version: 2.6.6`）与 `https://gh-proxy.com/https://github.com/zhtdbobo/chat-in-one/releases/latest/download/latest.yml`（HTTP 200，`version: 2.6.6`）均返回新版本清单；用新版 `runUpdateCheckWithFallback` 预检模拟 `currentVersion: '2.6.0'` 用户检查，约 **0.68 秒**在 `proxy` 镜像源检出 `version: '2.6.6'`、`upToDate: false`。
+- **Gitee 镜像**：GitHub 工作流 `sync-to-gitee.yml` 已随 master push 与 release published 自动触发（代码与 tag 镜像由 Action 执行，不传安装包）。
