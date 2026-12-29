@@ -19,6 +19,7 @@ function createWindow() {
     mainWindow = new BrowserWindow({
         width: 1000,
         height: 700,
+        title: 'LightPilot',
         titleBarStyle: 'hidden',
         titleBarOverlay: {
             color: '#ffffff',
@@ -81,7 +82,7 @@ function createWindow() {
 function createTray() {
     if (tray) return;
     tray = new Tray(getTrayIcon());
-    tray.setToolTip('chat-in-one');
+    tray.setToolTip('LightPilot');
 
     const showMainWindow = () => {
         if (!mainWindow || mainWindow.isDestroyed()) return;

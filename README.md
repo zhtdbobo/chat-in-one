@@ -101,7 +101,7 @@ LightPilot 是一款基于 Electron 的本地桌面 AI Agent 工作台，属于 
 
 ### 1. 普通用户：下载安装
 
-1. 前往 [GitHub Releases](https://github.com/zhtdbobo/LightPilot/releases/latest) 下载 `chat-in-one-Setup-<版本>.exe`。
+1. 前往 [GitHub Releases](https://github.com/zhtdbobo/LightPilot/releases/latest) 下载 `LightPilot-Setup-<版本>.exe`。
 2. 双击运行安装（仅安装到当前用户，无需管理员权限；可自选安装目录）。安装包未使用商业 EV 证书签名，若 Windows SmartScreen 提示「未知发布者」，点「更多信息 → 仍要运行」即可。
 3. 后续可在「设置 → 关于 → 检查更新」检查并自动下载更新（镜像源优先，无需本机代理）。
 
@@ -219,7 +219,7 @@ npm start
 进程模型：Electron 主进程 + Preload 桥（`contextIsolation: true`、`sandbox: true`）+ 原生 HTML/CSS/JS 渲染层（无前端框架、无打包器），全部通过 `<script>` 顺序加载并共享全局 `state`。
 
 ```text
-chat-in-one/                 # 仓库目录名可任意（内部包名保持 chat-in-one）
+LightPilot/                  # 克隆目录（npm 内部包名保留 chat-in-one）
 ├─ main.js                   # Electron 主进程入口：窗口/托盘、生命周期、模块装配
 ├─ preload.js                # contextBridge 暴露白名单 window.api 给渲染层
 ├─ index.html                # 主窗口 DOM 骨架与脚本加载顺序
@@ -275,8 +275,8 @@ chat-in-one/                 # 仓库目录名可任意（内部包名保持 cha
 1. **递增版本号**：同步修改 `package.json` 的 `version` 与 `package-lock.json`（`version` 和 `packages[""].version`），确保大于线上最新版。
 2. **跑通全量验证**：运行上表全部 Jest 与 Electron 测试套件，全部通过（exit 0）后再继续。若变更涉及测试契约，同步记录到 `docs/test-change-log-v2.md`。
 3. **打包生成三件产物**：运行 `npm run dist`，确认 `dist/` 下同时存在：
-   - `chat-in-one-Setup-<版本>.exe`（安装包）
-   - `chat-in-one-Setup-<版本>.exe.blockmap`（差量更新块映射）
+   - `LightPilot-Setup-<版本>.exe`（安装包）
+   - `LightPilot-Setup-<版本>.exe.blockmap`（差量更新块映射）
    - `latest.yml`（自动更新清单，核对其中 `version`、`size`、`sha512` 与刚打出的安装包一致）
 4. **提交、打 tag 并推送**：提交发布 commit（如 `chore(release): vX.Y.Z ...`），打轻量 tag `vX.Y.Z`，推送 `master` 与 tag 到 `origin`（仓库地址 `https://github.com/zhtdbobo/LightPilot.git`）。
 5. **创建 GitHub Release**（推荐先 Draft 后正式发布，避免半上传状态触发镜像或更新检查）：
@@ -284,7 +284,7 @@ chat-in-one/                 # 仓库目录名可任意（内部包名保持 cha
    ```powershell
    # gh 需先 gh auth login 具备 repo 权限；必要时先设置 HTTPS_PROXY
    gh release create vX.Y.Z --draft --title "vX.Y.Z" --notes-file docs/release-notes-agent-vX.Y.Z.md
-   gh release upload vX.Y.Z "dist/chat-in-one-Setup-X.Y.Z.exe" "dist/chat-in-one-Setup-X.Y.Z.exe.blockmap" "dist/latest.yml"
+   gh release upload vX.Y.Z "dist/LightPilot-Setup-X.Y.Z.exe" "dist/LightPilot-Setup-X.Y.Z.exe.blockmap" "dist/latest.yml"
    gh release edit vX.Y.Z --draft=false --latest
    ```
 
@@ -296,7 +296,7 @@ chat-in-one/                 # 仓库目录名可任意（内部包名保持 cha
 
 - **用户数据目录**：Windows 下位于 `%APPDATA%\chat-in-one`（对话、设置、`agent-runs` 运行记录、凭据）。默认工作区目录为 `文档\chat-in-one\workspace`（缺失时回退到 userData 下 `workspace`）。
 - **密钥与服务商安全**：API Key 经系统 `safeStorage` 加密落盘；密钥不通过界面明文回传，不使用环境变量后备（`apiKeyEnv` 被拒绝）；错误信息输出前统一脱敏。
-- **命名兼容性说明**：产品展示名与 GitHub 仓库已升级为 **LightPilot**（原 `chat-in-one`）。为保障老用户无缝升级和数据不丢失，安装包名称、可执行文件 `chat-in-one.exe`、`appId`、安装目录、数据目录与默认工作区路径**继续保留 `chat-in-one`**。GitHub 会自动把旧仓库链接（含 Releases 下载链接）重定向到 `zhtdbobo/LightPilot`，老客户端自动更新不受影响。
+- **更名与平滑升级说明**：软件已整体更名为 **LightPilot**——安装包 `LightPilot-Setup-*.exe`、可执行文件 `LightPilot.exe`、默认安装目录 `%LOCALAPPDATA%\Programs\LightPilot`、桌面/开始菜单快捷方式与托盘提示均为 LightPilot。为保证老用户无缝升级，**用户数据目录显式固定沿用 `%APPDATA%\chat-in-one`、默认工作区沿用 `文档\chat-in-one\workspace`**（`main.js` 启动首行固定 `userData`），对话、密钥、技能与运行记录原样继承；NSIS `appId` 保持 `com.chatinone.app` 不变，Windows 安装注册与升级识别连续。GitHub 自动把旧仓库 `zhtdbobo/chat-in-one` 链接重定向到新仓库，老客户端更新源仍可命中新 Release。
 - **旧数据兼容**：`schemaVersion` 保持为 `2`；旧版对话、旧导出 JSON 与旧运行记录均可正常读取续聊（旧对比会话只读展示），缺失运行文件时自动退化为最终文本展示。
 
 ## 许可证与致谢

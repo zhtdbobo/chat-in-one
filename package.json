@@ -58,7 +58,7 @@
   },
   "build": {
     "appId": "com.chatinone.app",
-    "productName": "chat-in-one",
+    "productName": "LightPilot",
     "artifactName": "${productName}-Setup-${version}.${ext}",
     "publish": [
       {
@@ -86,7 +86,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "chat-in-one",
+      "shortcutName": "LightPilot",
       "installerIcon": "src/assets/icon.ico",
       "uninstallerIcon": "src/assets/icon.ico",
       "installerHeaderIcon": "src/assets/icon.ico"
