@@ -11,11 +11,11 @@ let inFlightPublicCheck = null;
 const UPDATE_FEEDS = {
     proxy: {
         provider: 'generic',
-        url: 'https://gh-proxy.com/https://github.com/zhtdbobo/chat-in-one/releases/latest/download'
+        url: 'https://gh-proxy.com/https://github.com/zhtdbobo/LightPilot/releases/latest/download'
     },
     github: {
         provider: 'generic',
-        url: 'https://github.com/zhtdbobo/chat-in-one/releases/latest/download'
+        url: 'https://github.com/zhtdbobo/LightPilot/releases/latest/download'
     }
 };
 

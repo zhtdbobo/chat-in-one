@@ -16,7 +16,7 @@
         base-uri 'none';
         form-action 'self';
     ">
-    <title>chat-in-one</title>
+    <title>LightPilot</title>
 
     <!-- Local Fonts -->
     <link rel="stylesheet" href="src/assets/fonts/inter.css">
@@ -39,7 +39,7 @@
 <body class="light-theme">
     <!-- Custom Drag Region for borderless window -->
     <div class="titlebar-drag-region">
-        <span class="app-title">chat-in-one</span>
+        <span class="app-title">LightPilot</span>
     </div>
 
     <div class="app-container">
@@ -258,6 +258,29 @@
                                     <option value="standard">标准（默认）</option>
                                     <option value="full-auto">全自动</option>
                                 </select>
+                                <button type="button" id="agent-permission-trigger" class="agent-permission-trigger" data-mode="standard"
+                                    aria-haspopup="menu" aria-expanded="false" aria-label="权限档位" title="权限档位">
+                                    <i class="ph ph-shield-check agent-permission-trigger-icon" aria-hidden="true"></i>
+                                    <span id="agent-permission-trigger-label">工作区内修改</span>
+                                    <i class="ph ph-caret-down agent-permission-trigger-caret" aria-hidden="true"></i>
+                                </button>
+                                <div id="agent-permission-menu" class="agent-permission-menu" role="menu" aria-label="权限档位" hidden>
+                                    <button type="button" class="agent-permission-option" role="menuitemradio" data-mode="readonly" aria-checked="false">
+                                        <i class="ph ph-shield agent-permission-option-icon" aria-hidden="true"></i>
+                                        <span class="agent-permission-option-text">仅可查看</span>
+                                        <i class="ph ph-check agent-permission-check" aria-hidden="true" hidden></i>
+                                    </button>
+                                    <button type="button" class="agent-permission-option active" role="menuitemradio" data-mode="standard" aria-checked="true">
+                                        <i class="ph ph-shield-check agent-permission-option-icon" aria-hidden="true"></i>
+                                        <span class="agent-permission-option-text">工作区内修改</span>
+                                        <i class="ph ph-check agent-permission-check" aria-hidden="true"></i>
+                                    </button>
+                                    <button type="button" class="agent-permission-option" role="menuitemradio" data-mode="full-auto" aria-checked="false">
+                                        <i class="ph ph-shield-warning agent-permission-option-icon" aria-hidden="true"></i>
+                                        <span class="agent-permission-option-text">完全权限</span>
+                                        <i class="ph ph-check agent-permission-check" aria-hidden="true" hidden></i>
+                                    </button>
+                                </div>
                             </label>
 
                             <button type="button" id="subagent-quick-toggle" class="subagent-quick-toggle" aria-pressed="false" title="开启/关闭内置子智能体">
@@ -710,12 +733,12 @@
                         </div>
 
                         <div id="tab-about" class="tab-pane">
-                            <div class="settings-section-title">关于 chat-in-one</div>
+                            <div class="settings-section-title">关于 LightPilot</div>
                             <div class="about-content settings-about-content">
                                 <div class="about-logo"><i class="ph ph-robot"></i></div>
-                                <h3 class="about-app-name">chat-in-one</h3>
+                                <h3 class="about-app-name">LightPilot</h3>
                                 <p class="about-version" id="about-version">版本 --</p>
-                                <p class="about-desc">一款基于 Electron 的 AI 对话客户端，支持多模型服务商、MCP 工具与自定义技能。</p>
+                                <p class="about-desc">本地优先的桌面 AI Agent 工作台：多模型接入、工作区工具执行、权限审批、子智能体协作与 MCP 扩展。</p>
                                 <div class="about-update-section">
                                     <button type="button" id="check-update-btn" class="btn btn-ghost about-update-btn">
                                         <i class="ph ph-arrow-clockwise"></i> 检查更新
@@ -726,10 +749,10 @@
                                     </button>
                                 </div>
                                 <div class="about-links">
-                                    <a href="https://github.com/zhtdbobo/chat-in-one" target="_blank" rel="noopener" class="about-link">
+                                    <a href="https://github.com/zhtdbobo/LightPilot" target="_blank" rel="noopener" class="about-link">
                                         <i class="ph ph-github-logo"></i> GitHub
                                     </a>
-                                    <a href="https://github.com/zhtdbobo/chat-in-one/issues" target="_blank" rel="noopener" class="about-link">
+                                    <a href="https://github.com/zhtdbobo/LightPilot/issues" target="_blank" rel="noopener" class="about-link">
                                         <i class="ph ph-chat-circle"></i> 反馈与建议
                                     </a>
                                 </div>

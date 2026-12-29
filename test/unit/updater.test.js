@@ -31,11 +31,11 @@ describe('Updater install safety', () => {
 
         expect(updater.setFeedURL).toHaveBeenCalledWith({
             provider: 'generic',
-            url: 'https://gh-proxy.com/https://github.com/zhtdbobo/chat-in-one/releases/latest/download'
+            url: 'https://gh-proxy.com/https://github.com/zhtdbobo/LightPilot/releases/latest/download'
         });
         expect(UPDATE_FEEDS.github).toEqual({
             provider: 'generic',
-            url: 'https://github.com/zhtdbobo/chat-in-one/releases/latest/download'
+            url: 'https://github.com/zhtdbobo/LightPilot/releases/latest/download'
         });
     });
 
@@ -99,7 +99,7 @@ describe('Updater install safety', () => {
         expect(Date.now() - t0).toBeLessThan(2000);
         expect(result).toMatchObject({ ok: true, source: 'github', version: '9.9.9' });
         expect(calls[0]).toContain('gh-proxy.com/');
-        expect(calls[1]).toContain('https://github.com/zhtdbobo/chat-in-one/releases/latest/download/latest.yml');
+        expect(calls[1]).toContain('https://github.com/zhtdbobo/LightPilot/releases/latest/download/latest.yml');
         expect(updater.setFeedURL).toHaveBeenCalledWith(UPDATE_FEEDS.github);
         // Returned even though downloadPromise never resolves.
         expect(statuses).toContainEqual({ type: 'available', version: '9.9.9' });

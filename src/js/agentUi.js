@@ -766,6 +766,7 @@ const AgentUi = {
         const chatArea = document.querySelector('.chat-area');
         if (!chat) {
             if (banner) banner.hidden = true;
+            if (typeof this.syncPermissionMenuUi === 'function') this.syncPermissionMenuUi();
             return;
         }
         let mode = this.getChatPermissionMode(chat);
@@ -834,6 +835,118 @@ const AgentUi = {
                         ? '全自动：本会话内写文件、改文件、执行命令不再逐次确认（工作区写入沙箱，仅限制工作区写入；读取与网络不受限，不是完整沙箱）；无回滚；切换对话保留本对话档位，重启/重载后失效。'
                         : '标准：读文件、搜索与纯只读命令（查日期、列目录、读文件等）自动执行；写文件、其他命令、MCP 工具会先问你（可选“本次对话不再询问”）。'));
         }
+        this.ensurePermissionMenuUi();
+        this.syncPermissionMenuUi();
+    },
+
+    permissionMenuMeta(mode) {
+        if (mode === 'readonly') return {
+            label: '仅可查看', icon: 'ph-shield',
+            tip: '仅可查看（只读）：只读文件/搜索/抓取工具自动执行，写入与命令直接拒绝'
+        };
+        if (mode === 'full-auto') return {
+            label: '完全权限', icon: 'ph-shield-warning',
+            tip: '完全权限（全自动）：写文件、编辑文件、执行命令不再逐次确认（MCP 默认仍询问）；本会话内有效'
+        };
+        return {
+            label: '工作区内修改', icon: 'ph-shield-check',
+            tip: '工作区内修改（标准）：读文件与纯只读命令自动执行，写入和非只读命令按规则确认'
+        };
+    },
+
+    ensurePermissionMenuUi() {
+        if (this._permissionMenuEventsBound) return;
+        const control = document.getElementById('agent-permission-control');
+        const trigger = document.getElementById('agent-permission-trigger');
+        const menu = document.getElementById('agent-permission-menu');
+        const select = document.getElementById('agent-permission-mode');
+        if (!control || !trigger || !menu || !select) return;
+        this._permissionMenuEventsBound = true;
+
+        trigger.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            this.setPermissionMenuOpen(menu.hidden);
+        });
+        menu.addEventListener('click', event => {
+            const opt = event.target && event.target.closest ? event.target.closest('.agent-permission-option') : null;
+            if (!opt) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (opt.disabled) return;
+            const mode = opt.dataset.mode;
+            this.setPermissionMenuOpen(false);
+            const sel = document.getElementById('agent-permission-mode');
+            if (sel) {
+                sel.value = mode;
+                sel.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            this.syncPermissionMenuUi();
+            setTimeout(() => this.syncPermissionMenuUi(), 0);
+        });
+        document.addEventListener('click', event => {
+            if (menu.hidden) return;
+            if (!control.contains(event.target)) this.setPermissionMenuOpen(false);
+        });
+        document.addEventListener('keydown', event => {
+            if (event.key !== 'Escape' || menu.hidden) return;
+            event.preventDefault();
+            event.stopPropagation();
+            this.setPermissionMenuOpen(false);
+        }, true);
+        // Sync pill after programmatic select changes as well (tests/restore paths).
+        select.addEventListener('change', () => {
+            setTimeout(() => this.syncPermissionMenuUi(), 0);
+        });
+    },
+
+    setPermissionMenuOpen(open) {
+        const menu = document.getElementById('agent-permission-menu');
+        const trigger = document.getElementById('agent-permission-trigger');
+        if (!menu || !trigger) return;
+        this.ensurePermissionMenuUi();
+        if (open) this.syncPermissionMenuUi();
+        menu.hidden = !open;
+        trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+        const caret = trigger.querySelector('.agent-permission-trigger-caret');
+        if (caret) caret.className = 'ph ' + (open ? 'ph-caret-up' : 'ph-caret-down') + ' agent-permission-trigger-caret';
+    },
+
+    syncPermissionMenuUi() {
+        const control = document.getElementById('agent-permission-control');
+        const trigger = document.getElementById('agent-permission-trigger');
+        const menu = document.getElementById('agent-permission-menu');
+        const select = document.getElementById('agent-permission-mode');
+        if (!trigger || !menu || !select) return;
+        this.ensurePermissionMenuUi();
+        const chat = typeof this.currentChat === 'function' ? this.currentChat() : null;
+        const rawMode = chat ? this.getChatPermissionMode(chat) : (select.value || 'standard');
+        const mode = rawMode === 'readonly' || rawMode === 'full-auto' ? rawMode : 'standard';
+        const meta = this.permissionMenuMeta(mode);
+        const labelEl = document.getElementById('agent-permission-trigger-label');
+        if (labelEl) labelEl.textContent = meta.label;
+        const icon = trigger.querySelector('.agent-permission-trigger-icon');
+        if (icon) icon.className = 'ph ' + meta.icon + ' agent-permission-trigger-icon';
+        trigger.dataset.mode = mode;
+        trigger.title = meta.tip;
+        if (control && control.hidden && !menu.hidden) {
+            menu.hidden = true;
+            trigger.setAttribute('aria-expanded', 'false');
+        }
+        menu.querySelectorAll('.agent-permission-option').forEach(opt => {
+            const optMode = opt.dataset.mode;
+            const active = optMode === mode;
+            opt.classList.toggle('active', active);
+            opt.setAttribute('aria-checked', active ? 'true' : 'false');
+            const check = opt.querySelector('.agent-permission-check');
+            if (check) check.hidden = !active;
+            const optionEl = select.querySelector('option[value="' + optMode + '"]');
+            const disabled = !!(optionEl && optionEl.disabled);
+            opt.disabled = disabled;
+            opt.classList.toggle('disabled', disabled);
+            opt.title = optMode === 'readonly' ? this.permissionMenuMeta('readonly').tip
+                : (optMode === 'full-auto' ? (optionEl ? optionEl.textContent : '') : (optionEl ? optionEl.textContent : ''));
+        });
     },
 
     onPermissionSelectChange(value) {
