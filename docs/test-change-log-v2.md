@@ -754,3 +754,17 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
 - `test/electron/agent-only.cjs`：MCP 第 6/7 段由「按对话选择器勾选/计数/Esc」改为「顶栏选择器 DOM 不存在 + `getEnabledMcpServerIds()` 全局列表随启用/禁用/重启用正确变化 + 禁用/删除仍清理旧引用」；`v21:sidebar-grouping-and-order` 的 `hasAddBtn` 改为断言顶部按钮存在且底部行不存在。计数仍为 27 checks。
 - `test/electron/agent-external.cjs`：外部模式下 `mcpHidden` 断言改为选择器 DOM 不存在（`!mcp` 即 true）。计数仍为 13 checks。
 - 新增：`test/unit/agency-agents.test.js`（角色目录/ZIP 安全/更新缓存与加速源回退生命周期）、`test/unit/external-auto-detect.test.js`（本机自动检测、版本基线、无路径泄露投影）、`test/electron/agency-agents-smoke.cjs`（`npm run test:agency`，10 checks 真实 Electron E2E）；`test/unit/renderer-regressions.test.js` 增补全局 MCP 请求参数用例、`test/unit/agent-tools.test.js` 增补 fake-ip 代理回退与 SSRF 安全边界用例、`test/unit/agent-v2.3-security-fixes.test.js` 增补 asar 解包与 GBK 解码回归用例。
+
+## v2.6.3 审批体验调整（对标 DSH/Codex 均衡方案）测试变更台账
+- 背景：用户反馈「查看日期、截屏等操作频繁弹窗」。调整后默认 `standard` 档下纯只读命令（保守白名单 + 拒绝管道/重定向/分号/$ 等拼接）自动执行并写 `auto_readonly` 审计记录；审批卡片（内置 Agent 且非外部引擎）新增「本次对话不再询问」按钮，通过 `agent-approval-response` 的附加布尔字段 `remember: true` 触发（`decision` 仍严格为 `allow_once`/`deny`，`allow_session` 依然非法）；主进程新增按 `chatId` 隔离的内存 `approvalMemory`，窗口重载/切换权限档删除对话/重启后清空，且永不绕过 `readonly` 拒绝分支。
+- 改写用例 1：`test/unit/renderer-regressions.test.js` 原「PB-B1 … switching chats clears the old grant」改写为「PB-B1 (v2.6.3) … switching chats keeps each chat own grade」——`switchChat` 不再清空原对话的 `permissionMode` / 主进程授权，改为断言「按对话各自保留、其它对话仍为 standard、无全局回退」。`save-chats` 不落盘 `permissionMode` 的安全契约保持不变（`agent-phase-b-security.test.js` 原断言不动）。
+- 改写用例 2：`test/electron/agent-only.cjs` 第 10b 项（`permission:full-auto-workspace-scoped-and-switch-clears`）中「切换对话清除 grant」断言改写为「切换对话原对话保留 full-auto、其它对话仍为 standard、切回原对话仍有效」，断言后清理主进程与本地状态；跨工作区降级断言完全未变。检查总数仍为 27。
+- 新增测试：`test/unit/approval-memory.test.js` 覆盖只读命令白名单正/反例、会话审批记忆按 chatId 隔离与清理、broker `remember` 参数校验与 `allow_session` 拒绝、以及真实 `handleAgentRequest` 下「写文件 allow+remember 一次后第二次不再弹窗且落盘」「`Get-Date` 标准档零审批直接完成」。
+
+## v2.6.6 主循环默认不限步数（对齐 DSH/Codex）测试变更台账
+- 产品调整：`settings.agent.maxSteps` 默认由 `20` 改为 `0`（0 = 不限步数），可配置范围由 `1–50` 改为 `0–500`（设置页文案同步说明 0 = 不限；`loop.js` `clampMaxSteps` 支持 0，循环条件 `maxSteps <= 0 || step <= maxSteps`，有限上限才在 `step === maxSteps` 处跳过工具）。子 Agent 的 `subagentMaxSteps`（默认 12）独立配额不变；父 `maxSteps=0` 时共享预算池 `limits.steps` 设为 `null`（池步数不封顶，子 Agent 自身循环仍按 `subagentMaxSteps` 收口）。渲染层状态栏在无上限时只显示 `步骤 N`（不再拼 `/20`）。`run-header.maxSteps` 保留 `0`（`session.js` 不再用 `|| 20` 吞掉 0）。
+- 改写旧用例（共 3 个测试文件的范围断言）：
+  - `test/unit/agent-m1-acceptance.test.js`：迁移默认值断言 `maxSteps: 20` 改为 `maxSteps: 0`，范围断言改为 `0..500`。
+  - `test/unit/agent-m2-acceptance.test.js`：`save-settings` 超上限输入 `999` 期望由 `50` 改为 `500`；`0` 期望由 `1` 改为 `0`（合法不限）；非数字 `'many'` 回退期望由 `20` 改为 `0`。主进程独占字段拒绝改写断言未变。
+  - `test/unit/agent-m3-acceptance.test.js`：`500` 期望改为 `500`；`0` 及二次读取期望由 `1` 改为 `0`。
+- 新增测试：`test/unit/unlimited-max-steps.test.js`（2 条真实主循环集成测试：`maxSteps=0` 连续 25 次工具调用、第 26 次模型调用正常产出最终文本、零 `max_steps` 通知；显式 `maxSteps=3` 仍在第 3 步以 `max_steps` 终态触发上限并记录 `notice`）。

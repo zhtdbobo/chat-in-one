@@ -404,12 +404,14 @@ const AgentUi = {
         }
         if (list) {
             list.addEventListener('click', event => {
-                const button = event.target?.closest?.('.agent-approval-allow, .agent-approval-deny');
+                const button = event.target?.closest?.('.agent-approval-allow, .agent-approval-deny, .agent-approval-remember');
                 if (!button || button.disabled) return;
                 const itemEl = button.closest('.agent-approval-item');
                 const approvalId = itemEl?.dataset?.approvalId;
                 const decision = button.dataset.decision;
-                if (approvalId && (decision === 'allow_once' || decision === 'deny')) {
+                if (approvalId && button.dataset.remember === 'true') {
+                    void this.submitApproval(approvalId, 'allow_once', button, undefined, true);
+                } else if (approvalId && (decision === 'allow_once' || decision === 'deny')) {
                     void this.submitApproval(approvalId, decision, button);
                 }
             });
@@ -529,8 +531,9 @@ const AgentUi = {
         if (!node) return false;
         const agent = request.agentState || {};
         const isExternal = !!(agent.backend && agent.backend !== 'builtin');
-        const maxSteps = Math.max(1, Number(agent.maxSteps) || 20);
-        const step = Math.min(Math.max(1, Number(agent.currentStep) || 1), maxSteps);
+        const rawMaxSteps = Number(agent.maxSteps);
+        const maxSteps = Number.isFinite(rawMaxSteps) && rawMaxSteps > 0 ? Math.max(1, rawMaxSteps) : 0;
+        const step = maxSteps > 0 ? Math.min(Math.max(1, Number(agent.currentStep) || 1), maxSteps) : Math.max(1, Number(agent.currentStep) || 1);
         const elapsed = Math.max(0, Date.now() - Number(request.startedAt || Date.now()));
         const idle = Math.max(0, Date.now() - Number(request.lastActivityAt || Date.now()));
         const first = request.firstTokenLatency == null
@@ -586,7 +589,8 @@ const AgentUi = {
         }
         const externalLabel = (typeof externalBackendName === 'function' && request.agentState && request.agentState.backend)
             ? externalBackendName(request.agentState.backend) : 'Codex';
-        const phaseText = isExternal ? (externalLabel + ' · ' + (phaseCore || '正在执行')) : ('步骤 ' + step + '/' + maxSteps + ' · ' + phaseCore);
+        const stepLabel = maxSteps > 0 ? '步骤 ' + step + '/' + maxSteps : '步骤 ' + step;
+        const phaseText = isExternal ? (externalLabel + ' · ' + (phaseCore || '正在执行')) : (stepLabel + ' · ' + phaseCore);
         const contextText = isExternal ? '' : agentUiContextStatusText(agent.contextBudget);
         const received = (request.content && request.content.length ? request.content.length : 0) +
             (request.reasoning && request.reasoning.length ? request.reasoning.length : 0);
@@ -827,8 +831,8 @@ const AgentUi = {
                 : (mode === 'readonly'
                     ? '只读：只读工具（读文件、列目录、搜索、抓网页）自动执行；写文件、执行命令直接拒绝，不弹审批。'
                     : (mode === 'full-auto'
-                        ? '全自动：本会话内写文件、改文件、执行命令不再逐次确认（工作区写入沙箱，仅限制工作区写入；读取与网络不受限，不是完整沙箱）；无回滚；仅本会话有效。'
-                        : '标准：读文件、搜索自动执行；写文件、执行命令、MCP 工具每次都会先问你。'));
+                        ? '全自动：本会话内写文件、改文件、执行命令不再逐次确认（工作区写入沙箱，仅限制工作区写入；读取与网络不受限，不是完整沙箱）；无回滚；切换对话保留本对话档位，重启/重载后失效。'
+                        : '标准：读文件、搜索与纯只读命令（查日期、列目录、读文件等）自动执行；写文件、其他命令、MCP 工具会先问你（可选“本次对话不再询问”）。'));
         }
     },
 
@@ -1168,6 +1172,7 @@ const AgentUi = {
         const summary = LLM_ERROR_COPY[code] || (errorText ? '请求失败：' + String(errorText).slice(0, 300) : '请求失败。');
         const card = agentUiEl('div', 'message-error agent-error-card');
         card.dataset.code = code;
+        card.dataset.errorMessage = String(errorText || '').slice(0, 500);
         if (requestId) card.dataset.requestId = requestId;
         const title = agentUiEl('div', 'agent-error-summary', summary);
         card.appendChild(title);
@@ -1210,6 +1215,7 @@ const AgentUi = {
             ? '<div class="agent-error-detail">' + escape(String(errorText).slice(0, 500)) + '</div>' : '';
         const diagnosticsText = this.buildDiagnosticsText(diagnostics, errorText);
         return '<div class="message-error agent-error-card" data-code="' + escape(code) + '"'
+            + ' data-error-message="' + escape(String(errorText || '').slice(0, 500)) + '"'
             + (requestId ? ' data-request-id="' + escape(requestId) + '"' : '')
             + ' data-diagnostics="' + escape(diagnosticsText) + '">'
             + '<div class="agent-error-summary">' + escape(summary) + '</div>'
@@ -2396,8 +2402,10 @@ const AgentUi = {
         } else if (agent.paused) liveText = '任务已暂停，等待你的决定。';
         else if (agent.approvals && Object.keys(agent.approvals).length) liveText = '等待你的确认。';
         else {
-            const step = Math.min(Number(agent.currentStep) || 1, Number(agent.maxSteps) || 20);
-            liveText = '步骤 ' + step + '/' + (Number(agent.maxSteps) || 20);
+            const rawMax = Number(agent.maxSteps);
+            const hasCap = Number.isFinite(rawMax) && rawMax > 0;
+            const step = hasCap ? Math.min(Number(agent.currentStep) || 1, rawMax) : (Number(agent.currentStep) || 1);
+            liveText = hasCap ? ('步骤 ' + step + '/' + rawMax) : ('步骤 ' + step);
         }
         if (liveText !== ui.lastLiveText) {
             ui.lastLiveText = liveText;
@@ -2543,8 +2551,11 @@ const AgentUi = {
                 if (!ui.thinkingLong) {
                     ui.thinkingHost.textContent = '';
                     const details = agentUiEl('details', 'thinking-block');
-                    details.open = true;
-                    details.appendChild(agentUiEl('summary', '', '思考过程'));
+                    details.open = false;
+                    const summaryEl = agentUiEl('summary', '', '');
+                    summaryEl.appendChild(agentUiEl('span', 'thinking-title', '思考过程'));
+                    summaryEl.appendChild(agentUiEl('span', 'thinking-preview', reasoning.replace(/\s+/g, ' ').trim().slice(0, 60)));
+                    details.appendChild(summaryEl);
                     if (typeof createLongTextView === 'function') {
                         const view = createLongTextView(request.reasoning, true);
                         details.appendChild(view.element);
@@ -2572,8 +2583,11 @@ const AgentUi = {
                     ui.thinkingText = reasoning;
                     ui.thinkingHost.textContent = '';
                     const details = agentUiEl('details', 'thinking-block');
-                    details.open = true;
-                    details.appendChild(agentUiEl('summary', '', '思考过程'));
+                    details.open = false;
+                    const summaryEl2 = agentUiEl('summary', '', '');
+                    summaryEl2.appendChild(agentUiEl('span', 'thinking-title', '思考过程'));
+                    summaryEl2.appendChild(agentUiEl('span', 'thinking-preview', reasoning.replace(/\s+/g, ' ').trim().slice(0, 60)));
+                    details.appendChild(summaryEl2);
                     const content = agentUiEl('div', 'thinking-content markdown-body');
                     if (typeof renderMarkdownSafe === 'function') content.innerHTML = renderMarkdownSafe(reasoning);
                     else content.textContent = reasoning;
@@ -2815,7 +2829,7 @@ const AgentUi = {
         }
         const answerText = this.getAnswerText(scroll);
         const errorEl = Array.from(scroll.children).find(el => el.classList.contains('message-error'));
-        const errorText = errorEl ? String(errorEl.textContent || '').replace(/^❌\s*/, '').trim() : '';
+        const errorText = errorEl ? String(errorEl.dataset.errorMessage || (errorEl.querySelector('.agent-error-summary') || {}).textContent || '').replace(/^❌\s*/, '').replace(/^请求失败：/, '').trim() : '';
         // The Agent status row below replaces these generic chat.js notices for
         // terminal Agent states; avoid showing the same message twice.
         if (runStatus === 'error' && errorEl) errorEl.remove();
@@ -2843,9 +2857,11 @@ const AgentUi = {
         const hasTodos = !!(agent.todos && typeof agent.todos === 'object' && Array.isArray(agent.todos.items) && agent.todos.items.length);
         const historySubagents = Array.isArray(agent.subagents) ? agent.subagents.filter(item => item && typeof item === 'object' && item.subagentId) : [];
         const hasSubagents = historySubagents.length > 0;
+        let processBodyForRecord = null;
         if (visibleSteps.length || hasTodos || hasSubagents) {
             const toolCount = visibleSteps.reduce((count, step) => count + (Array.isArray(step.toolCalls) ? step.toolCalls.length : 0), 0);
             const shell = this.createProcessShell();
+            processBodyForRecord = shell.body;
             const details = shell.details;
             details.classList.add('agent-steps-block');
             shell.summary.classList.add('agent-steps-summary');
@@ -2919,13 +2935,20 @@ const AgentUi = {
         // on first open, so history rendering stays light.
         const recordRunId = agent.runId || wrapper.dataset.runId || null;
         if (recordRunId) {
-            const already = Array.from(scroll.children).some(el =>
-                el.classList.contains('agent-run-record') && String(el.dataset.runId || '') === String(recordRunId));
+            // Avoid duplicate run-record (search descendants too since nested in process body).
+            const candidateEls = (processBodyForRecord ? Array.from(processBodyForRecord.children || []) : [])
+                .concat(Array.from(scroll.children || []));
+            const already = candidateEls.some(el => el && el.classList && el.classList.contains('agent-run-record')
+                && String(el.dataset.scope || '') !== 'subagent' && String(el.dataset.runId || '') === String(recordRunId));
             if (!already) {
-                scroll.appendChild(this.createRunRecordElement(recordRunId, {
-                    meta: this.describeRunRecordMeta(agent),
-                    status: runStatus
-                }));
+                const nested = !!processBodyForRecord;
+                const recordEl = this.createRunRecordElement(recordRunId, {
+                    meta: nested ? '完整记录与诊断' : this.describeRunRecordMeta(agent),
+                    status: runStatus,
+                    compact: nested
+                });
+                // Mount inside the process body so 执行过程 / 运行记录 are ONE compact section.
+                (processBodyForRecord || scroll).appendChild(recordEl);
             }
         }
     },
@@ -3351,7 +3374,7 @@ const AgentUi = {
     },
 
     createRunRecordElement(runId, options = {}) {
-        const details = agentUiEl('details', 'agent-run-record');
+        const details = agentUiEl('details', options.compact ? 'agent-run-record agent-run-record-compact' : 'agent-run-record');
         details.dataset.runId = String(runId || '');
         details.dataset.loaded = 'false';
         details.dataset.loading = 'false';
@@ -3362,8 +3385,8 @@ const AgentUi = {
         if (options.status) details.dataset.status = String(options.status);
         const summary = agentUiEl('summary', 'agent-run-record-head');
         summary.appendChild(agentUiIcon('ph-caret-right', 'agent-process-caret agent-run-record-caret'));
-        summary.appendChild(agentUiEl('span', 'agent-run-record-title', '运行记录'));
-        summary.appendChild(agentUiEl('span', 'agent-run-record-meta', options.meta || '点击查看完整步骤与工具结果'));
+        summary.appendChild(agentUiEl('span', 'agent-run-record-title', options.compact ? '运行详情' : '运行记录'));
+        summary.appendChild(agentUiEl('span', 'agent-run-record-meta', options.meta || (options.compact ? '完整记录与诊断' : '点击查看完整步骤与工具结果')));
         const body = agentUiEl('div', 'agent-run-record-body');
         const loading = agentUiEl('p', 'agent-run-record-loading', '正在读取运行记录…');
         loading.setAttribute('role', 'status');
@@ -4911,7 +4934,16 @@ const AgentUi = {
         denyBtn.dataset.decision = 'deny';
         denyBtn.title = '拒绝：不执行此操作，任务继续';
         actions.appendChild(denyBtn);
+        let rememberBtn = null;
         let allowBtn = null;
+        if (view.valid && !view.isExternal) {
+            rememberBtn = agentUiEl('button', 'btn btn-ghost agent-approval-remember', '本次对话不再询问');
+            rememberBtn.type = 'button';
+            rememberBtn.dataset.action = 'remember_session';
+            rememberBtn.dataset.remember = 'true';
+            rememberBtn.title = '允许本次，并在本次应用运行期间对本对话的「' + (view.tool || '此') + '」工具不再重复弹窗（不跨对话共享，重启/重载或删除对话后恢复询问）';
+            actions.appendChild(rememberBtn);
+        }
         if (view.valid) {
             allowBtn = agentUiEl('button', 'btn btn-primary agent-approval-allow', '允许一次');
             allowBtn.type = 'button';
@@ -4932,7 +4964,7 @@ const AgentUi = {
         feedbackWrap.append(feedbackSummary, feedbackInput);
         item.appendChild(feedbackWrap);
 
-        return { element: item, view, denyBtn, allowBtn, errorEl, invalidEl: invalid, submitting: false, feedbackInput };
+        return { element: item, view, denyBtn, rememberBtn, allowBtn, errorEl, invalidEl: invalid, submitting: false, feedbackInput };
     },
 
     addApprovalItem(request, agent, approval) {
@@ -5157,6 +5189,10 @@ const AgentUi = {
             item.allowBtn.disabled = false;
             item.allowBtn.textContent = '允许一次';
         }
+        if (item.rememberBtn) {
+            item.rememberBtn.disabled = false;
+            item.rememberBtn.textContent = '本次对话不再询问';
+        }
     },
 
     isStaleApprovalResult(result) {
@@ -5166,7 +5202,7 @@ const AgentUi = {
         return code === 'stale' || /失效|不存在/.test(message);
     },
 
-    async submitApproval(approvalId, decision, button, feedback) {
+    async submitApproval(approvalId, decision, button, feedback, remember = false) {
         const item = this._approvalItems.get(approvalId);
         if (!item || item.submitting) return;
         if (decision !== 'allow_once' && decision !== 'deny') return;
@@ -5185,6 +5221,7 @@ const AgentUi = {
         item.errorEl.hidden = true;
         item.errorEl.textContent = '';
         if (item.allowBtn) item.allowBtn.disabled = true;
+        if (item.rememberBtn) item.rememberBtn.disabled = true;
         if (item.denyBtn) item.denyBtn.disabled = true;
         const clicked = button || (decision === 'allow_once' ? item.allowBtn : item.denyBtn);
         const originalLabel = clicked ? clicked.textContent : '';
@@ -5199,6 +5236,7 @@ const AgentUi = {
                 decision
             };
             if (feedbackValue) approvalPayload.feedback = feedbackValue;
+            if (remember && decision === 'allow_once') approvalPayload.remember = true;
             const result = await window.api.respondAgentApproval(approvalPayload);
             if (!this._approvalItems.has(approvalId)) return; // already removed by resolved event
             if (result === true || (result && result.ok === true)) {

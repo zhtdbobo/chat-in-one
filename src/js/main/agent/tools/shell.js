@@ -540,6 +540,59 @@ function createCommandTool() {
     };
 }
 
+// Conservative allowlist for pure read-only shell commands that may run without
+// an approval popup in standard/full-auto modes. Rejects pipes, redirections,
+// command chaining, variable/script-block expansion and subshells outright so
+// whitelisted read-only commands cannot be chained into writes or execution.
+const READONLY_ALWAYS_CMDS = new Set([
+    'get-date', 'get-location', 'pwd', 'get-process', 'get-service', 'get-command',
+    'whoami', 'hostname', 'ver', 'getmac', 'systeminfo',
+    'get-childitem', 'dir', 'ls', 'get-content', 'type', 'cat',
+    'get-item', 'gi', 'test-path', 'resolve-path',
+    'findstr', 'select-string', 'sls', 'find'
+]);
+const READONLY_GIT_SUBCMDS = new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'describe']);
+
+function isReadonlySafeCommand(command) {
+    const raw = typeof command === 'string' ? command : '';
+    if (!raw || raw.length > 2000 || raw.trim().length === 0) return false;
+    // Shell operators, redirections, substitution, escaping and grouping chars.
+    if (/[&|;<>$`%{}()\r\n\0#]/.test(raw)) return false;
+    const tokens = [];
+    const re = /"([^"]*)"|'([^']*)'|([^\s"']+)/g;
+    let m;
+    while ((m = re.exec(raw)) !== null) tokens.push(m[1] !== undefined ? m[1] : (m[2] !== undefined ? m[2] : m[3]));
+    if (!tokens.length) return false;
+    const head = String(tokens[0]).replace(/^.*[\\/]/, '').replace(/\.exe$/i, '').toLowerCase();
+    const rest = tokens.slice(1);
+    if (READONLY_ALWAYS_CMDS.has(head)) {
+        // get-content/type/cat with -Path etc. are read-only once pipes/redirects are banned.
+        if (head === 'type' || head === 'cat') return rest.length > 0;
+        return true;
+    }
+    if (head === 'date') {
+        return rest.length === 1 && rest[0].toLowerCase() === '/t';
+    }
+    if (head === 'ipconfig') {
+        return rest.length === 0 || rest.every(a => a.toLowerCase() === '/all');
+    }
+    if (head === 'git') {
+        const args = rest.slice();
+        const cleanArgs = [];
+        for (let i = 0; i < args.length; i++) {
+            const a = args[i];
+            if (a === '-C') { i++; continue; } // skip -C <dir> cwd selector
+            if (a === '--no-pager' || a === '--paginate') continue;
+            cleanArgs.push(a);
+        }
+        if (!cleanArgs.length) return false;
+        if (cleanArgs.some(a => /^-c$|--exec|^--output/i.test(a))) return false;
+        const sub = String(cleanArgs[0]).toLowerCase();
+        return READONLY_GIT_SUBCMDS.has(sub);
+    }
+    return false;
+}
+
 module.exports = {
     COMMAND_MAX_BYTES,
     DEFAULT_TIMEOUT_MS,
@@ -555,6 +608,7 @@ module.exports = {
     createCommandActions,
     COMMAND_RISK_RULES,
     classifyCommandRisk,
+    isReadonlySafeCommand,
     prepareCommand,
     executeCommand,
     createCommandTool

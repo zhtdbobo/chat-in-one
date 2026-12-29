@@ -86,7 +86,7 @@ function renderActiveRequest(request) {
             request.longViews = [];
             if (request.enableThinking !== false && state.settings.enableThinking !== false) {
                 const details = document.createElement('details'); details.className = 'thinking-block';
-                const summary = document.createElement('summary'); summary.textContent = '思考过程'; details.append(summary);
+                details.open = false; const summary = document.createElement('summary'); summary.innerHTML = '<span class="thinking-title">思考过程</span><span class="thinking-preview">' + String(request.reasoning.text() || '').replace(/\s+/g, ' ').trim().slice(0, 60).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])) + '</span>'; details.append(summary);
                 const view = createLongTextView(request.reasoning, true); details.append(view.element); scroll.append(details);
                 request.longViews.push({ view, container: details, buffer: request.reasoning });
             }
@@ -98,7 +98,7 @@ function renderActiveRequest(request) {
     } else {
         div.dataset.raw = request.content.text(); div.dataset.reasoning = request.reasoning.text();
         let html = '';
-        if (request.reasoning.length && request.enableThinking !== false && state.settings.enableThinking !== false) html += '<details class="thinking-block" open><summary>思考过程</summary><div class="thinking-content markdown-body">' + renderMarkdownSafe(div.dataset.reasoning) + '</div></details>';
+        if (request.reasoning.length && request.enableThinking !== false && state.settings.enableThinking !== false) html += '<details class="thinking-block"><summary><span class="thinking-title">思考过程</span><span class="thinking-preview">' + escapeHtml(String(div.dataset.reasoning || '').replace(/\s+/g, ' ').trim().slice(0, 60)) + '</span></summary><div class="thinking-content markdown-body">' + renderMarkdownSafe(div.dataset.reasoning) + '</div></details>';
         if (request.content.length) html += '<div class="markdown-body">' + renderMarkdownSafe(div.dataset.raw) + '</div>';
         scroll.innerHTML = html || '<div class="tool-status">' + request.phase + '...</div>';
     }
@@ -164,6 +164,9 @@ function finishChatRequest(data) {
     const replacement = renderMessageItem('assistant', message.content, message);
     request.element.replaceWith(replacement); request.element = replacement;
     if (chat) { chat.messages.push(message); saveChats(); }
+    if (typeof window !== 'undefined' && typeof window.updateSessionStatsBar === 'function') {
+        try { window.updateSessionStatsBar(); } catch (_) {}
+    }
     delete state.activeRequests[data.requestId]; updateRequestControls();
     if (typeof Agent !== 'undefined' && typeof Agent.onRequestFinished === 'function') {
         try { Agent.onRequestFinished(request, message, data); } catch (error) { console.error('Agent.onRequestFinished failed:', error); }

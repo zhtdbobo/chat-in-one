@@ -516,26 +516,85 @@ async function handleExternalAgentRequest(event, requestData = {}) {
             });
             // Start the single ACP step (the adapter emits agent-step-start /
             // step-start; updates may be sparse so the step exists for the prompt).
+            // Use DSH's configured model (or its logged-in account model) rather
+            // than blindly accepting the ACP bundle's hardcoded official default.
+            const acpModelSelect = require('./acpModelSelect');
+            let sessionConfigOptions = (sessionResult && Array.isArray(sessionResult.configOptions)) ? sessionResult.configOptions : null;
+            let triedValues = [];
+            let appliedModel = null;
+            const applyModelOption = async option => {
+                if (!option || triedValues.includes(option.value)) return false;
+                triedValues.push(option.value);
+                try {
+                    const res = await server.client.request('session/set_config_option', {
+                        sessionId: threadId, configId: option.configId || 'model', value: option.value
+                    }, 10000);
+                    if (res && Array.isArray(res.configOptions)) sessionConfigOptions = res.configOptions;
+                    appliedModel = option.name;
+                    return true;
+                } catch (_) { return false; }
+            };
+            try {
+                let dshDefault = null;
+                const os = require('node:os');
+                const pathMod = require('node:path');
+                for (const prof of ['desktop', 'acp']) {
+                    try {
+                        const p = pathMod.join(os.homedir(), '.dsh', 'profiles', prof, 'cordis.patch.yml');
+                        if (require('node:fs').existsSync(p)) {
+                            dshDefault = acpModelSelect.parseDefaultModelFromPatchText(require('node:fs').readFileSync(p, 'utf8'));
+                            if (dshDefault) break;
+                        }
+                    } catch (_) {}
+                }
+                const initial = acpModelSelect.chooseInitialAcpModel(sessionConfigOptions, dshDefault);
+                if (initial && await applyModelOption(initial)) {
+                    emitNotice('dsh_model_selected', 'DSH 使用模型：' + initial.name, 'info');
+                }
+            } catch (_) { /* keep default route if model config unsupported */ }
+
             acpAdapter.startStep();
 
             throwIfAborted();
             turnStarted = true;
             let promptResult = null;
             let promptError = null;
-            const promptPromise = server.prompt({ sessionId: threadId, prompt: [{ type: 'text', text: userText }] })
-                .then(result => { promptResult = result; acpAdapter.handlePromptResult(result); if (wakeWait) wakeWait(); })
-                .catch(error => { promptError = error; if (wakeWait) wakeWait(); });
-            // Wait for prompt settle, process exit, or cancel.
-            await new Promise(resolve => {
-                if (promptResult || promptError || controller.signal.aborted) { resolve(); return; }
-                let settled = false;
-                const finish = () => { if (settled) return; settled = true; wakeWait = null; resolve(); };
-                wakeWait = finish;
-                controller.signal.addEventListener('abort', finish, { once: true });
-                server.host.exited.then(finish).catch(finish);
-            });
-            clearIdleTimer();
-            emitter.flush();
+            let promptPromise = Promise.resolve();
+            const runPromptOnce = async () => {
+                promptResult = null;
+                promptError = null;
+                promptPromise = server.prompt({ sessionId: threadId, prompt: [{ type: 'text', text: userText }] })
+                    .then(result => { promptResult = result; acpAdapter.handlePromptResult(result); if (wakeWait) wakeWait(); })
+                    .catch(error => { promptError = error; if (wakeWait) wakeWait(); });
+                await new Promise(resolve => {
+                    if (promptResult || promptError || controller.signal.aborted) { resolve(); return; }
+                    let settled = false;
+                    const finish = () => { if (settled) return; settled = true; wakeWait = null; resolve(); };
+                    wakeWait = finish;
+                    controller.signal.addEventListener('abort', finish, { once: true });
+                    server.host.exited.then(finish).catch(finish);
+                });
+                clearIdleTimer();
+                emitter.flush();
+                promptPromise.catch(() => {});
+            };
+            await runPromptOnce();
+            // If default official API route lacked an API key (and no partial text
+            // was emitted yet), retry once with another available DSH model option.
+            if (promptError && !controller.signal.aborted && acpModelSelect.isMissingApiKeyError(promptError)
+                && !(acpAdapter.state && acpAdapter.state.assistantText)) {
+                const candidates = acpModelSelect.buildModelRetryCandidates(sessionConfigOptions, [...triedValues, modelPlanCurrent(sessionConfigOptions)]);
+                for (const cand of candidates) {
+                    if (controller.signal.aborted || !(await applyModelOption(cand))) continue;
+                    emitNotice('dsh_model_fallback', '当前模型缺少 API Key，已切换为 DSH 可用模型「' + cand.name + '」重试', 'info');
+                    await runPromptOnce();
+                    if (!promptError) break;
+                }
+            }
+            function modelPlanCurrent(opts) {
+                const m = acpModelSelect.flattenAcpModelOptions(opts);
+                return m ? m.currentValue : '';
+            }
             // Prevent unhandled rejection when the prompt settles after cancel.
             promptPromise.catch(() => {});
 
@@ -555,7 +614,10 @@ async function handleExternalAgentRequest(event, requestData = {}) {
             } else if (promptError) {
                 acpAdapter.emitStepEnd('error');
                 acpAdapter.ensureAssistantRecord();
-                emitTerminalError(promptError.code || 'external_turn_failed', promptError.message || '外部引擎执行失败');
+                const rpcDetail = promptError.rpcMessage ? String(promptError.rpcMessage).slice(0, 600) : (promptError.message || '外部引擎执行失败');
+                const withRpcCode = promptError.rpcCode !== undefined && promptError.rpcCode !== null
+                    ? rpcDetail + '（RPC ' + String(promptError.rpcCode) + '）' : rpcDetail;
+                emitTerminalError(promptError.code || 'external_turn_failed', withRpcCode);
             } else if (!promptResult) {
                 // Process exited (or the transport closed) before the prompt
                 // resolved: the turn never produced a stop reason.

@@ -29,14 +29,17 @@ function positiveInt(value, fallback) {
 
 function createBudgetPool(options = {}) {
     const rootRunId = typeof options.rootRunId === 'string' && options.rootRunId ? options.rootRunId : 'root';
-    const parentMaxSteps = positiveInt(options.maxSteps, 20);
+    const parentUnlimitedSteps = Number(options.maxSteps) === 0;
+    const parentMaxSteps = parentUnlimitedSteps ? 0 : positiveInt(options.maxSteps, 20);
     const subagentMaxSteps = positiveInt(options.subagentMaxSteps, DEFAULT_SUBAGENT_MAX_STEPS);
     const maxSubagents = positiveInt(options.maxSubagents, DEFAULT_MAX_SUBAGENTS_PER_ROOT);
     const toolCallsLimit = positiveInt(options.maxToolCalls, MAX_TOOL_CALLS_PER_RUN);
     const tokenLimit = Number.isFinite(Number(options.tokenLimit)) && Number(options.tokenLimit) > 0
         ? Math.floor(Number(options.tokenLimit)) : null;
     const limits = {
-        steps: parentMaxSteps + subagentMaxSteps * maxSubagents,
+        // null = pool step ceiling unbounded (parent maxSteps=0); per-child
+        // subagentMaxSteps is still enforced inside each child's own loop.
+        steps: parentUnlimitedSteps ? null : parentMaxSteps + subagentMaxSteps * maxSubagents,
         toolCalls: toolCallsLimit,
         tokens: tokenLimit,
         maxSubagents,

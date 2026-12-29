@@ -74,7 +74,7 @@ function createDelegationRuntime(host = {}) {
     if (!budgetPool && subagents.enabled === true) {
         budgetPool = budgetModule.createBudgetPool({
             rootRunId,
-            maxSteps: Number(host.maxSteps) > 0 ? Number(host.maxSteps) : (Number(settings.maxSteps) > 0 ? Number(settings.maxSteps) : 20),
+            maxSteps: Number(host.maxSteps) > 0 ? Number(host.maxSteps) : (Number(settings.maxSteps) > 0 ? Number(settings.maxSteps) : 0),
             subagentMaxSteps: childMaxSteps,
             maxSubagents: maxSubagentsPerRoot,
             maxToolCalls: budgetModule.MAX_TOOL_CALLS_PER_RUN,

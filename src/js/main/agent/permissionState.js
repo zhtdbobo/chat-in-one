@@ -97,10 +97,12 @@ function grantDangerFullAccess(chatId, meta = {}) {
 
 function clearPermissionState(chatId) {
     permissionStates.delete(chatKey(chatId));
+    try { require('./approvalMemory').clearToolGrants(chatId); } catch (_) { /* optional */ }
 }
 
 function clearAllPermissionStates() {
     permissionStates.clear();
+    try { require('./approvalMemory').clearAllToolGrants(); } catch (_) { /* optional */ }
 }
 
 function hasFullAutoGrant(chatId, grantId) {

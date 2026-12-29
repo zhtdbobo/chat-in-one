@@ -1,9 +1,9 @@
 // agent.js - Renderer-side Agent data layer: mode switching, workspace cache,
 // approval queue/IPC wrappers, event normalisation and the bounded message
 // summary. DOM rendering lives in agentUi.js (AgentUi).
-const AGENT_DEFAULT_MAX_STEPS = 20;
+const AGENT_DEFAULT_MAX_STEPS = 0;
 const AGENT_DEFAULT_SETTINGS = {
-    maxSteps: 20, maxToolCallsPerStep: 16, commandTimeoutMs: 60000, fetchTimeoutMs: 20000,
+    maxSteps: 0, maxToolCallsPerStep: 16, commandTimeoutMs: 60000, fetchTimeoutMs: 20000,
     toolResultMaxChars: 24000, toolOutputPreviewChars: 4000, allowPrivateNetworkFetch: false
 };
 const AGENT_TOOL_NAMES = {
@@ -185,7 +185,7 @@ const Agent = {
     clampSteps(value, fallback = AGENT_DEFAULT_MAX_STEPS) {
         const number = Number(value);
         if (!Number.isFinite(number)) return fallback;
-        return Math.min(50, Math.max(1, Math.round(number)));
+        return Math.min(500, Math.max(0, Math.round(number)));
     },
 
     maxStepsForChat(chat) {
@@ -850,7 +850,7 @@ const Agent = {
         } catch (_) { contextWindowTokens = null; }
         const workspace = this.getWorkspace(chat.workspaceId);
         const override = Number(chat?.agentConfig?.maxSteps);
-        const hasOverride = Number.isInteger(override) && override >= 1 && override <= 50;
+        const hasOverride = chat?.agentConfig?.maxSteps != null && Number.isInteger(override) && override >= 0 && override <= 500;
         // If the renderer cache is empty (not loaded yet), still pass the chat's
         // workspace id and let the main-process registry validate it. When the
         // cache is populated and the id is missing, send null (stale workspace).
@@ -1012,7 +1012,8 @@ const Agent = {
             if (request.phase) parts.push(request.phase);
             return parts.filter(Boolean).join(' · ');
         }
-        if (agent.maxSteps) parts.push('步骤 ' + Math.min(agent.currentStep || 1, agent.maxSteps) + '/' + agent.maxSteps);
+        if (agent.maxSteps > 0) parts.push('步骤 ' + Math.min(agent.currentStep || 1, agent.maxSteps) + '/' + agent.maxSteps);
+        else if (agent.maxSteps === 0 && agent.currentStep) parts.push('步骤 ' + agent.currentStep);
         const calls = agent.toolOrder.map(id => agent.toolCalls[id]).filter(Boolean);
         // v2.4 C: subagent status line (same priority as renderAgentStatus).
         const subagents = Array.isArray(agent.subagents) ? agent.subagents : [];
@@ -1245,6 +1246,9 @@ const Agent = {
                     oldResultsTrimmed: Math.floor(num(data.oldResultsTrimmed) ?? 0),
                     unknownWindow
                 };
+                if (typeof window !== 'undefined' && typeof window.updateSessionStatsBar === 'function') {
+                    try { window.updateSessionStatsBar(); } catch (_) {}
+                }
                 break;
             }
             case 'agent-todo': {
@@ -2006,6 +2010,17 @@ const Agent = {
         steps
     };
         if (data.usageTotal) summary.usageTotal = data.usageTotal;
+        if (typeof SessionStats !== 'undefined' && typeof SessionStats.computeRunStats === 'function') {
+            try {
+                summary.stats = SessionStats.computeRunStats({
+                    steps,
+                    usageTotal: data.usageTotal || null,
+                    totalDurationMs: data.totalDurationMs,
+                    firstTokenLatency: data.firstTokenLatency,
+                    contextPercent: agent.contextBudget && agent.contextBudget.percent != null ? agent.contextBudget.percent : null
+                });
+            } catch (_) {}
+        }
         if (data.stepsTruncated) summary.stepsTruncated = true;
         // v2.2 M1: external backend markers (absent for builtin runs).
         if (data.backend && data.backend !== 'builtin') summary.backend = data.backend;

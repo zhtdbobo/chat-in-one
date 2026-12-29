@@ -59,6 +59,7 @@ function createNewChat(workspaceId) {
     const attachmentsList = document.getElementById('attachments-list');
     if (attachmentsPreview) attachmentsPreview.style.display = 'none';
     if (attachmentsList) attachmentsList.innerHTML = '';
+        if (typeof clearLocalPathChips === 'function') clearLocalPathChips();
     if (messageInput) messageInput.value = '';
 
     // Reset upload inputs to allow re-uploading the same files
@@ -122,22 +123,17 @@ function switchChat(chatId) {
     if (typeof closeAllModals === 'function') closeAllModals();
     if (isChatBusy()) return;
 
-    // PB-B1: leaving a chat invalidates its session permission grade (the
-    // full-auto grant is cleared in the main process as well).
-    const previousChatId = state.currentChatId;
-    if (previousChatId && previousChatId !== chatId) {
-        const previousChat = (state.chats || []).find(item => item && item.id === previousChatId);
-        if (previousChat) previousChat.permissionMode = 'standard';
-        if (typeof Agent !== 'undefined' && typeof Agent.clearPermissionMode === 'function') {
-            try { void Agent.clearPermissionMode(previousChatId); } catch (_) { /* ignore */ }
-        }
-    }
+    // v2.6.3: permission grade stays per-chat in memory when switching chats
+    // (no cross-chat inheritance: each chat keeps its own mode). Grants are still
+    // revoked on workspace change/removal, manual downgrade, reload/restart, and
+    // never persisted to disk via save-chats.
 
     // Clear attachments preview and message input
     const attachmentsPreview = document.getElementById('attachments-preview');
     const attachmentsList = document.getElementById('attachments-list');
     if (attachmentsPreview) attachmentsPreview.style.display = 'none';
     if (attachmentsList) attachmentsList.innerHTML = '';
+        if (typeof clearLocalPathChips === 'function') clearLocalPathChips();
     if (messageInput) messageInput.value = '';
 
     // Reset upload inputs to allow re-uploading the same files
@@ -498,6 +494,9 @@ function comparisonColumnId(modelId) { return 'comp-body-' + encodeURIComponent(
 function renderMessages(messages) {
     if (!messagesList) return;
     messagesList.innerHTML = '';
+    if (typeof window !== 'undefined' && typeof window.updateSessionStatsBar === 'function') {
+        try { window.updateSessionStatsBar(); } catch (_) {}
+    }
 
     const fragment = document.createDocumentFragment();
     const companionsPanel = document.getElementById('companions-panel');
@@ -715,7 +714,7 @@ function renderMessageItem(role, content, fullMsgObj = null) {
         if (rawReasoning && state.settings.enableThinking !== false) {
             htmlContent += `
                 <details class="thinking-block">
-                    <summary><i class="ph ph-brain"></i> 思考过程</summary>
+                    <summary><i class="ph ph-brain"></i> 思考过程 <span class="thinking-preview">${escapeHtml(String(rawReasoning).replace(/\s+/g, ' ').trim().slice(0, 60))}</span></summary>
                     <div class="thinking-content markdown-body">${rawReasoning.length > RICH_TEXT_LIMIT ? '<div class="long-reasoning-slot"></div>' : renderMarkdownSafe(rawReasoning)}</div>
                 </details>
             `;
@@ -1002,8 +1001,12 @@ function sendMessage() {
         name: item.dataset.fileName, type: item.dataset.fileType,
         size: parseInt(item.dataset.fileSize, 10), data: item.dataset.fileData
     }));
-    if (!text && attachments.length === 0) return;
-    const messageContent = { content: text, ...(attachments.length ? { attachments } : {}) };
+    const pendingPathChips = typeof getLocalPathChips === 'function' ? getLocalPathChips() : [];
+    const NL = String.fromCharCode(10);
+    const pathLines = pendingPathChips.map(p => '- ' + p.path).join(NL);
+    const finalMessageText = text + (pathLines ? (text ? NL + NL : '') + '本地路径：' + NL + pathLines : '');
+    if (!finalMessageText && attachments.length === 0) return;
+    const messageContent = { content: finalMessageText, ...(attachments.length ? { attachments } : {}) };
     let finalSystemPrompt = chat.systemPrompt ?? state.settings.systemPrompt ?? '';
     const overrides = getConversationNumericOverrides(chat);
     const enableThinking = chat.enableThinking ?? (state.settings.enableThinking !== false);
@@ -1100,6 +1103,7 @@ function sendMessage() {
 
 
     if (attachmentsList) attachmentsList.innerHTML = '';
+        if (typeof clearLocalPathChips === 'function') clearLocalPathChips();
     const attachmentsPreview = document.getElementById('attachments-preview');
     if (attachmentsPreview) attachmentsPreview.style.display = 'none';
     for (const id of ['image-upload-input', 'file-upload-input']) {

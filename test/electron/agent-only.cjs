@@ -931,19 +931,27 @@ async function main() {
             assert.equal(records[0].permissionMode, 'standard', '跨工作区 run header 权限档应为 standard');
             assert.equal(records.some(record => record.decision === 'auto_full'), false, '跨工作区不得出现 auto_full');
 
-            // 切换对话 → 旧对话的 full-auto grant 应被清除（主进程 + 渲染层）
+            // v2.6.3: 切换对话 → 各对话各自保留自己的档位（不互相继承），主进程与本地视图一致
             await exec(`(() => {
                 state.chats.push({ id: 'switch-other-chat', title: '其它对话', model: 'only-p1|only-model', messages: [] });
                 state.currentChatId = ${JSON.stringify(prep.chatId)};
                 switchChat('switch-other-chat');
                 return true;
             })()`);
-            const clearDeadline = Date.now() + 3000;
-            while (Date.now() < clearDeadline && permissionState.getPermissionMode(prep.chatId) !== 'standard') await delay(50);
-            assert.equal(permissionState.getPermissionMode(prep.chatId), 'standard', '切换对话后旧对话的主进程 full-auto 授权应清除');
-            const afterSwitch = await exec(`(() => { const chat = state.chats.find(c => c.id === ${JSON.stringify(prep.chatId)}); return { perm: chat ? chat.permissionMode : null }; })()`);
-            assert.equal(afterSwitch.perm, 'standard', '切换对话后旧对话本地权限档应回到 standard');
+            assert.equal(permissionState.getPermissionMode(prep.chatId), 'full-auto', '切换对话后原对话的主进程 full-auto 授权仍保留');
+            assert.equal(permissionState.getPermissionMode('switch-other-chat'), 'standard', '其它对话的主进程权限档仍为 standard（不串台）');
+            const afterSwitch = await exec(`(() => {
+                const orig = state.chats.find(c => c.id === ${JSON.stringify(prep.chatId)});
+                const other = state.chats.find(c => c.id === 'switch-other-chat');
+                return { origPerm: orig && orig.permissionMode, otherPerm: other && (other.permissionMode || 'standard') };
+            })()`);
+            assert.equal(afterSwitch.origPerm, 'full-auto', '切换对话后原对话本地权限档保留 full-auto');
+            assert.equal(afterSwitch.otherPerm, 'standard', '其它对话本地权限档仍为 standard');
+            await exec(`(() => { switchChat(${JSON.stringify(prep.chatId)}); return true; })()`);
+            assert.equal(permissionState.getPermissionMode(prep.chatId), 'full-auto', '切回原对话后 full-auto 仍有效');
+            // Restore clean standard state for subsequent E2E scenarios.
             permissionState.clearPermissionState(prep.chatId);
+            await exec(`(() => { const c = state.chats.find(x => x.id === ${JSON.stringify(prep.chatId)}); if (c) c.permissionMode = 'standard'; return true; })()`);
         });
 
         // ------------------------------------------------------------------

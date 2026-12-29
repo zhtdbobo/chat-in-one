@@ -45,6 +45,11 @@ function setupEvents() {
             document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
             const paneId = target.getAttribute('data-tab');
             document.getElementById(paneId).classList.add('active');
+            const settingsPanel = document.querySelector('.settings-panel');
+            if (settingsPanel) settingsPanel.scrollTop = 0;
+            if (paneId === 'tab-about' && typeof refreshAboutVersion === 'function') {
+                refreshAboutVersion();
+            }
         });
     });
 
@@ -54,9 +59,9 @@ function setupEvents() {
     cancelSettingsBtn.addEventListener('click', closeSettings);
     settingsForm.addEventListener('submit', handleSettingsSave);
 
-    // About modal interactions
-    aboutBtn.addEventListener('click', openAbout);
-    closeAboutBtn.addEventListener('click', closeAbout);
+    // About lives as a tab inside Settings (关于 tab); legacy refs optional.
+    if (aboutBtn) aboutBtn.addEventListener('click', openAbout);
+    if (closeAboutBtn) closeAboutBtn.addEventListener('click', closeAbout);
 
     // Companions modal interactions
     companionsBtn.addEventListener('click', openCompanionsManager);
@@ -106,10 +111,42 @@ function setupEvents() {
         document.querySelectorAll('.select-dropdown.show').forEach(d => d.classList.remove('show'));
     });
 
-    document.getElementById('import-chats-btn').addEventListener('click', () => {
-        document.getElementById('import-file-input').click();
-    });
+    const importBtnEl = document.getElementById('import-chats-btn');
+    if (importBtnEl) importBtnEl.addEventListener('click', () => { document.getElementById('import-file-input').click(); });
     document.getElementById('import-file-input').addEventListener('change', importChats);
+    const exportAllEl = document.getElementById('settings-export-all-btn');
+    if (exportAllEl) exportAllEl.addEventListener('click', () => { if (typeof exportChats === 'function') exportChats(); });
+
+    // Workspace + dropdown (DSH / Codex-like add & switch options)
+    const wsCaret = document.getElementById('workspace-add-caret');
+    const wsDropdown = document.getElementById('workspace-add-dropdown');
+    if (wsCaret && wsDropdown) {
+        wsCaret.addEventListener('click', e => {
+            e.stopPropagation();
+            const open = wsDropdown.hidden;
+            wsDropdown.hidden = !open;
+            wsCaret.setAttribute('aria-expanded', String(open));
+        });
+        wsDropdown.querySelectorAll('[data-ws-dd]').forEach(item => {
+            item.addEventListener('click', e => {
+                e.stopPropagation();
+                wsDropdown.hidden = true;
+                wsCaret.setAttribute('aria-expanded', 'false');
+                const action = item.dataset.wsDd;
+                if (typeof Agent === 'undefined') return;
+                if (action === 'new-folder' && typeof Agent.createChatInNewWorkspace === 'function') void Agent.createChatInNewWorkspace();
+                else if (action === 'join-folder' && typeof Agent.addWorkspace === 'function') void Agent.addWorkspace();
+                else if (action === 'existing' && typeof Agent.openWorkspaceModal === 'function') Agent.openWorkspaceModal();
+                else if (action === 'default' && typeof Agent.useDefaultWorkspaceForCurrentChat === 'function') Agent.useDefaultWorkspaceForCurrentChat();
+            });
+        });
+        document.addEventListener('click', e => {
+            if (!wsDropdown.hidden && !wsDropdown.contains(e.target) && e.target !== wsCaret && !wsCaret.contains(e.target)) {
+                wsDropdown.hidden = true;
+                wsCaret.setAttribute('aria-expanded', 'false');
+            }
+        });
+    }
 
     // v2.1: workspace sidebar, group menus, inline rename, confirm modals, Ctrl+N
     let confirmReturnFocus = null;
@@ -602,6 +639,10 @@ function setupEvents() {
             item.addEventListener('click', (e) => {
                 e.stopPropagation();
                 addDropdown.classList.remove('show');
+                if (item.dataset.action === 'local-path') {
+                    if (typeof openLocalPathInputModal === 'function') openLocalPathInputModal();
+                    return;
+                }
                 const action = item.textContent.trim();
                 if (action.includes('图片')) {
                     // Add image functionality
@@ -1269,7 +1310,7 @@ function saveConversationSettings() {
         const agentVisible = agentStepsInput && (!agentSettingsBox || agentSettingsBox.style.display !== 'none');
         if (agentVisible && agentStepsInput.value.trim()) {
             const steps = Number(agentStepsInput.value.trim());
-            if (!Number.isInteger(steps) || steps < 1 || steps > 50) throw new Error('Agent 最大步数必须是 1 到 50 的整数。');
+            if (!Number.isInteger(steps) || steps < 0 || steps > 500) throw new Error('Agent 最大步数必须是 0 到 500 的整数（0 表示不限步数）。');
             agentMaxSteps = steps;
         }
     } catch (error) {

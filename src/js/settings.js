@@ -519,7 +519,10 @@ function openSettings() {
     if (systemPromptEl) systemPromptEl.value = state.settings.systemPrompt || '';
     if (enableThinkingEl) enableThinkingEl.checked = state.settings.enableThinking !== false;
         const agentMaxStepsEl = document.getElementById('agent-max-steps');
-        if (agentMaxStepsEl) agentMaxStepsEl.value = String((state.settings.agent && state.settings.agent.maxSteps) || 20);
+        if (agentMaxStepsEl) {
+            const savedSteps = state.settings.agent && state.settings.agent.maxSteps;
+            agentMaxStepsEl.value = String(Number.isFinite(Number(savedSteps)) ? Number(savedSteps) : 0);
+        }
         const agentLlmRetryEl = document.getElementById('agent-llm-retry-max');
         if (agentLlmRetryEl) {
             const retryMax = state.settings.agent && state.settings.agent.llmRetryMax;
@@ -1390,8 +1393,8 @@ async function handleSettingsSave(e) {
     if (agentMaxStepsEl) {
         const raw = String(agentMaxStepsEl.value || '').trim();
         const parsed = Number(raw);
-        if (!raw || !Number.isInteger(parsed) || parsed < 1 || parsed > 50) {
-            showNotification('Agent 最大步数必须是 1 到 50 的整数。', 'error');
+        if (!raw || !Number.isInteger(parsed) || parsed < 0 || parsed > 500) {
+            showNotification('Agent 最大步数必须是 0 到 500 的整数（0 表示不限步数）。', 'error');
             return;
         }
         agentMaxSteps = parsed;

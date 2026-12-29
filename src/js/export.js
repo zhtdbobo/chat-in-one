@@ -7,7 +7,7 @@ function enterExportMode() {
     state.isExportMode = true;
     state._collapsedBeforeExport = new Set(state.collapsedWorkspaces || []);
     state.collapsedWorkspaces = new Set();
-    document.getElementById('sidebar-actions-default').style.display = 'none';
+    if (typeof closeSettings === 'function') closeSettings();
     document.getElementById('sidebar-actions-export').style.display = 'flex';
     document.getElementById('chat-list').classList.add('export-mode');
     const sidebar = document.getElementById('sidebar');
@@ -24,7 +24,6 @@ function exitExportMode() {
         state._collapsedBeforeExport = null;
         if (typeof persistCollapsedWorkspaces === 'function') persistCollapsedWorkspaces();
     }
-    document.getElementById('sidebar-actions-default').style.display = 'flex';
     document.getElementById('sidebar-actions-export').style.display = 'none';
     document.getElementById('chat-list').classList.remove('export-mode');
     const sidebar = document.getElementById('sidebar');

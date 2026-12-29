@@ -440,7 +440,7 @@ describe('Agent M1 独立验收（PRD v1）', () => {
         if (!first.modelSupport || typeof first.modelSupport !== 'object') throw notImplemented('initStore 尚未补顶层 agentModelSupport 默认值');
         expect(first.settings.agent).toMatchObject({
             version: 1,
-            maxSteps: 20,
+            maxSteps: 0,
             maxToolCallsPerStep: 16,
             commandTimeoutMs: 60000,
             fetchTimeoutMs: 20000,
@@ -448,8 +448,8 @@ describe('Agent M1 独立验收（PRD v1）', () => {
             allowPrivateNetworkFetch: false
         });
         expect(first.settings.agent).not.toHaveProperty('mcpToolPolicy');
-        expect(first.settings.agent.maxSteps).toBeGreaterThanOrEqual(1);
-        expect(first.settings.agent.maxSteps).toBeLessThanOrEqual(50);
+        expect(first.settings.agent.maxSteps).toBeGreaterThanOrEqual(0);
+        expect(first.settings.agent.maxSteps).toBeLessThanOrEqual(500);
         expect(first.settings.theme).toBe('dark');
         expect(first.settings.systemPrompt).toBe('legacy prompt');
         expect(first.settings.providers.map(provider => provider.id)).toEqual(['legacy']);

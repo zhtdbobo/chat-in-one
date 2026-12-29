@@ -2,7 +2,15 @@
 
 一个以 Agent 为核心的本地桌面客户端：支持多家大模型服务商、OpenAI 兼容协议、内置本地工具、MCP 工具和技能系统，基于 Electron + 原生 JS 实现。
 
-当前版本：`v2.6.0`（Windows x64）；变更说明见 [docs/release-notes-agent-v2.6.0.md](docs/release-notes-agent-v2.6.0.md)。
+当前版本：`v2.6.6`（Windows x64）；变更说明见 [docs/release-notes-agent-v2.6.6.md](docs/release-notes-agent-v2.6.6.md)。
+
+### v2.6.6 更新
+
+- **主循环默认不限步数（对齐 DSH / Codex）**：默认 `maxSteps` 由 20 改为 `0`（不限步数，跑到模型自己完成回答为止），可配置 `0–500`；子 Agent 步数预算独立保留。
+- **审批弹窗大幅减少**：纯只读命令（查日期、列目录、读文件、只读 git 等，拒绝管道/重定向/拼接）在标准档自动执行；审批卡片新增「本次对话不再询问」（按对话内存记住同类工具，含 MCP）；切换对话各自保留权限档不再退回标准；保留只读档拦截、工作区变更/重载清空授权等安全边界。
+- **会话统计与子智能体设置**：输入框下方新增 DSH 风格统计胶囊条与「会话统计」弹层（模型/工具用时、TTFT、TPS、Token、缓存命中率、上下文占比、子 Agent 数）；设置新增「子智能体」独立标签页，输入框权限旁新增子智能体一键开关。
+- **界面与输入框升级**：侧边栏改紧凑 `+ / ▾` 工作区菜单（支持当前对话加入别的文件夹），导出/导入与「关于」移入设置；输入框支持拖入/粘贴文件、图片、本地路径并自动配图标；执行过程改简洁行并内嵌「运行详情」，思考块默认折叠为一行摘要。
+- **修复与提速**：修复模型误标 `tools:false` 导致的黄条误报；DSH ACP 外部引擎自动使用 DSH 配置或已登录账号模型；检查更新改 gh-proxy 镜像 `latest.yml` 秒级预检，修复超时回退拿到卡死旧 Promise 的缺陷；修复设置页标签嵌套导致的标签空白与「关于」版本号不显示问题。
 
 ### v2.6.0 更新
 
@@ -203,7 +211,7 @@ npm run dist
    git commit -m "release: vX.Y.Z"
    ```
 
-   以上命令都必须通过；`v2.6.0` 的完整发布检查清单见 [docs/release-checklist-agent-v2.6.0.md](docs/release-checklist-agent-v2.6.0.md)（v2.5.0 清单见 [docs/release-checklist-agent-v2.5.0.md](docs/release-checklist-agent-v2.5.0.md)）。
+   以上命令都必须通过；`v2.6.6` 的完整发布检查清单见 [docs/release-checklist-agent-v2.6.6.md](docs/release-checklist-agent-v2.6.6.md)（`v2.6.0` 清单见 [docs/release-checklist-agent-v2.6.0.md](docs/release-checklist-agent-v2.6.0.md)）。
 
 3. **打包**
 
@@ -410,7 +418,7 @@ npm run dist
 
 ### 回归测试与资源构建
 
-- `npm test -- --runInBand`：Jest 全量测试（1106 项 / 80 套件，v2.6.0 定稿），覆盖主进程、请求状态、上下文压缩、附件格式、模型参数、长文本缓存、回复格式自动识别、Agent 运行时/工具/三档权限/恢复/上下文/兼容降级/MCP 桥、工作区侧边栏与默认工作区、provider 配置契约、MCP 管理与探活、外部引擎（registry/probe/processHost/jsonRpc/eventMap/approvalBridge/ACP）、todo 只读清单、审批交互打磨、模型接入层（适配器/元数据/错误码/重试）、MCP v2.2（schema v2/HTTP/凭据/错误码）、Windows 沙箱执行器、DSH (ACP) 后端、子智能体（manager/runtime/tools/budget/result、权限收紧矩阵、嵌套 UI 卡片、重启对账）、v2.5 Skills 渐进披露/工具输出管理（spill/剪枝/重复提醒）/上下文压力可视化、v2/v2.1/v2.1.1/v2.2/v2.3/v2.4/v2.5 验收与安全/旧数据兼容测试。
+- `npm test -- --runInBand`：Jest 全量测试（1131 项 / 86 套件，v2.6.6 定稿），覆盖主进程、请求状态、上下文压缩、附件格式、模型参数、长文本缓存、回复格式自动识别、Agent 运行时/工具/三档权限/恢复/上下文/兼容降级/MCP 桥、工作区侧边栏与默认工作区、provider 配置契约、MCP 管理与探活、外部引擎（registry/probe/processHost/jsonRpc/eventMap/approvalBridge/ACP）、todo 只读清单、审批交互打磨、模型接入层（适配器/元数据/错误码/重试）、MCP v2.2（schema v2/HTTP/凭据/错误码）、Windows 沙箱执行器、DSH (ACP) 后端、子智能体（manager/runtime/tools/budget/result、权限收紧矩阵、嵌套 UI 卡片、重启对账）、v2.5 Skills 渐进披露/工具输出管理（spill/剪枝/重复提醒）/上下文压力可视化、v2/v2.1/v2.1.1/v2.2/v2.3/v2.4/v2.5 验收与安全/旧数据兼容测试。
 - `npm run test:electron`：在隐藏的 Electron 窗口中运行页面检查（73 项，v2.5.0 定稿），包括 DOM/设置/沙箱、模式开关与对比入口已移除、旧对比只读、Agent 停止等待权威终态、子 Agent 卡片与设置页开关、技能设置页/spill 徽标/上下文状态行等；使用临时用户目录和模拟 IPC，不读取真实设置，也不请求模型服务。
 - `npm run test:agent`：Agent 端到端（真实 preload/IPC 与 loopback 模型服务，main 48 + crash 1 + verify 3，v2.5.0 定稿）：多步循环、审批允许/拒绝/停止、超时与截断、恢复续跑、上下文预算与 AGENTS.md、兼容降级、三档权限、工作区侧边栏/默认工作区、MCP 桥（含同名工具/displayArgs 限长）、todo 清单、审批打磨、沙箱字段、技能/工具输出管理/上下文压力、无 mode 默认路径等。
 - `npm run test:stress`：客户端长文本压力场景（7 项：百万及 500 万字符输入/输出、非流式长回复、服务端完成后保持连接、提前断流、无数据超时、停止）加 1 个 Agent 50 步长任务场景（大工具输出 + 10 万字符最终文本，`npm run test:agent-stress` 可单独运行）；使用真实渲染器、preload、IPC 和本机 HTTP 模拟服务，并校验完整内容、文件保存、重新加载和页面响应。用户数据在隔离临时目录中，不调用真实模型接口；500 万字符是当前测试规模，不代表客户端绝对上限或模型可输出的字数。

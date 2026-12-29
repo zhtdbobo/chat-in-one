@@ -137,6 +137,15 @@ describe('v2.3 M1: model metadata is main-process authoritative', () => {
         expect(dataEvents(events).some(e => e.type === 'agent-notice' && e.code === 'model_tools_maybe_unsupported')).toBe(true);
         expect(terminalOf(events).data.agentStatus).toBe('completed');
     });
+
+    test('metadata tools:false does NOT emit maybe_unsupported warning when model actually calls tools', async () => {
+        providers = [{ id: 'prov-1', name: 'P1', endpoint: 'https://stored.invalid/v1', allModels: JSON.stringify([{ id: 'agent-model', contextWindow: 8192, capabilities: { tools: false } }]) }];
+        fs.writeFileSync(path.join(workspaceDir, 'README.md'), 'hello-world-ok', 'utf8');
+        script = [{ toolCalls: [{ id: 'read_1', name: 'read_file', args: '{"path":"README.md"}' }] }, { content: 'TOOLS-WORK-FINE' }];
+        const events = await send(makePayload({ modelCapabilities: { tools: false } }));
+        expect(dataEvents(events).some(e => e.type === 'agent-notice' && e.code === 'model_tools_maybe_unsupported')).toBe(false);
+        expect(terminalOf(events).data.finalText).toBe('TOOLS-WORK-FINE');
+    });
 });
 
 describe('v2.3 M1: retry transient model errors before visible output', () => {

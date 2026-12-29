@@ -230,6 +230,7 @@ function buildRunSummary(parsed, runId) {
     let lastAssistantText = '';
     let lastFinalAssistantText = '';
     let lastTodos = null;
+    let lastContextPercent = null;
     // v2.4 D: bounded subagent summary (start/end records written by the
     // parent run) so a recovered message still shows the child cards.
     const subagentSummaries = new Map();
@@ -275,6 +276,8 @@ function buildRunSummary(parsed, runId) {
                 step.finishReason = record.finishReason ?? step.finishReason;
                 step.usage = record.usage ?? step.usage;
                 if (record.usage) assistantUsages.push(record.usage);
+                if (record.modelDurationMs != null) step.modelDurationMs = Math.max(0, Number(record.modelDurationMs) || 0);
+                if (record.firstTokenLatency != null && Number.isFinite(Number(record.firstTokenLatency))) step.firstTokenLatency = Math.max(0, Number(record.firstTokenLatency));
                 const text = typeof record.content === 'string' ? record.content : '';
                 if (text) {
                     lastAssistantText = text;
@@ -358,6 +361,11 @@ function buildRunSummary(parsed, runId) {
                 if (record.usage != null) step.usage = record.usage;
                 break;
             }
+            case 'context-budget':
+                if (record.percent != null && Number.isFinite(Number(record.percent))) {
+                    lastContextPercent = Math.max(0, Math.min(100, Math.round(Number(record.percent))));
+                }
+                break;
             case 'todo-updated': {
                 const boundedTodos = boundTodoSummary(record);
                 if (boundedTodos) lastTodos = boundedTodos;
@@ -436,6 +444,10 @@ function buildRunSummary(parsed, runId) {
         return total;
     }, { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 });
 
+    const totalRunDurationMs = end?.endedAt && header?.startedAt ? Math.max(0, Number(end.endedAt) - Number(header.startedAt)) : null;
+    const runStats = require('../../sessionStats.js').computeRunStats({
+        steps, usageTotal, totalDurationMs: totalRunDurationMs, contextPercent: lastContextPercent
+    });
     let finalText = '';
     if (lastFinalAssistantText) finalText = lastFinalAssistantText;
     else if (end && typeof end.finalText === 'string' && end.finalText) finalText = end.finalText;
@@ -479,6 +491,7 @@ function buildRunSummary(parsed, runId) {
             }
         } : {}),
         ...(usageTotal ? { usageTotal } : {}),
+        ...(runStats && (runStats.modelDurationMs > 0 || runStats.toolDurationMs > 0 || runStats.totalTokens > 0) ? { stats: runStats } : {}),
         ...(lastTodos ? { todos: lastTodos } : {}),
         ...(subagents ? { subagents } : {}),
         steps: bounded.steps,
@@ -514,6 +527,9 @@ function buildRecoveredMessage(summary) {
     if (header.modelName) message.model = header.modelName;
     if (end.error) message.error = end.error;
     if (summary.agent.usageTotal) message.usage = summary.agent.usageTotal;
+    if (summary.agent.stats && summary.agent.stats.ttftCount > 0) {
+        message.firstTokenLatency = Math.round(summary.agent.stats.ttftSumMs / summary.agent.stats.ttftCount);
+    }
     if (summary.finishReason) message.finishReason = summary.finishReason;
     if (summary.durationMs != null) message.totalDurationMs = summary.durationMs;
     return message;
@@ -744,7 +760,7 @@ class RunStore {
             modelName: String(input.modelName || ''),
             workspace: cloneWorkspace(input.workspace),
             startedAt: Number(input.startedAt) || Date.now(),
-            maxSteps: Number(input.maxSteps) || 20,
+            maxSteps: Number.isFinite(Number(input.maxSteps)) && Number(input.maxSteps) >= 0 ? Number(input.maxSteps) : 0,
             mode: 'agent',
             permissionMode: input.permissionMode || 'standard',
             sandboxMode: input.sandboxMode || SANDBOX_MODE_NONE,

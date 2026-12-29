@@ -269,7 +269,7 @@ test('attachment validation uses the same refreshed input modalities as model ca
     expect(c.getStoredModelCapabilities(provider,'same-model').vision).toBe(true);
 });
 
-test('PB-B1: permission grade is per-chat only (no global fallback) and switching chats clears the old grant', () => {
+test('PB-B1 (v2.6.3): permission grade is per-chat only (no global fallback) and switching chats keeps each chat own grade', () => {
     const {c,chat}=setup();
     const Agent=vm.runInContext('Agent',c);
     c.state.agentPermissionMode='full-auto';
@@ -279,14 +279,18 @@ test('PB-B1: permission grade is per-chat only (no global fallback) and switchin
     chat.permissionMode='full-auto';
     expect(Agent.getPermissionMode(other)).toBe('standard');
     expect(Agent.getPermissionMode(chat)).toBe('full-auto');
+    c.window.api.setPermissionModeAuthoritative.mockClear();
     c.switchChat('c2');
-    expect(chat.permissionMode).toBe('standard');
-    expect(c.window.api.setPermissionModeAuthoritative).toHaveBeenCalledWith({mode:'standard',chatId:'c1'});
+    // Switching away no longer silently resets this chat to standard:
+    // other chat stays standard (isolated), original chat keeps its own grade.
+    expect(chat.permissionMode).toBe('full-auto');
+    expect(c.window.api.setPermissionModeAuthoritative).not.toHaveBeenCalledWith({mode:'standard',chatId:'c1'});
     expect(Agent.getPermissionMode(other)).toBe('standard');
     c.state.agentPermissionMode='standard';
     Agent.setPermissionMode('readonly', other);
     expect(other.permissionMode).toBe('readonly');
     expect(c.state.agentPermissionMode).toBe('standard');
+    expect(Agent.getPermissionMode(chat)).toBe('full-auto');
 });
 
 test('PB-A5: importChats strips session/MCP/workspace fields, validates workspaceId, marks legacy comparison and export drops permissionMode', () => {

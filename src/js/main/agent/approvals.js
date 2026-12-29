@@ -45,9 +45,13 @@ class ApprovalBroker {
             subagent: subagent && typeof subagent === 'object' && subagent.subagentId
                 ? { subagentId: String(subagent.subagentId).slice(0, 80), name: String(subagent.name || '').slice(0, 80), depth: Number(subagent.depth) || 0 }
                 : null,
-            feedback: '', resolve: resolvePromise, reject: rejectPromise, createdAt: Date.now() };
+            feedback: '', remember: false, resolve: resolvePromise, reject: rejectPromise, createdAt: Date.now() };
         this.pending.set(approvalId, entry);
-        return { approvalId, promise, getFeedback: () => entry.feedback || '' };
+        return {
+            approvalId, promise,
+            getFeedback: () => entry.feedback || '',
+            getRemember: () => entry.remember === true
+        };
     }
 
     has(requestId, approvalId) {
@@ -73,10 +77,14 @@ class ApprovalBroker {
             feedback = sanitizeFeedback(payload.feedback);
             if (feedback.length > 500) return { ok: false, code: 'invalid_feedback', error: '拒绝说明不能超过 500 字' };
         }
+        if (payload.remember !== undefined && typeof payload.remember !== 'boolean') {
+            return { ok: false, code: 'invalid_request', error: 'remember 参数必须是布尔值' };
+        }
         const entry = this.pending.get(approvalId);
         if (!entry || entry.requestId !== requestId) return { ok: false, code: 'stale', error: '审批请求不存在或已失效' };
         this.pending.delete(approvalId);
         if (feedback) entry.feedback = feedback;
+        entry.remember = decision === 'allow_once' && payload.remember === true;
         this._finish(entry, decision, 'user', feedback);
         return { ok: true };
     }

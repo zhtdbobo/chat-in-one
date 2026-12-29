@@ -69,7 +69,7 @@ const FULL_AUTO_CONFIRMATION_FACTS = Object.freeze([
     'run_command 的沙箱仅限制工作区写入（enforcement=partial），不是沙箱级隔离：读取不受限，可访问工作区外文件，并可访问网络。',
     '沙箱只对工作区写入有强制力：读取与网络不受限制，NTFS 硬链接等边界仍可绕过；不得把它当作完整隔离。',
     '无回滚：写入的文件与执行的命令无法自动撤销。',
-    '仅本会话有效：切换对话、切换权限档、新建对话、重启应用或窗口重新加载后即失效，需要重新确认。'
+    '仅本会话有效：切换对话时本对话保留此档位（其他对话不受影响）；手动切换权限档、工作区变更、重启应用或窗口重新加载后即失效，需要重新确认。'
 ]);
 
 // v2.3 M4: danger-full-access = full-auto WITHOUT sandbox; requires its own
@@ -79,7 +79,7 @@ const DANGER_FULL_ACCESS_CONFIRMATION_FACTS = Object.freeze([
     '无沙箱：命令以当前用户权限运行，可访问工作区外的文件与网络，也可修改系统与启动项。',
     '提示注入风险：网页、文件或工具返回内容中的恶意指令可能诱导模型直接写文件或执行命令，全自动下不会有人工拦截。',
     '无回滚：写入的文件与执行的命令无法自动撤销。',
-    '仅本会话有效：切换对话、切换权限档、新建对话、重启应用或窗口重新加载后即失效，需要重新确认。'
+    '仅本会话有效：切换对话时本对话保留此档位（其他对话不受影响）；手动切换权限档、工作区变更、重启应用或窗口重新加载后即失效，需要重新确认。'
 ]);
 
 function fullAutoConfirmationPayload() {
@@ -214,6 +214,24 @@ function setupIpcHandlers() {
     hookAgentWebContentsLifecycle();
     // App version (from Electron / package used at build)
     handleTrusted('get-app-version', () => app.getVersion());
+    handleTrusted('resolve-local-path-info', (event, payload = {}) => {
+        const raw = Array.isArray(payload?.paths) ? payload.paths.slice(0, 50) : [];
+        const items = raw.map(entry => {
+            const clean = String(entry || '').replace(/[ -]/g, '').trim().slice(0, 1024);
+            const base = { input: entry, path: clean, exists: false, isDirectory: false, name: '', ext: '', size: 0 };
+            if (!clean) return base;
+            try {
+                const stat = fs.statSync(clean);
+                base.exists = true;
+                base.isDirectory = stat.isDirectory();
+                base.size = stat.size || 0;
+                base.name = path.basename(clean) || clean;
+                base.ext = base.isDirectory ? '' : path.extname(base.name).toLowerCase();
+            } catch (_) {}
+            return base;
+        });
+        return { ok: true, items };
+    });
 
     // Auto-update
     handleTrusted('check-for-updates', checkForUpdates);
@@ -362,7 +380,7 @@ function setupIpcHandlers() {
                 p.apiKey = protectApiKey(p.apiKey);
             }
         }
-        // Agent settings: the renderer may only change maxSteps (1-50). All other
+        // Agent settings: the renderer may only change maxSteps (0-500; 0 = unlimited). All other
         // Agent fields (network/limits/security) are main-process owned and are
         // preserved from the stored settings, ignoring renderer values.
         if (Object.prototype.hasOwnProperty.call(newSettings, 'agent') || (oldSettings && oldSettings.agent)) {
@@ -370,7 +388,7 @@ function setupIpcHandlers() {
                 ? oldSettings.agent : { ...DEFAULT_AGENT_SETTINGS };
             const requested = newSettings.agent && typeof newSettings.agent === 'object' && !Array.isArray(newSettings.agent)
                 ? newSettings.agent : {};
-            const maxStepsValue = Number(requested.maxSteps ?? base.maxSteps ?? 20);
+            const maxStepsValue = Number(requested.maxSteps ?? base.maxSteps ?? 0);
             // v2.3 M1: llmRetryMax is renderer-editable (0–5, clamped); all
             // other agent fields stay main-process owned.
             const retryMaxValue = Number(requested.llmRetryMax ?? base.llmRetryMax ?? 2);
@@ -398,7 +416,7 @@ function setupIpcHandlers() {
                 : storedSkills;
             newSettings.agent = {
                 ...base,
-                maxSteps: Number.isFinite(maxStepsValue) ? Math.min(50, Math.max(1, Math.round(maxStepsValue))) : 20,
+                maxSteps: Number.isFinite(maxStepsValue) ? Math.min(500, Math.max(0, Math.round(maxStepsValue))) : 0,
                 llmRetryMax: Number.isFinite(retryMaxValue) ? Math.min(5, Math.max(0, Math.round(retryMaxValue))) : 2,
                 subagents: nextSubagents,
                 skills: nextSkills

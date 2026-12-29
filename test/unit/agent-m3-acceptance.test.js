@@ -342,7 +342,7 @@ describe('Agent M3 独立验收', () => {
         };
         expect(saveSettings(trustedEvent(), hostile)).toBe(true);
         const stored = getStore().get('settings');
-        expect(stored.agent.maxSteps).toBe(50);
+        expect(stored.agent.maxSteps).toBe(500);
         expect(stored.agent.allowPrivateNetworkFetch).toBe(false);
         expect(stored.agent.commandTimeoutMs).toBe(60000);
         expect(stored.agent.toolResultMaxChars).toBe(24000);
@@ -353,11 +353,11 @@ describe('Agent M3 独立验收', () => {
         lowered.providers = [{ ...stored.providers[0], apiKey: '__MASKED__' }];
         lowered.agent = { maxSteps: 0 };
         expect(saveSettings(trustedEvent(), lowered)).toBe(true);
-        expect(getStore().get('settings').agent.maxSteps).toBe(1);
+        expect(getStore().get('settings').agent.maxSteps).toBe(0);
         expect(getStore().get('settings').agent.allowPrivateNetworkFetch).toBe(false);
         const exposedAgain = getSettings(trustedEvent());
         expect(exposedAgain.agent).toEqual({
-            version: 1, maxSteps: 1, llmRetryMax: 2,
+            version: 1, maxSteps: 0, llmRetryMax: 2,
             subagents: { enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60, maxSubagentsPerRun: 4 },
             skills: { enabled: true, disabled: [] }
         });

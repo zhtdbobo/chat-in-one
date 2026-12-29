@@ -10,7 +10,9 @@ const ENCRYPTED_API_KEY_PREFIX = 'safe:v1:';
 // code reads them through getAgentSettings() which fills/clamps missing values.
 const DEFAULT_AGENT_SETTINGS = Object.freeze({
     version: 1,
-    maxSteps: 20,
+    // v2.6.6: align with DSH / Codex — no small fixed step cap on the main loop by
+    // default (0 = unlimited; loop runs until model finishes or user stops).
+    maxSteps: 0,
     maxToolCallsPerStep: 16,
     commandTimeoutMs: 60000,
     fetchTimeoutMs: 20000,
@@ -80,7 +82,7 @@ function normalizeAgentSettings(raw) {
     const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     const merged = { ...DEFAULT_AGENT_SETTINGS, ...source };
     merged.version = clampNumber(merged.version, 1, 1, 1);
-    merged.maxSteps = clampNumber(merged.maxSteps, 1, 50, DEFAULT_AGENT_SETTINGS.maxSteps);
+    merged.maxSteps = clampNumber(merged.maxSteps, 0, 500, DEFAULT_AGENT_SETTINGS.maxSteps);
     merged.maxToolCallsPerStep = clampNumber(merged.maxToolCallsPerStep, 1, 64, DEFAULT_AGENT_SETTINGS.maxToolCallsPerStep);
     merged.commandTimeoutMs = clampNumber(merged.commandTimeoutMs, 1000, 300000, DEFAULT_AGENT_SETTINGS.commandTimeoutMs);
     merged.fetchTimeoutMs = clampNumber(merged.fetchTimeoutMs, 1000, 120000, DEFAULT_AGENT_SETTINGS.fetchTimeoutMs);

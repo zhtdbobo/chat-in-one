@@ -48,22 +48,20 @@
             <div class="sidebar-header">
                 <div class="sidebar-toolbar">
                     <span class="sidebar-section-title">工作区</span>
-                    <button type="button" id="add-workspace-btn" class="btn btn-ghost sidebar-tool-btn"
-                        title="添加工作区文件夹（选择文件夹后在该工作区新建对话）">
-                        <i class="ph ph-folder-plus"></i><span>添加工作区</span>
-                    </button>
-                </div>
-                <div id="sidebar-actions-default" style="display: flex; gap: 8px;">
-                    <button id="export-chats-btn" class="btn btn-ghost"
-                        style="flex: 1; font-size: 13px; padding: 8px 6px;" title="导出对话记录">
-                        <i class="ph ph-file-arrow-up" style="color: #10b981; font-size: 16px;"></i> 导出
-                    </button>
-                    <button id="import-chats-btn" class="btn btn-ghost"
-                        style="flex: 1; font-size: 13px; padding: 8px 6px;" title="导入对话记录">
-                        <i class="ph ph-file-arrow-down" style="color: #3b82f6; font-size: 16px;"></i> 导入
-                    </button>
-                    <!-- Hidden file input for import -->
-                    <input type="file" id="import-file-input" accept=".json" style="display: none;">
+                    <div class="workspace-top-actions">
+                        <button type="button" id="add-workspace-btn" class="ws-top-icon-btn" title="添加工作区（选择本地文件夹并新建对话）" aria-label="添加工作区">
+                            <i class="ph ph-folder-plus"></i>
+                        </button>
+                        <button type="button" id="workspace-add-caret" class="ws-top-icon-btn ws-caret" title="更多添加工作区选项" aria-label="更多添加选项" aria-expanded="false">
+                            <i class="ph ph-caret-down"></i>
+                        </button>
+                    </div>
+                    <div class="workspace-add-dropdown" id="workspace-add-dropdown" hidden>
+                        <button type="button" class="workspace-dd-item" data-ws-dd="new-folder"><i class="ph ph-folder-plus"></i>添加本地文件夹（新建对话）</button>
+                        <button type="button" class="workspace-dd-item" data-ws-dd="join-folder"><i class="ph ph-folder-open"></i>当前对话加入别的文件夹</button>
+                        <button type="button" class="workspace-dd-item" data-ws-dd="existing"><i class="ph ph-folders"></i>选择已有工作区…</button>
+                        <button type="button" class="workspace-dd-item" data-ws-dd="default"><i class="ph ph-house-line"></i>使用默认工作区</button>
+                    </div>
                 </div>
                 <div id="sidebar-actions-export" style="display: none; flex-direction: column; gap: 8px;">
                     <div style="display: flex; align-items: center; gap: 8px; padding: 0 4px;">
@@ -96,9 +94,6 @@
                 </button>
                 <button id="settings-btn" class="btn btn-ghost btn-block">
                     <i class="ph ph-gear"></i> 设置
-                </button>
-                <button id="about-btn" class="btn btn-ghost btn-block">
-                    <i class="ph ph-info"></i> 关于
                 </button>
             </div>
         </aside>
@@ -205,6 +200,8 @@
                         <button type="button" class="agent-input-hint-primary" id="agent-external-unavailable-switch">切回自带 Agent</button>
                     </div>
 
+                    <div id="local-path-chips" class="local-path-chips" hidden></div>
+
                     <!-- Row 1: Input and Send -->
                     <div class="input-row-main" style="position: relative;">
                         <div style="position: relative; flex: 1;">
@@ -244,6 +241,9 @@
                                         <button class="add-dropdown-item" title="添加文件">
                                             <i class="ph ph-file"></i> 文件
                                         </button>
+                                        <button type="button" class="add-dropdown-item" data-action="local-path" title="粘贴或输入本地路径，自动解析图标">
+                                            <i class="ph ph-link-simple"></i> 本地路径
+                                        </button>
                                     </div>
                                 </div>
                                 <!-- Hidden file inputs for image and file uploads -->
@@ -259,6 +259,10 @@
                                     <option value="full-auto">全自动</option>
                                 </select>
                             </label>
+
+                            <button type="button" id="subagent-quick-toggle" class="subagent-quick-toggle" aria-pressed="false" title="开启/关闭内置子智能体">
+                                <i class="ph ph-git-fork"></i><span id="subagent-quick-label">子智能体 关</span>
+                            </button>
 
                             <div class="context-compress-wrapper">
                                 <button id="context-compress-btn" class="tool-btn" title="上下文压缩 / 查看占用">
@@ -277,6 +281,31 @@
                         </div>
                     </div>
                 </div>
+            <div class="session-stats-wrapper" id="session-stats-wrapper">
+                <div class="session-stats-bar" id="session-stats-bar" role="button" tabindex="0" aria-expanded="false" title="点击查看详细会话统计">
+                    <span class="ss-item"><i class="ph ph-gauge"></i><span id="ss-rounds-steps">0 轮 0 步</span></span>
+                    <span class="ss-sep">·</span>
+                    <span class="ss-item" id="ss-tps">-- tok/s</span>
+                    <span class="ss-divider"></span>
+                    <span class="ss-item"><i class="ph ph-database"></i><span id="ss-tokens">0 tok</span></span>
+                    <span class="ss-item ss-cache" id="ss-cache" hidden></span>
+                    <span class="ss-item ss-context" id="ss-context" hidden></span>
+                </div>
+                <div class="session-stats-popover" id="session-stats-popover" hidden>
+                    <div class="ss-pop-head"><span><i class="ph ph-gauge"></i> 会话统计</span><strong id="ss-pop-rounds">0 轮 0 步</strong></div>
+                    <div class="ss-pop-body">
+                        <div class="ss-pop-row"><span>模型用时</span><span id="ss-pop-model-time">0秒</span></div>
+                        <div class="ss-pop-row"><span>工具调用用时</span><span id="ss-pop-tool-time">0秒</span></div>
+                        <div class="ss-pop-row"><span>首 token 平均（TTFT）</span><span id="ss-pop-ttft">--</span></div>
+                        <div class="ss-pop-row"><span>输出速度（TPS）</span><span id="ss-pop-tps">-- tok/s</span></div>
+                        <div class="ss-pop-sep"></div>
+                        <div class="ss-pop-row"><span>Token 用量</span><span id="ss-pop-tokens">0 tok</span></div>
+                        <div class="ss-pop-row"><span>缓存命中率</span><span id="ss-pop-cache">--</span></div>
+                        <div class="ss-pop-row"><span>上下文占用</span><span id="ss-pop-context">--</span></div>
+                        <div class="ss-pop-row" id="ss-pop-subagents-row" hidden><span>子智能体调用</span><span id="ss-pop-subagents">0 个</span></div>
+                    </div>
+                </div>
+            </div>
             </div> <!-- End of input-area -->
         </main> <!-- End of chat-area -->
 
@@ -386,48 +415,7 @@
             </div>
 
             <!-- About Overlay (Covers chat area only) -->
-            <div class="about-page" id="about-modal" style="display: none;">
-                <div class="dsh-dialog-card about-dialog-card">
-                <div class="about-page-header">
-                    <div class="about-page-title">
-                        <i class="ph ph-info"></i>
-                        <h2>关于 chat-in-one</h2>
-                    </div>
-                    <button class="btn btn-icon btn-ghost" id="close-about-btn" title="关闭">
-                        <i class="ph ph-x"></i>
-                    </button>
-                </div>
-                <div class="about-page-body">
-                    <div class="about-content">
-                        <div class="about-logo"><i class="ph ph-robot"></i></div>
-                        <h1 class="about-app-name">chat-in-one</h1>
-                        <p class="about-version" id="about-version">版本 --</p>
-                        <p class="about-desc">一款基于 Electron 的 AI 对话客户端，支持多模型服务商、MCP 工具与自定义技能。</p>
-                        <div class="about-update-section">
-                            <button type="button" id="check-update-btn" class="btn btn-ghost about-update-btn">
-                                <i class="ph ph-arrow-clockwise"></i> 检查更新
-                            </button>
-                            <p id="update-status" class="about-update-status"></p>
-                            <button type="button" id="install-update-btn" class="btn btn-primary"
-                                style="display: none;">
-                                <i class="ph ph-download-simple"></i> 立即重启并安装
-                            </button>
-                        </div>
-                        <div class="about-links">
-                            <a href="https://github.com/zhtdbobo/chat-in-one" target="_blank" rel="noopener"
-                                class="about-link">
-                                <i class="ph ph-github-logo"></i> GitHub
-                            </a>
-                            <a href="https://github.com/zhtdbobo/chat-in-one/issues" target="_blank" rel="noopener"
-                                class="about-link">
-                                <i class="ph ph-chat-circle"></i> 反馈与建议
-                            </a>
-                        </div>
-                        <p class="about-license">© chat-in-one Dev Team · MIT License</p>
-                    </div>
-                </div>
-                </div>
-            </div>
+            <div id="about-modal" style="display:none;"></div>
         </main>
 
         <!-- Sandbox Area (Right Panel for Code Preview) -->
@@ -492,6 +480,10 @@
                         <i class="ph ph-lightning"></i>
                         <span>技能</span>
                     </div>
+                    <div class="settings-tab" data-tab="tab-subagents">
+                        <i class="ph ph-git-fork"></i>
+                        <span>子智能体</span>
+                    </div>
                     <div class="settings-tab" data-tab="tab-providers">
                         <i class="ph ph-cloud"></i>
                         <span>模型服务商</span>
@@ -503,6 +495,10 @@
                     <div class="settings-tab" data-tab="tab-external">
                         <i class="ph ph-plugs-connected"></i>
                         <span>外部引擎</span>
+                    </div>
+                    <div class="settings-tab" data-tab="tab-about">
+                        <i class="ph ph-info"></i>
+                        <span>关于</span>
                     </div>
                 </div>
 
@@ -528,24 +524,36 @@
                             </div>
                             <div class="settings-section-title" style="margin-top: 24px;">Agent 设置</div>
                             <div class="form-group">
-                                <label for="agent-max-steps">最大步数（1–50）</label>
-                                <input type="number" id="agent-max-steps" min="1" max="50" step="1" value="20">
-                                <p style="color: var(--text-muted); font-size: 12px; margin-top: 4px;">一次 Agent 任务最多请求模型的次数，默认 20；单个对话可在 Agent 配置中覆盖。</p>
+                                <label for="agent-max-steps">最大步数（0–500，0 = 不限步数）</label>
+                                <input type="number" id="agent-max-steps" min="0" max="500" step="1" value="0">
+                                <p style="color: var(--text-muted); font-size: 12px; margin-top: 4px;">默认 0（不限步数），与 DSH / Codex 对齐：一直执行到模型自己完成回答，或手动停止/出错为止；如需自设上限可填 1–500。子 Agent 步数在「子智能体」页单独限制。</p>
                             </div>
                             <div class="form-group">
                                 <label for="agent-llm-retry-max">模型请求重试次数（0–5）</label>
                                 <input type="number" id="agent-llm-retry-max" min="0" max="5" step="1" value="2">
                                 <p style="color: var(--text-muted); font-size: 12px; margin-top: 4px;">仅在本次尝试尚未产生可见输出时重试（限流/服务端错误/超时/网络/空响应）；默认 2 次。</p>
                             </div>
+                            <div class="settings-section-title" style="margin-top: 24px;">对话数据（导入与导出）</div>
+                            <div class="settings-data-actions">
+                                <button type="button" id="settings-export-all-btn" class="btn btn-ghost btn-sm">导出全部对话</button>
+                                <button type="button" id="export-chats-btn" class="btn btn-ghost btn-sm">选择对话导出…</button>
+                                <button type="button" id="import-chats-btn" class="btn btn-ghost btn-sm">导入对话文件…</button>
+                                <input type="file" id="import-file-input" accept=".json" style="display: none;">
+                            </div>
+                        </div>
+
+                        <div id="tab-subagents" class="tab-pane">
+                            <div class="settings-section-title">子智能体（Subagents）</div>
+                            <p class="agent-subagents-hint" style="margin-bottom: 14px;">开启后，内置 Agent 可把独立子任务委派给子 Agent 处理。下方可设置<strong>同时运行数量</strong>与<strong>单次任务累计创建数量上限</strong>；子 Agent 卡片会显示在执行过程中。</p>
                             <!-- v2.4 C: subagent settings (default off; off = v2.3.0 behaviour) -->
                             <div class="agent-subagents-settings" id="agent-subagents-settings">
-                                <div class="settings-section-title" style="margin-top: 24px;">子智能体</div>
+                                
                                 <div class="form-group">
                                     <label class="agent-subagents-toggle-label" for="agent-subagents-enabled">
                                         <input type="checkbox" id="agent-subagents-enabled" aria-describedby="agent-subagents-hint" style="width: 16px; height: 16px; flex-shrink: 0;">
                                         <span>启用子智能体（子 Agent）</span>
                                     </label>
-                                    <p id="agent-subagents-hint" class="agent-subagents-hint">开启后模型可把独立子任务委派给子 Agent，会额外消耗 token；默认关闭。关闭时完全等同 v2.3.0，无委派工具与子 Agent 界面。</p>
+                                    <p id="agent-subagents-hint" class="agent-subagents-hint">开启后模型可把独立子任务委派给子 Agent，会额外消耗 token；默认关闭。关闭时模型没有委派工具。可在下方设置同时运行数量与单次任务累计创建数量。</p>
                                 </div>
                                 <div class="form-group">
                                     <label for="agent-subagents-max-concurrent">子 Agent 并发上限（1–4）</label>
@@ -701,6 +709,34 @@
                             <p class="external-engine-note">外部模式暂只开放只读权限；工具与审批由外部引擎自行管理，不支持断点续跑，也不注入本客户端的全局 MCP、技能或子 Agent。</p>
                         </div>
 
+                        <div id="tab-about" class="tab-pane">
+                            <div class="settings-section-title">关于 chat-in-one</div>
+                            <div class="about-content settings-about-content">
+                                <div class="about-logo"><i class="ph ph-robot"></i></div>
+                                <h3 class="about-app-name">chat-in-one</h3>
+                                <p class="about-version" id="about-version">版本 --</p>
+                                <p class="about-desc">一款基于 Electron 的 AI 对话客户端，支持多模型服务商、MCP 工具与自定义技能。</p>
+                                <div class="about-update-section">
+                                    <button type="button" id="check-update-btn" class="btn btn-ghost about-update-btn">
+                                        <i class="ph ph-arrow-clockwise"></i> 检查更新
+                                    </button>
+                                    <p id="update-status" class="about-update-status"></p>
+                                    <button type="button" id="install-update-btn" class="btn btn-primary" style="display: none;">
+                                        <i class="ph ph-download-simple"></i> 立即重启并安装
+                                    </button>
+                                </div>
+                                <div class="about-links">
+                                    <a href="https://github.com/zhtdbobo/chat-in-one" target="_blank" rel="noopener" class="about-link">
+                                        <i class="ph ph-github-logo"></i> GitHub
+                                    </a>
+                                    <a href="https://github.com/zhtdbobo/chat-in-one/issues" target="_blank" rel="noopener" class="about-link">
+                                        <i class="ph ph-chat-circle"></i> 反馈与建议
+                                    </a>
+                                </div>
+                                <p class="about-license">© chat-in-one Dev Team · MIT License</p>
+                            </div>
+                        </div>
+
                     </form>
                 </div>
             </div>
@@ -763,7 +799,7 @@
                     <li>提示注入风险：网页、文件或工具返回内容中的恶意指令可能诱导模型直接写文件或执行命令，全自动下不会有人工拦截。</li>
                     <li>run_command 的沙箱仅限制工作区写入（enforcement=partial），读取与网络不受限，不是完整沙箱。</li>
                     <li>无回滚：写入的文件与执行的命令无法自动撤销。</li>
-                    <li>仅本会话有效：切换对话、切换权限档、新建对话、重启应用或窗口重新加载后即失效，需要重新确认。</li>
+                    <li>仅本会话有效：切换对话时本对话保留此档位（其他对话不受影响）；手动切换权限档、工作区变更、重启应用或窗口重新加载后即失效，需要重新确认。</li>
                 </ul>
                 <div class="agent-full-auto-actions">
                     <button type="button" class="btn btn-ghost" id="agent-full-auto-cancel">取消</button>
@@ -850,9 +886,11 @@
     <script src="src/js/modelParameters.js"></script>
     <script src="src/js/longText.js"></script>
     <script src="src/js/requests.js"></script>
+    <script src="src/js/sessionStats.js"></script>
     <script src="src/js/chat.js"></script>
     <script src="src/js/agentUi.js"></script>
     <script src="src/js/agent.js"></script>
+    <script src="src/js/localPathChips.js"></script>
     <script src="src/js/events.js"></script>
     <script src="src/js/sandbox.js"></script>
     <script src="src/js/ui.js"></script>

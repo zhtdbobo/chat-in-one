@@ -31,8 +31,8 @@ const outputPolicy = require('./outputPolicy');
 const contextBudget = require('./contextBudget');
 
 const MAX_TOOL_CALLS_PER_RUN = 200;
-const MAX_STEPS_LIMIT = 50;
-const MIN_STEPS = 1;
+const MAX_STEPS_LIMIT = 500;
+const MIN_STEPS = 0; // 0 = unlimited (DSH/Codex default)
 const FAILURE_STREAK_LIMIT = 3;
 const CONTINUATION_ALLOWED_STATUSES = new Set(['interrupted', 'max_steps', 'cancelled', 'needs_user', 'error']);
 const MAX_CONTINUATION_READONLY_RERUNS = 16;
@@ -106,7 +106,7 @@ function clampMaxSteps(requested, settingsMax) {
         const number = Number(value);
         return Number.isInteger(number) && number >= MIN_STEPS && number <= MAX_STEPS_LIMIT ? number : null;
     };
-    return pick(requested) ?? pick(settingsMax) ?? 20;
+    return pick(requested) ?? pick(settingsMax) ?? 0;
 }
 
 function addUsage(total, usage) {
@@ -284,6 +284,25 @@ function buildPausedSummary(pauseInfo, step) {
         '已执行到第 ' + step + ' 步；同一工具连续失败达到上限 3 次，后续工具调用未执行。',
         '请检查问题后重新发送消息继续（失败计数将重新开始），或停止任务。'
     ].join('\n');
+}
+
+function canSkipAskWithSessionOrReadonlyPolicy(entry, chatId, effectiveMode, prepared) {
+    const name = entry.call.name;
+    const args = prepared && prepared.args && typeof prepared.args === 'object' ? prepared.args : {};
+    if (name === 'run_command' && effectiveMode !== 'readonly') {
+        try {
+            if (require('./tools/shell').isReadonlySafeCommand(args.command)) {
+                entry.autoReadonlyShell = true;
+                return true;
+            }
+        } catch (_) { /* fall through to explicit grants */ }
+    }
+    try {
+        const approvalMemory = require('./approvalMemory');
+        if (approvalMemory.hasToolGrant(chatId, name)) return true;
+        if (approvalMemory.hasSubagentConsent(chatId) && name === 'interrupt_agent') return true;
+    } catch (_) { /* memory unavailable -> ask */ }
+    return false;
 }
 
 function boundStepSummaries(steps, maxBytes = 64 * 1024) {
@@ -596,7 +615,7 @@ async function runAgentLoop(ctx) {
             }
         };
 
-        for (let step = 1; step <= maxSteps; step++) {
+        for (let step = 1; maxSteps <= 0 || step <= maxSteps; step++) {
             throwIfAborted(controller.signal);
             stepsUsed = step;
             // v2.4 B: messages sent by the parent via send_message are delivered
@@ -864,14 +883,21 @@ async function runAgentLoop(ctx) {
                 }
             }
 
+            const modelDurationMs = Math.max(0, Date.now() - stepStartedAt);
             const calls = attemptState.dropTools ? [] : providersCompat.normalizeToolCalls(result, step);
             runStore.appendRecord(run.runId, {
                 type: 'assistant', step, content: result.content || '',
                 ...(result.reasoning ? { reasoning: result.reasoning } : {}),
                 toolCalls: calls.map(call => ({ id: call.id, name: call.name, args: call.args })),
-                finishReason: result.finishReason || null, usage: result.usage || null
+                finishReason: result.finishReason || null, usage: result.usage || null,
+                modelDurationMs,
+                ...(result.firstTokenLatency != null ? { firstTokenLatency: result.firstTokenLatency } : {})
             });
-            const stepSummary = { step, finishReason: result.finishReason || null, usage: result.usage || null, toolCalls: [] };
+            const stepSummary = {
+                step, finishReason: result.finishReason || null, usage: result.usage || null, toolCalls: [],
+                modelDurationMs,
+                ...(result.firstTokenLatency != null ? { firstTokenLatency: result.firstTokenLatency } : {})
+            };
 
             if (!calls.length) {
                 const durationMs = Date.now() - stepStartedAt;
@@ -906,8 +932,8 @@ async function runAgentLoop(ctx) {
                 runStore.appendRecord(run.runId, { type: 'notice', ...guardNotice });
             }
 
-            // Last allowed step: record every tool call as skipped and never execute it.
-            if (step === maxSteps) {
+            // Last allowed step (only when a finite cap is configured): skip tools.
+            if (maxSteps > 0 && step === maxSteps) {
                 const parsedById = new Map();
                 for (const call of calls) {
                     const parsed = parseToolArgs(call.args, { toolName: call.name });
@@ -1147,6 +1173,18 @@ async function runAgentLoop(ctx) {
                                     type: 'approval-decision', step, callId: entry.call.id,
                                     decision: 'auto_full', by: 'policy', permissionMode: 'full-auto'
                                 });
+                            } else if (canSkipAskWithSessionOrReadonlyPolicy(entry, chatId, effectiveMode, prepared)) {
+                                // v2.6.3: pure read-only shell commands in standard, or
+                                // explicit per-chat session tool grants (never reached when
+                                // readonly policy above returned deny). Audit each skipped ask.
+                                const isRoShell = entry.autoReadonlyShell === true;
+                                entry.decision = isRoShell ? 'auto_readonly' : 'allow_once';
+                                entry.appliedPermissionMode = effectiveMode;
+                                runStore.appendRecord(run.runId, {
+                                    type: 'approval-decision', step, callId: entry.call.id,
+                                    decision: entry.decision, by: isRoShell ? 'policy' : 'session_grant',
+                                    permissionMode: effectiveMode
+                                });
                             } else {
                                 const completeness = validateApprovalCompleteness(entry);
                                 if (!completeness.ok) {
@@ -1200,6 +1238,13 @@ async function runAgentLoop(ctx) {
                                         decision = 'cancelled';
                                     }
                                     const approvalFeedback = typeof opened.getFeedback === 'function' ? String(opened.getFeedback() || '').trim() : '';
+                                    if (decision === 'allow_once') {
+                                        const rememberTool = typeof opened.getRemember === 'function' && opened.getRemember() === true;
+                                        try {
+                                            const approvalMemory = require('./approvalMemory');
+                                            if (rememberTool) approvalMemory.grantToolForSession(chatId, entry.call.name);
+                                        } catch (_) { /* best-effort session memory */ }
+                                    }
                                     entry.decision = decision === 'deny' ? 'deny' : decision === 'cancelled' ? 'cancelled' : 'allow_once';
                                     const by = entry.decision === 'cancelled' ? 'run' : 'user';
                                     runStore.appendRecord(run.runId, {
@@ -1525,10 +1570,20 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             ...(typeof finalText === 'string' ? { finalText } : {})
         };
     };
+    let toolsMaybeUnsupportedPrecheck = false;
     const emitStreamEnd = extra => {
         if (endEmitted) return;
         endEmitted = true;
         const payload = buildEndPayload();
+        // Advisory tools:false hint: warn only when run actually made zero tool
+        // calls, never when a model with imprecise metadata calls tools fine.
+        const precheckUsed = (typeof stepSummaries !== 'undefined' && Array.isArray(stepSummaries) ? stepSummaries : [])
+            .reduce((sum, item) => sum + (item && Array.isArray(item.toolCalls) ? item.toolCalls.length : 0), 0);
+        if (typeof toolsMaybeUnsupportedPrecheck !== 'undefined' && toolsMaybeUnsupportedPrecheck && precheckUsed === 0 && terminalStatus === 'completed' && run) {
+            const precheck = { level: 'warn', code: 'model_tools_maybe_unsupported', message: '当前模型可能不支持工具调用，Agent 可能会自动降级为普通回答。' };
+            emitter.emit('agent-notice', precheck);
+            try { runStore.appendRecord(run.runId, { type: 'notice', ...precheck }); } catch (_) {}
+        }
         let warning = lastWarning;
         if (terminalStatus === 'cancelled') warning = undefined;
         emitter.emit('stream-end', { ...payload, warning, ...extra });
@@ -1749,9 +1804,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             emitter.emit('agent-notice', remembered);
             runStore.appendRecord(run.runId, { type: 'notice', ...remembered });
         } else if (effectiveCapabilities.tools === false) {
-            const precheck = { level: 'warn', code: 'model_tools_maybe_unsupported', message: '当前模型可能不支持工具调用，Agent 可能会自动降级为普通回答。' };
-            emitter.emit('agent-notice', precheck);
-            runStore.appendRecord(run.runId, { type: 'notice', ...precheck });
+            toolsMaybeUnsupportedPrecheck = true;
         }
 
         let agentsMd = null;

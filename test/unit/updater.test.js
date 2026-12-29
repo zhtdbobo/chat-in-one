@@ -33,7 +33,10 @@ describe('Updater install safety', () => {
             provider: 'generic',
             url: 'https://gh-proxy.com/https://github.com/zhtdbobo/chat-in-one/releases/latest/download'
         });
-        expect(UPDATE_FEEDS.github).toEqual(expect.objectContaining({ provider: 'github' }));
+        expect(UPDATE_FEEDS.github).toEqual({
+            provider: 'generic',
+            url: 'https://github.com/zhtdbobo/chat-in-one/releases/latest/download'
+        });
     });
 
     test('falls back to the official GitHub feed when the proxy fails', async () => {
@@ -50,6 +53,81 @@ describe('Updater install safety', () => {
         expect(result).toEqual(expect.objectContaining({ ok: true, source: 'github' }));
         expect(updater.setFeedURL).toHaveBeenNthCalledWith(1, UPDATE_FEEDS.proxy);
         expect(updater.setFeedURL).toHaveBeenNthCalledWith(2, UPDATE_FEEDS.github);
+        console.warn.mockRestore();
+    });
+
+    test('preflight: already on newer/equal version returns not-available without calling electron-updater', async () => {
+        const updater = { setFeedURL: jest.fn(), checkForUpdates: jest.fn() };
+        const statuses = [];
+        const preflightFetch = jest.fn().mockResolvedValue({
+            ok: true,
+            text: async () => 'version: 2.6.0\nfiles: []\n'
+        });
+        const result = await runUpdateCheckWithFallback(updater, {
+            preflightFetch,
+            currentVersion: '2.6.3',
+            sendStatus: s => statuses.push(s)
+        });
+        expect(result).toMatchObject({ ok: true, source: 'proxy', version: '2.6.0', upToDate: true });
+        expect(updater.checkForUpdates).not.toHaveBeenCalled();
+        expect(statuses).toEqual([expect.objectContaining({ type: 'checking' }), { type: 'not-available' }]);
+    });
+
+    test('preflight: times out stalled proxy via AbortSignal and falls back to GitHub generic feed', async () => {
+        const updater = {
+            setFeedURL: jest.fn(),
+            checkForUpdates: jest.fn().mockResolvedValue({ downloadPromise: new Promise(() => {}) })
+        };
+        jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const calls = [];
+        const preflightFetch = jest.fn().mockImplementation((url, init) => new Promise((resolve, reject) => {
+            calls.push(url);
+            if (url.includes('gh-proxy.com')) {
+                init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+                return; // stalled until abort
+            }
+            resolve({ ok: true, text: async () => 'version: 9.9.9\n' });
+        }));
+        const statuses = [];
+        const t0 = Date.now();
+        const result = await runUpdateCheckWithFallback(updater, {
+            preflightFetch,
+            currentVersion: '2.6.3',
+            preflightTimeoutMs: 50,
+            sendStatus: s => statuses.push(s)
+        });
+        expect(Date.now() - t0).toBeLessThan(2000);
+        expect(result).toMatchObject({ ok: true, source: 'github', version: '9.9.9' });
+        expect(calls[0]).toContain('gh-proxy.com/');
+        expect(calls[1]).toContain('https://github.com/zhtdbobo/chat-in-one/releases/latest/download/latest.yml');
+        expect(updater.setFeedURL).toHaveBeenCalledWith(UPDATE_FEEDS.github);
+        // Returned even though downloadPromise never resolves.
+        expect(statuses).toContainEqual({ type: 'available', version: '9.9.9' });
+        console.warn.mockRestore();
+    });
+
+    test('preflight: returns failure after all sources fail and clears stuck checkForUpdatesPromise on timeout', async () => {
+        jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const preflightFetch = jest.fn().mockRejectedValue(new Error('HTTP 502'));
+        const updater = { setFeedURL: jest.fn(), checkForUpdates: jest.fn() };
+        const result = await runUpdateCheckWithFallback(updater, {
+            preflightFetch, currentVersion: '2.6.3', sendStatus: () => {}
+        });
+        expect(result.ok).toBe(false);
+        expect(updater.checkForUpdates).not.toHaveBeenCalled();
+
+        // Legacy metadata path with hung updater.checkForUpdates() must clear singleton promise.
+        const hung = {
+            setFeedURL: jest.fn(),
+            checkForUpdates: jest.fn().mockImplementation(function () {
+                const p = new Promise(() => {});
+                hung.checkForUpdatesPromise = p;
+                return p;
+            })
+        };
+        const res2 = await runUpdateCheckWithFallback(hung, { sources: ['proxy'], timeoutMs: 40 });
+        expect(res2.ok).toBe(false);
+        expect(hung.checkForUpdatesPromise).toBeNull();
         console.warn.mockRestore();
     });
 });

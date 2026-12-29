@@ -1,8 +1,10 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
     // App info & update
     getAppVersion: () => ipcRenderer.invoke('get-app-version'),
+    getFilePath: (file) => { try { return webUtils.getPathForFile(file) || ''; } catch (_) { return ''; } },
+    resolveLocalPathInfo: (paths) => ipcRenderer.invoke('resolve-local-path-info', { paths: Array.isArray(paths) ? paths : [] }),
     checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
     installUpdate: () => ipcRenderer.invoke('install-update'),
     onUpdateStatus: (callback) => {

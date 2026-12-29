@@ -2,39 +2,36 @@
 
 let updateStatusUnsubscribe = null;
 
-async function openAbout() {
-    if (typeof closeAllModals === 'function') closeAllModals();
+async function refreshAboutVersion() {
     const versionEl = document.getElementById('about-version');
-    if (versionEl && window.api && window.api.getAppVersion) {
+    if (!versionEl) return;
+    if (window.api && typeof window.api.getAppVersion === 'function') {
         try {
             const v = await window.api.getAppVersion();
             versionEl.textContent = '版本 ' + (v || '--');
-        } catch (e) {
-            versionEl.textContent = '版本 --';
-        }
+            return;
+        } catch (_) { /* fall through */ }
     }
+    versionEl.textContent = '版本 --';
+}
 
-    setUpdateStatus('', false);
-    const installBtn = document.getElementById('install-update-btn');
-    if (installBtn) installBtn.style.display = 'none';
-
-    if (updateStatusUnsubscribe) {
-        updateStatusUnsubscribe();
-        updateStatusUnsubscribe = null;
-    }
-    if (window.api && window.api.onUpdateStatus) {
-        updateStatusUnsubscribe = window.api.onUpdateStatus(handleUpdateStatus);
-    }
-
-    if (aboutModal) aboutModal.style.display = 'flex';
+async function openAbout() {
+    if (typeof closeAllModals === 'function') closeAllModals();
+    if (typeof openSettings === 'function') openSettings();
+    const aboutTab = document.querySelector('.settings-tab[data-tab="tab-about"]');
+    if (aboutTab) aboutTab.click();
+    await refreshAboutVersion();
 }
 
 function closeAbout() {
-    if (updateStatusUnsubscribe) {
-        updateStatusUnsubscribe();
-        updateStatusUnsubscribe = null;
+    // About now lives inside the Settings modal; keep global update listener alive.
+}
+
+function ensureUpdateStatusSubscription() {
+    if (updateStatusUnsubscribe) return;
+    if (window.api && typeof window.api.onUpdateStatus === 'function') {
+        updateStatusUnsubscribe = window.api.onUpdateStatus(handleUpdateStatus);
     }
-    if (aboutModal) aboutModal.style.display = 'none';
 }
 
 function setUpdateStatus(text, isError) {
@@ -48,7 +45,7 @@ function setUpdateStatus(text, isError) {
 function handleUpdateStatus(data) {
     const statusEl = document.getElementById('update-status');
     const installBtn = document.getElementById('install-update-btn');
-    if (!data || !data.type) return;
+    if (!statusEl || !data || !data.type) return;
 
     switch (data.type) {
         case 'available':
@@ -106,6 +103,10 @@ async function checkForUpdates() {
 }
 
 function initAboutEvents() {
+    // Subscribe once globally so opening Settings -> 关于 directly (without openAbout)
+    // still receives live check/download status events.
+    ensureUpdateStatusSubscription();
+    refreshAboutVersion();
     const checkBtn = document.getElementById('check-update-btn');
     const installBtn = document.getElementById('install-update-btn');
     if (checkBtn) checkBtn.addEventListener('click', checkForUpdates);

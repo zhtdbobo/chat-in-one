@@ -114,7 +114,7 @@ afterAll(() => {
 });
 
 describe('Agent M2 独立验收（产品/安全口径）', () => {
-    test('save-settings 只能修改 Agent maxSteps（1–50），安全/上限字段与主进程独占 key 不可由渲染层改写', () => {
+    test('save-settings 只能修改 Agent maxSteps（0–500，0=不限），安全/上限字段与主进程独占 key 不可由渲染层改写', () => {
         const saveSettings = handleMap.get('save-settings');
         if (typeof saveSettings !== 'function') throw new Error('[未实现] save-settings IPC 处理器不存在');
         const store = getStore();
@@ -135,7 +135,7 @@ describe('Agent M2 独立验收（产品/安全口径）', () => {
         };
         expect(saveSettings(trustedEvent(), hostile)).toBe(true);
         let saved = store.get('settings');
-        expect(saved.agent.maxSteps).toBe(50);
+        expect(saved.agent.maxSteps).toBe(500);
         expect(saved.agent.allowPrivateNetworkFetch).toBe(false);
         expect(saved.agent.commandTimeoutMs).toBe(60000);
         expect(saved.agent.toolResultMaxChars).toBe(24000);
@@ -151,14 +151,14 @@ describe('Agent M2 独立验收（产品/安全口径）', () => {
         lower.providers = [{ ...lower.providers[0], apiKey: '__MASKED__' }];
         lower.agent = { maxSteps: 0, allowPrivateNetworkFetch: true };
         expect(saveSettings(trustedEvent(), lower)).toBe(true);
-        expect(store.get('settings').agent.maxSteps).toBe(1);
+        expect(store.get('settings').agent.maxSteps).toBe(0);
         expect(store.get('settings').agent.allowPrivateNetworkFetch).toBe(false);
 
         const nonNumeric = JSON.parse(JSON.stringify(store.get('settings')));
         nonNumeric.providers = [{ ...nonNumeric.providers[0], apiKey: '__MASKED__' }];
         nonNumeric.agent = { maxSteps: 'many' };
         expect(saveSettings(trustedEvent(), nonNumeric)).toBe(true);
-        expect(store.get('settings').agent.maxSteps).toBe(20);
+        expect(store.get('settings').agent.maxSteps).toBe(0);
         expect(store.get('settings').agent.commandTimeoutMs).toBe(60000);
         expect(store.get('settings').agent.allowPrivateNetworkFetch).toBe(false);
     });
