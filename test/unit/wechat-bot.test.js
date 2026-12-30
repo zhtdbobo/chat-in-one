@@ -3,8 +3,9 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const crypto = require('node:crypto');
 
-const { createIlinkClient, chunkText, trustedIlinkBase } = require('../../src/js/main/wechat/ilinkClient');
+const { createIlinkClient, chunkText, trustedIlinkBase, trustedCdnUrl, decodeAesKey, decryptMediaBuffer } = require('../../src/js/main/wechat/ilinkClient');
 const { WechatBotManager, DEFAULT_WECHAT_WORKSPACE_PATH } = require('../../src/js/main/wechat/wechatBot');
 
 function makeFakeStore(seed = {}) {
@@ -148,6 +149,152 @@ describe('ilinkClient protocol & safety', () => {
         const evilFetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ status: 'confirmed', bot_token: 'T', baseurl: 'https://evil.internal.local' }) });
         await expect(createIlinkClient({ fetchFn: evilFetch }).loginWait('Q', 1000)).rejects.toThrow(/不可信/);
     });
+
+    test('CDN media download: AES key encodings, AES-128-ECB decrypt, trusted host allowlist and no token leak', async () => {
+        const rawKey = crypto.randomBytes(16);
+        const hexKey = rawKey.toString('hex');
+        const b64RawKey = rawKey.toString('base64');
+        const b64HexKey = Buffer.from(hexKey, 'utf8').toString('base64');
+        expect(decodeAesKey(hexKey).equals(rawKey)).toBe(true);
+        expect(decodeAesKey(b64RawKey).equals(rawKey)).toBe(true);
+        expect(decodeAesKey(b64HexKey).equals(rawKey)).toBe(true);
+
+        expect(trustedCdnUrl('https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=x')).toBeTruthy();
+        expect(trustedCdnUrl('http://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=x')).toBeNull();
+        expect(trustedCdnUrl('https://novac2c.cdn.weixin.qq.com.evil.com/x')).toBeNull();
+        expect(trustedCdnUrl('https://user:pw@novac2c.cdn.weixin.qq.com/x')).toBeNull();
+
+        const plainPng = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), crypto.randomBytes(64)]);
+        const cipher = crypto.createCipheriv('aes-128-ecb', rawKey, null);
+        const encrypted = Buffer.concat([cipher.update(plainPng), cipher.final()]);
+        expect(decryptMediaBuffer(encrypted, b64HexKey, { kind: 'image' }).equals(plainPng)).toBe(true);
+        expect(decryptMediaBuffer(plainPng, null, { kind: 'image' }).equals(plainPng)).toBe(true); // plaintext image magic path
+
+        const fetchCalls = [];
+        const fetchFn = async (url, init) => {
+            fetchCalls.push({ url: String(url), init });
+            return {
+                ok: true, status: 200,
+                headers: { get: () => String(encrypted.length) },
+                arrayBuffer: async () => encrypted.buffer.slice(encrypted.byteOffset, encrypted.byteOffset + encrypted.length)
+            };
+        };
+        const client = createIlinkClient({ fetchFn });
+        const item = { type: 2, image_item: { file_name: 'pic.png', media: { encrypt_query_param: 'ENCQ1', aes_key: b64HexKey } } };
+        const result = await client.downloadMedia(item);
+        expect(result.buffer.equals(plainPng)).toBe(true);
+        expect(result.mimeType).toBe('image/png');
+        expect(fetchCalls[0].url).toBe('https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=ENCQ1');
+        expect(fetchCalls[0].init.headers.authorization).toBeUndefined();
+        expect(fetchCalls[0].init.headers.Authorization).toBeUndefined();
+        expect(fetchCalls[0].init.redirect).toBe('error');
+
+        // Untrusted full_url falls back to official CDN encrypt_query_param URL, never fetches evil host.
+        await client.downloadMedia({ type: 2, image_item: { media: { full_url: 'https://evil.example.com/steal', encrypt_query_param: 'SAFEQ', aes_key: hexKey } } });
+        expect(fetchCalls[1].url).toContain('https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=SAFEQ');
+        await expect(client.downloadMedia({ type: 4, file_item: { file_name: 'a.bin', media: { full_url: 'https://evil.example.com/a' } } }))
+            .rejects.toMatchObject({ code: 'untrusted_cdn_url' });
+        await expect(client.downloadMedia({ type: 5, video_item: { video_size: 30 * 1024 * 1024, media: { encrypt_query_param: 'BIG', aes_key: hexKey } } }))
+            .rejects.toMatchObject({ code: 'media_too_large' });
+        expect(fetchCalls.length).toBe(2); // oversized/untrusted did not issue network request
+    });
+
+    test('outbound media: getuploadurl -> AES-128-ECB CDN POST -> x-encrypted-param -> sendmessage image/file items', async () => {
+        const plainPdf = Buffer.from('PDF-BYTES-hello-wechat-file', 'utf8');
+        const plainPng = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('image-body')]);
+        const byParam = new Map();
+        const sentMsgs = [];
+        const calls = [];
+        let uploadCount = 0;
+        const fetchFn = async (url, init) => {
+            calls.push({ url: String(url), init });
+            const jsonRes = obj => ({ ok: true, status: 200, text: async () => JSON.stringify(obj) });
+            if (String(url).includes('getuploadurl')) {
+                const b = JSON.parse(init.body);
+                expect(init.headers.authorization).toBe('Bearer T-UP');
+                expect(b.to_user_id).toBe('u-owner');
+                expect(b.no_need_thumb).toBe(true);
+                expect(b.aeskey).toMatch(/^[0-9a-f]{32}$/);
+                expect(b.rawfilemd5).toHaveLength(32);
+                const padded = Math.ceil((b.rawsize + 1) / 16) * 16;
+                expect(b.filesize).toBe(padded);
+                const param = 'UPPARAM-' + uploadCount++;
+                byParam.set(param, b);
+                // Only upload_param returned -> must construct CDN fallback URL.
+                return jsonRes({ ret: 0, upload_param: param });
+            }
+            if (String(url).includes('/c2c/upload')) {
+                expect(init.method).toBe('POST');
+                expect(init.headers['Content-Type']).toBe('application/octet-stream');
+                expect(init.headers.authorization).toBeUndefined();
+                const u = new URL(String(url));
+                const param = u.searchParams.get('encrypted_query_param');
+                const req = byParam.get(param);
+                expect(u.searchParams.get('filekey')).toBe(req.filekey);
+                const cipherBytes = Buffer.from(init.body);
+                expect(cipherBytes.length).toBe(req.filesize);
+                const key = Buffer.from(req.aeskey, 'hex');
+                const decipher = crypto.createDecipheriv('aes-128-ecb', key, null);
+                const plain = Buffer.concat([decipher.update(cipherBytes), decipher.final()]);
+                expect(crypto.createHash('md5').update(plain).digest('hex')).toBe(req.rawfilemd5);
+                byParam.set('DOWN-' + param, plain);
+                return { ok: true, status: 200, headers: { get: h => h.toLowerCase() === 'x-encrypted-param' ? 'DOWN-' + param : null } };
+            }
+            if (String(url).includes('sendmessage')) {
+                const b = JSON.parse(init.body);
+                sentMsgs.push(b.msg);
+                return jsonRes({ ret: 0 });
+            }
+            throw new Error('unexpected url ' + url);
+        };
+        const client = createIlinkClient({ fetchFn });
+        const r1 = await client.sendFile('https://ilinkai.weixin.qq.com', 'T-UP', 'u-owner', 'CTX-9', plainPdf, '季度报告.pdf', { retryGapMs: 0 });
+        expect(r1.kind).toBe('file');
+        const fileMsg = sentMsgs[0];
+        expect(fileMsg.context_token).toBe('CTX-9');
+        expect(fileMsg.message_type).toBe(2);
+        expect(fileMsg.item_list[0].type).toBe(4);
+        expect(fileMsg.item_list[0].file_item.file_name).toBe('季度报告.pdf');
+        expect(fileMsg.item_list[0].file_item.len).toBe(String(plainPdf.length));
+        expect(fileMsg.item_list[0].file_item.media.encrypt_type).toBe(1);
+        expect(Buffer.from(fileMsg.item_list[0].file_item.media.aes_key, 'base64').toString('utf8')).toMatch(/^[0-9a-f]{32}$/);
+        const dlParam = fileMsg.item_list[0].file_item.media.encrypt_query_param;
+        expect(byParam.get(dlParam).equals(plainPdf)).toBe(true);
+
+        const r2 = await client.sendFile('https://ilinkai.weixin.qq.com', 'T-UP', 'u-owner', 'CTX-9', plainPng, 'chart.png', { retryGapMs: 0 });
+        expect(r2.kind).toBe('image');
+        const imgItem = sentMsgs[1].item_list[0];
+        expect(imgItem.type).toBe(2);
+        expect(imgItem.image_item.mid_size).toBeGreaterThan(plainPng.length - 16);
+        expect(imgItem.image_item.aeskey).toBeUndefined(); // top-level aeskey only for inbound, omitted outbound
+
+        const { mediaKindForFile, buildMediaItemForKind } = require('../../src/js/main/wechat/ilinkClient');
+        expect(mediaKindForFile('demo.mp4')).toBe('video');
+        const vidItem = buildMediaItemForKind('video', { encryptQueryParam: 'Q', aesKeyBase64: 'AAA=', cipherSize: 32, fileName: 'demo.mp4' });
+        expect(vidItem.type).toBe(5);
+        expect(vidItem.video_item.video_size).toBe(32);
+
+        // 4xx CDN failure aborts immediately without retrying
+        const callsBefore = calls.length;
+        const failClient = createIlinkClient({
+            fetchFn: async (url) => {
+                if (String(url).includes('getuploadurl')) return { ok: true, status: 200, text: async () => JSON.stringify({ upload_full_url: 'https://novac2c.cdn.weixin.qq.com/c2c/upload?encrypted_query_param=p1&filekey=f1' }) };
+                return { ok: false, status: 403, headers: { get: () => 'denied' }, arrayBuffer: async () => new ArrayBuffer(0) };
+            }
+        });
+        await expect(failClient.sendFile('https://ilinkai.weixin.qq.com', 'T', 'u', 'C', plainPdf, 'a.pdf')).rejects.toMatchObject({ code: 'cdn_upload_rejected' });
+        expect(calls.length).toBe(callsBefore); // uses its own fetchFn, counted separately below
+        // Untrusted upload_full_url is rejected before any upload POST
+        const evilUploadUrls = [];
+        const evilClient = createIlinkClient({
+            fetchFn: async (url) => {
+                evilUploadUrls.push(String(url));
+                return { ok: true, status: 200, text: async () => JSON.stringify({ upload_full_url: 'https://evil.example.com/upload' }) };
+            }
+        });
+        await expect(evilClient.sendFile('https://ilinkai.weixin.qq.com', 'T', 'u', 'C', plainPdf, 'a.pdf')).rejects.toMatchObject({ code: 'untrusted_cdn_url' });
+        expect(evilUploadUrls.length).toBe(1); // only getuploadurl, no POST to evil host
+    });
 });
 
 describe('WechatBotManager runtime', () => {
@@ -275,12 +422,179 @@ describe('WechatBotManager runtime', () => {
         expect('permissionMode' in saved).toBe(false);
     });
 
-    test('voice transcript is accepted as text; media-only gets friendly hint', async () => {
+    test('voice transcript is accepted as text; unsupported media-only gets friendly hint', async () => {
         await pairDirectly('owner-1');
         await manager._handleIncomingMessage({ from_user_id: 'owner-1', message_type: 1, client_id: 'v1', context_token: 'C', item_list: [{ type: 3, voice_item: { text: '整理一下文件夹' } }] });
         expect(runs.length).toBe(1);
-        await manager._handleIncomingMessage({ from_user_id: 'owner-1', message_type: 1, client_id: 'img1', context_token: 'C', item_list: [{ type: 2, image_item: {} }] });
+        await manager._handleIncomingMessage({ from_user_id: 'owner-1', message_type: 1, client_id: 'emoji1', context_token: 'C', item_list: [{ type: 6, emoji_item: {} }] });
         expect(client.sent[client.sent.length - 1].text).toContain('非文字消息');
+        expect(runs.length).toBe(1);
+        // Image item without any download reference fails clearly without starting an Agent run.
+        await manager._handleIncomingMessage({ from_user_id: 'owner-1', message_type: 1, client_id: 'img1', context_token: 'C', item_list: [{ type: 2, image_item: {} }] });
+        expect(client.sent[client.sent.length - 1].text).toContain('媒体接收失败');
+        expect(runs.length).toBe(1);
+    });
+
+    test('non-text input: vision image parts, text file inline, path sanitization and non-vision fallback', async () => {
+        await pairDirectly('owner-1');
+        manager.deps.resolveModelInfo = () => ({ inputModalities: ['text', 'image'], capabilities: { vision: true }, contextWindow: 64000, reasoningEfforts: {} });
+        const pngBytes = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(48, 7)]);
+        client.downloadMedia = jest.fn(async ref => {
+            if (ref.kind === 'image') return { ok: true, kind: 'image', buffer: pngBytes, mimeType: 'image/png', fileName: ref.fileName };
+            if (ref.kind === 'file') return { ok: true, kind: 'file', buffer: Buffer.from('const answer = 42;\n', 'utf8'), mimeType: 'text/plain', fileName: ref.fileName };
+            return { ok: true, kind: ref.kind, buffer: Buffer.from('SILKVOICE', 'utf8'), mimeType: 'application/octet-stream', fileName: ref.fileName };
+        });
+
+        // 1. Image + text on vision-capable model -> OpenAI image_url content parts
+        await manager._handleIncomingMessage({
+            from_user_id: 'owner-1', message_type: 1, client_id: 'img-ok-1', context_token: 'C1',
+            item_list: [
+                { type: 1, text_item: { text: '看看这张图' } },
+                { type: 2, image_item: { file_name: 'pic.png', media: { encrypt_query_param: 'QIMG', aes_key: '00112233445566778899aabbccddeeff' } } }
+            ]
+        });
+        expect(runs.length).toBe(1);
+        const lastModelMsgs = runs[0].req.messages;
+        const lastContent = lastModelMsgs[lastModelMsgs.length - 1].content;
+        expect(Array.isArray(lastContent)).toBe(true);
+        expect(lastContent.some(p => p.type === 'image_url' && p.image_url.url.startsWith('data:image/png;base64,'))).toBe(true);
+        expect(lastContent.find(p => p.type === 'text').text).toContain('看看这张图');
+        const savedUserMsg = store.get('chats')[0].messages.find(m => m.role === 'user');
+        expect(savedUserMsg.content.attachments[0].name).toBe('pic.png');
+        const inboxDir = path.join(manager._wechatWorkspaceRoot(), 'wechat-inbox');
+        const savedImages = fs.readdirSync(inboxDir).filter(f => f.endsWith('.png'));
+        expect(savedImages.length).toBe(1);
+        expect(fs.readFileSync(path.join(inboxDir, savedImages[0])).equals(pngBytes)).toBe(true);
+
+        // 2. Text file -> full file saved in inbox, sanitized filename, content inlined for model
+        await manager._handleIncomingMessage({
+            from_user_id: 'owner-1', message_type: 1, client_id: 'file-ok-1', context_token: 'C2',
+            item_list: [
+                { type: 1, text_item: { text: '总结这个文件' } },
+                { type: 4, file_item: { file_name: '../../notes.txt', len: '17', media: { encrypt_query_param: 'QFILE', aes_key: '00112233445566778899aabbccddeeff' } } }
+            ]
+        });
+        expect(runs.length).toBe(2);
+        const fileTurnMsgs = runs[1].req.messages;
+        const fileContent = fileTurnMsgs[fileTurnMsgs.length - 1].content;
+        expect(typeof fileContent).toBe('string');
+        expect(fileContent).toContain('文本文件附件: notes.txt');
+        expect(fileContent).toContain('const answer = 42;');
+        expect(fs.readdirSync(inboxDir).some(f => f.includes('notes.txt'))).toBe(true);
+        expect(fs.existsSync(path.join(manager._wechatWorkspaceRoot(), 'notes.txt'))).toBe(false); // never escapes inbox
+
+        // 3. Non-vision model -> image saved to workspace path, not sent as image_url, user informed
+        manager.deps.resolveModelInfo = () => ({ inputModalities: ['text'], capabilities: {}, contextWindow: 64000, reasoningEfforts: {} });
+        await manager._handleIncomingMessage({
+            from_user_id: 'owner-1', message_type: 1, client_id: 'img-text-only', context_token: 'C3',
+            item_list: [{ type: 2, image_item: { media: { encrypt_query_param: 'QIMG2', aes_key: '00112233445566778899aabbccddeeff' } } }]
+        });
+        expect(runs.length).toBe(3);
+        const textOnlyMsgs = runs[2].req.messages;
+        const textOnlyContent = textOnlyMsgs[textOnlyMsgs.length - 1].content;
+        expect(typeof textOnlyContent).toBe('string');
+        expect(textOnlyContent).toContain('wechat-inbox/');
+        expect(textOnlyContent).toContain('未声明图片视觉能力');
+        expect(client.sent.map(s => s.text).join('\n')).toContain('未声明图片视觉能力');
+
+        // 4. Voice without transcript -> downloads audio and informs model/user
+        await manager._handleIncomingMessage({
+            from_user_id: 'owner-1', message_type: 1, client_id: 'voice-raw-1', context_token: 'C4',
+            item_list: [{ type: 3, voice_item: { media: { encrypt_query_param: 'QV', aes_key: '00112233445566778899aabbccddeeff' } } }]
+        });
+        expect(runs.length).toBe(4);
+        expect(client.sent.map(s => s.text).join('\n')).toContain('没有文字转写的语音');
+    });
+
+    test('/context and /subagent view live context budget, subagent lifecycle and history', async () => {
+        manager.shutdownSync();
+        buildManager({
+            runAgentFn: async (event, req) => {
+                runs.push({ event, req });
+                event.reply('agent-event', { type: 'agent-step-start', requestId: req.requestId, runId: 'run-parent-abcdef', step: 1 });
+                event.reply('agent-event', {
+                    type: 'agent-context-budget', requestId: req.requestId, step: 2,
+                    estimatedInput: 50000, outputReserve: 4096, toolSchemaTokens: 2048,
+                    contextWindowTokens: 128000, remaining: 71752, percent: 42, unknownWindow: false,
+                    prunedCount: 1, spilledCount: 0, actions: []
+                });
+                event.reply('agent-event', {
+                    type: 'agent-subagent-start', requestId: req.requestId, subagentId: 'sa-1',
+                    runId: 'run-child-123456', parentRunId: 'run-parent-abcdef', rootRunId: 'run-parent-abcdef',
+                    name: '代码审查员', task: '检查核心模块的安全性', depth: 1, maxSteps: 12
+                });
+                event.reply('agent-event', {
+                    type: 'agent-subagent-update', requestId: req.requestId, subagentId: 'sa-1',
+                    rootRunId: 'run-parent-abcdef', status: 'running', step: 3, maxSteps: 12, phase: '正在检查文件'
+                });
+                event.reply('agent-event', {
+                    type: 'agent-subagent-end', requestId: req.requestId, subagentId: 'sa-1',
+                    rootRunId: 'run-parent-abcdef', runId: 'run-child-123456', name: '代码审查员',
+                    status: 'completed', stopReason: 'completed', durationMs: 3500,
+                    usage: { total_tokens: 12345 }, outputPreview: '发现 0 个高危问题'
+                });
+                event.reply('stream-chunk', { content: '子智能体检查完毕' });
+                event.reply('stream-end', { status: 'complete' });
+            }
+        });
+        await pairDirectly('owner-1');
+        await manager.handleOwnerText('审查一下代码', 'CTX');
+        const runReply = client.sent.map(s => s.text).join('\n');
+        expect(runReply).toContain('子智能体检查完毕');
+        expect(runReply).toContain('上下文占用：约 42%');
+        expect(runReply).toContain('本轮子智能体 1 个：完成 1');
+
+        // Parent runId must not be overwritten by child subagent runId
+        const assistantMsg = store.get('chats')[0].messages.find(m => m.role === 'assistant');
+        expect(assistantMsg.agent && assistantMsg.agent.runId).toBe('run-parent-abcdef');
+
+        client.sent.length = 0;
+        await manager.handleOwnerText('/context', 'CTX');
+        const ctxText = client.sent.map(s => s.text).join('\n');
+        expect(ctxText).toContain('约 42%');
+        expect(ctxText).toContain('50,000');
+        expect(ctxText).toContain('128,000');
+
+        client.sent.length = 0;
+        await manager.handleOwnerText('/status', 'CTX');
+        expect(client.sent.map(s => s.text).join('\n')).toContain('上下文占用：约 42%');
+
+        const chatId = manager.data.targetChatId;
+        expect(store.get('chats').find(c => c.id === chatId).subagentsEnabled).not.toBe(true);
+        client.sent.length = 0;
+        await manager.handleOwnerText('/subagent', 'CTX'); // bare /subagent now VIEWS status (does not toggle)
+        const subText = client.sent.map(s => s.text).join('\n');
+        expect(subText).toContain('子智能体情况');
+        expect(subText).toContain('代码审查员');
+        expect(subText).toContain('已完成');
+        expect(store.get('chats').find(c => c.id === chatId).subagentsEnabled).not.toBe(true);
+
+        client.sent.length = 0;
+        await manager.handleOwnerText('/agents', 'CTX');
+        expect(client.sent.map(s => s.text).join('\n')).toContain('子智能体情况');
+        await manager.handleOwnerText('/subagent on', 'CTX');
+        expect(store.get('chats').find(c => c.id === chatId).subagentsEnabled).toBe(true);
+        await manager.handleOwnerText('/subagent off', 'CTX');
+        expect(store.get('chats').find(c => c.id === chatId).subagentsEnabled).toBe(false);
+
+        // Fallback to runStore records after in-memory cache is cleared (e.g. restart)
+        manager.chatContextBudgets.clear();
+        manager.chatSubagents.clear();
+        manager.deps.getRunStore = () => ({
+            listRuns: ({ includeSubagents } = {}) => includeSubagents
+                ? [{ runId: 'run-child-999999', depth: 1, name: '历史子任务', status: 'completed', startedAt: 12345, stepCount: 4 }]
+                : [{ runId: 'run-root-999999', depth: 0, startedAt: 12340 }],
+            getRun: () => ({
+                ok: true,
+                records: [{ type: 'context-budget', step: 3, estimatedInput: 70000, outputReserve: 4096, toolSchemaTokens: 2000, contextWindowTokens: 200000, remaining: 123904, percent: 38, unknownWindow: false }]
+            })
+        });
+        client.sent.length = 0;
+        await manager.handleOwnerText('/context', 'CTX');
+        expect(client.sent.map(s => s.text).join('\n')).toContain('约 38%');
+        client.sent.length = 0;
+        await manager.handleOwnerText('/subagent', 'CTX');
+        expect(client.sent.map(s => s.text).join('\n')).toContain('历史子任务');
     });
 
     test('commands: /help /new /list /use /model /effort /think /subagent /term /ls /cat /status', async () => {
@@ -471,5 +785,77 @@ describe('WechatBotManager runtime', () => {
         const disk = fs.readFileSync(manager.statePath, 'utf8');
         expect(disk.includes('BOT-TOKEN-XYZ')).toBe(false);
         expect(JSON.parse(disk).ownerUserId).toBe('');
+    });
+
+    test('model-produced files auto-send to WeChat; /send supports path, index, last and blocks escapes/secrets', async () => {
+        await pairDirectly('owner-1');
+        const root = manager._wechatWorkspaceRoot();
+        fs.mkdirSync(path.join(root, 'out'), { recursive: true });
+        fs.mkdirSync(path.join(root, 'wechat-inbox'), { recursive: true });
+        fs.writeFileSync(path.join(root, 'wechat-inbox', 'user-upload.png'), 'original-user-upload'); // must not be echoed
+        fs.writeFileSync(path.join(dir, 'outside-workspace.txt'), 'outside-secret-doc');
+
+        const sentMedia = [];
+        client.sendFile = jest.fn(async (base, token, to, ctx, buf, fileName) => {
+            sentMedia.push({ to, ctx, buf: Buffer.from(buf), fileName });
+            return { ok: true };
+        });
+        manager.deps.runAgent = async (event) => {
+            fs.mkdirSync(path.join(root, 'out'), { recursive: true });
+            fs.writeFileSync(path.join(root, 'out', 'report.pdf'), Buffer.from('%PDF-1.4 report-content'));
+            fs.writeFileSync(path.join(root, 'out', 'chart.png'), Buffer.from('PNG-CHART-BYTES'));
+            fs.writeFileSync(path.join(root, '.env'), 'SECRET=must-not-send'); // sensitive file must be skipped
+            fs.writeFileSync(path.join(root, 'out', 'private.pem'), 'PRIVATE KEY'); // sensitive suffix skipped
+            event.reply('stream-chunk', { content: '报告和图表已生成到 out 目录' });
+            event.reply('stream-end', { status: 'complete' });
+        };
+
+        await manager.handleOwnerText('生成报告和图表', 'CTX-PROD');
+        const names = sentMedia.map(m => m.fileName).sort();
+        expect(names).toEqual(['chart.png', 'report.pdf']);
+        expect(sentMedia.every(m => m.ctx === 'CTX-PROD' && m.to === 'owner-1')).toBe(true);
+        const pdfSent = sentMedia.find(m => m.fileName === 'report.pdf');
+        expect(pdfSent.buf.toString('utf8')).toBe('%PDF-1.4 report-content');
+        expect(client.sent.map(s => s.text).join('\n')).toContain('本次新增/修改 2 个文件');
+
+        // Bare /send lists recent produced artifacts with indices
+        client.sent.length = 0;
+        await manager.handleOwnerText('/send', 'CTX-S');
+        const listText = client.sent.map(s => s.text).join('\n');
+        expect(listText).toContain('out/report.pdf');
+        expect(listText).toContain('/send 序号');
+
+        // /send 1 resends by index
+        sentMedia.length = 0;
+        await manager.handleOwnerText('/send 1', 'CTX-1');
+        expect(sentMedia.length).toBe(1);
+        expect(sentMedia[0].ctx).toBe('CTX-1');
+
+        // Explicit path works even while a run is active
+        manager.activeRun = { requestId: 'running-x', chatId: 'c', startedAt: Date.now() };
+        sentMedia.length = 0;
+        await manager.handleOwnerText('/send out/chart.png', 'CTX-2');
+        expect(sentMedia.length).toBe(1);
+        expect(sentMedia[0].fileName).toBe('chart.png');
+        manager.activeRun = null;
+
+        // Traversal outside workspace is refused
+        client.sent.length = 0;
+        sentMedia.length = 0;
+        await manager.handleOwnerText('/send ../outside-workspace.txt', 'CTX-3');
+        expect(sentMedia.length).toBe(0);
+        expect(client.sent.map(s => s.text).join('\n')).toContain('路径越界');
+
+        // Sensitive file explicitly requested via /send is refused
+        client.sent.length = 0;
+        await manager.handleOwnerText('/send .env', 'CTX-4');
+        expect(sentMedia.length).toBe(0);
+        expect(client.sent.map(s => s.text).join('\n')).toContain('安全');
+
+        // Upload/send failure surfaces a readable error instead of throwing
+        client.sendFile.mockRejectedValueOnce(new Error('CDN 上传失败（HTTP 500）'));
+        client.sent.length = 0;
+        await manager.handleOwnerText('/send out/report.pdf', 'CTX-5');
+        expect(client.sent.map(s => s.text).join('\n')).toContain('发送文件失败');
     });
 });

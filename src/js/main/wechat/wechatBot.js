@@ -16,10 +16,32 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createIlinkClient, chunkText } = require('./ilinkClient');
+const { extractMediaRef } = require('./ilinkClient');
+const { processWechatMediaItems, buildModelMessagesFromChat } = require('./mediaInput');
+const textBudget = require('../../textBudget');
+const contextBudgetBuilder = require('../agent/contextBudget');
 
 const MAX_REPLY_FOR_WECHAT = 16000;
 const APPROVAL_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const DEFAULT_WECHAT_WORKSPACE_PATH = 'D:\\Program\\Compiler\\GitFile\\LightPilot-app';
+const MAX_OUTBOUND_FILE_BYTES = 20 * 1024 * 1024;
+const MAX_AUTO_SEND_FILES = 4; // keep total outbound msgs well inside WeChat's per-window budget
+
+const SNAPSHOT_SKIP_DIRS = new Set([
+    '.git', '.svn', '.hg', 'node_modules', '.venv', 'venv', '__pycache__',
+    '.idea', '.vscode', '.cache', 'dist', 'build', 'wechat-inbox'
+]);
+
+function isSensitiveRelPath(rel) {
+    const norm = String(rel || '').replace(/\\/g, '/').toLowerCase();
+    const segs = norm.split('/').filter(Boolean);
+    if (segs.some(s => s === '.git' || s === '.svn' || s === '.hg')) return true;
+    const base = segs[segs.length - 1] || '';
+    if (base.startsWith('.env') && base !== '.env.example') return true;
+    if (['.npmrc', '.git-credentials', '.gitconfig', 'id_rsa', 'id_ed25519', 'id_ecdsa'].includes(base)) return true;
+    if (/\.(pem|key|pfx|p12|keystore|jks)$/.test(base)) return true;
+    return false;
+}
 
 function maskId(id) {
     const s = String(id || '');
@@ -96,6 +118,45 @@ function extractTextFromItems(msg) {
     return { text: texts.join('\n').trim(), hasMediaOnly };
 }
 
+function fmtTokens(value) {
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.round(n).toLocaleString('en-US') : '0';
+}
+
+function normalizeBudgetRecord(rec) {
+    const src = rec && typeof rec === 'object' ? rec : {};
+    return {
+        step: Math.max(1, Math.floor(Number(src.step) || 1)),
+        estimatedInput: Math.max(0, Math.floor(Number(src.estimatedInput) || 0)),
+        outputReserve: Math.max(0, Math.floor(Number(src.outputReserve) || 0)),
+        toolSchemaTokens: Math.max(0, Math.floor(Number(src.toolSchemaTokens) || 0)),
+        contextWindowTokens: Math.max(0, Math.floor(Number(src.contextWindowTokens) || 0)),
+        limitTokens: src.limitTokens != null && Number.isFinite(Number(src.limitTokens)) ? Number(src.limitTokens) : null,
+        remaining: src.remaining != null && Number.isFinite(Number(src.remaining)) ? Number(src.remaining) : null,
+        percent: src.percent != null && Number.isFinite(Number(src.percent)) ? Math.round(Number(src.percent)) : null,
+        unknownWindow: !!src.unknownWindow || !(Number(src.contextWindowTokens) > 0),
+        prunedCount: Math.max(0, Math.floor(Number(src.prunedCount) || 0)),
+        spilledCount: Math.max(0, Math.floor(Number(src.spilledCount) || 0)),
+        oldResultsTrimmed: Math.max(0, Math.floor(Number(src.oldResultsTrimmed) || 0))
+    };
+}
+
+const SUBAGENT_STATUS_META = {
+    pending: ['⏳', '等待中'],
+    running: ['🟢', '运行中'],
+    awaiting_approval: ['🟡', '待审批'],
+    completed: ['✅', '已完成'],
+    failed: ['❌', '失败'],
+    error: ['❌', '错误'],
+    cancelled: ['⏹', '已取消'],
+    interrupted: ['⏹', '已中断'],
+    budget_exceeded: ['⚠️', '预算超限'],
+    max_steps: ['⚠️', '达最大步数'],
+    needs_user: ['🟡', '待人工处理'],
+    degraded: ['⚠️', '降级完成'],
+    stopped: ['⏹', '已停止']
+};
+
 function formatApprovalSummary(payload = {}) {
     const toolName = payload.toolName || payload.tool || payload.name || payload.toolDisplayName || '工具操作';
     const args = payload.args && typeof payload.args === 'object' ? payload.args : (payload.arguments && typeof payload.arguments === 'object' ? payload.arguments : {});
@@ -130,6 +191,7 @@ class WechatBotManager {
             reconcileRuns: options.reconcileRunsFn || (() => { try { return require('../agent/session').reconcileAgentRuns(); } catch (_) { return null; } }),
             permissionMode: options.getPermissionModeFn || (chatId => { try { return require('../agent/permissionState').getPermissionMode(chatId); } catch (_) { return 'standard'; } }),
             resolveModelInfo: options.resolveModelInfoFn || ((pid, mid) => require('../llm/capabilities').resolveModelInfo(pid, mid)),
+            getRunStore: options.getRunStoreFn || (() => { try { return require('../agent/session').getDefaultRunStore(); } catch (_) { return null; } }),
             workspaces: options.workspacesModule || null,
             localTerminal: options.localTerminalModule || null,
             workspaceFiles: options.workspaceFilesModule || null,
@@ -160,6 +222,9 @@ class WechatBotManager {
         this.seenOrder = [];
         this.lastListedChatIds = [];
         this.statusSeq = 0;
+        this.chatContextBudgets = new Map(); // chatId -> latest context-budget projection
+        this.chatSubagents = new Map(); // chatId -> Map(`${rootRunId}|${subagentId}` -> summary)
+        this.lastProducedByChat = new Map(); // chatId -> [workspace-relative paths from latest run]
 
         this._loadState();
     }
@@ -587,16 +652,28 @@ class WechatBotManager {
         // Strict owner whitelist — only the account that scanned QR may control the PC
         if (!this.data.ownerUserId || userId !== this.data.ownerUserId) return;
 
+        const contextToken = (typeof msg.context_token === 'string' && msg.context_token) || this.data.contextTokens[userId] || '';
         const { text, hasMediaOnly } = extractTextFromItems(msg);
-        if (!text) {
-            if (hasMediaOnly) {
-                await this._replyToOwner('已收到非文字消息。微信遥控目前主要处理文字和语音转文字：直接发文字任务即可，或发 /help 查看指令列表。');
+        const items = Array.isArray(msg.item_list) ? msg.item_list : [];
+        const mediaRefs = [];
+        for (const item of items) {
+            if (!item || typeof item !== 'object') continue;
+            const t = Number(item.type);
+            if (t === 1) continue;
+            if (t === 3 && item.voice_item && item.voice_item.text) continue; // transcript already in text
+            if (t === 2 || t === 3 || t === 4 || t === 5) {
+                const ref = extractMediaRef(item);
+                if (ref) mediaRefs.push(ref);
+            }
+        }
+        if (!text && !mediaRefs.length) {
+            if (hasMediaOnly || items.length) {
+                await this._replyToOwner('已收到非文字消息，但该消息类型无法读取（如纯表情/卡片/位置）。支持发图片、文件、视频、语音，或发文字任务，发 /help 查看指令。', contextToken);
             }
             return;
         }
         this.lastMessageAt = this.now();
-        const contextToken = (typeof msg.context_token === 'string' && msg.context_token) || this.data.contextTokens[userId] || '';
-        await this.handleOwnerText(text, contextToken, signal);
+        await this.handleOwnerText(text, contextToken, signal, { mediaRefs });
     }
 
     async _replyToOwner(text, contextTokenOverride) {
@@ -675,8 +752,13 @@ class WechatBotManager {
 
     // ---------------- Commands & prompts ----------------
 
-    async handleOwnerText(rawText, contextToken, signal) {
+    async handleOwnerText(rawText, contextToken, signal, extra = {}) {
         const text = String(rawText || '').trim();
+        const mediaRefs = Array.isArray(extra.mediaRefs) ? extra.mediaRefs : [];
+        if (!text && mediaRefs.length) {
+            await this._runWechatPrompt('', contextToken, { ...extra, mediaRefs });
+            return;
+        }
         if (!text) return;
 
         if (!text.startsWith('/')) {
@@ -693,7 +775,7 @@ class WechatBotManager {
 
         if (!text.startsWith('/')) {
             if (text === '帮助') { await this._replyToOwner(this._helpText(), contextToken); return; }
-            await this._runWechatPrompt(text, contextToken);
+            await this._runWechatPrompt(text, contextToken, extra);
             return;
         }
 
@@ -709,6 +791,10 @@ class WechatBotManager {
                     return;
                 case '/status':
                     await this._replyToOwner(this._statusText(), contextToken);
+                    return;
+                case '/context':
+                case '/ctx':
+                    await this._cmdContext(contextToken);
                     return;
                 case '/new':
                     await this._cmdNewChat(arg, contextToken);
@@ -729,7 +815,12 @@ class WechatBotManager {
                     await this._cmdThink(arg, contextToken);
                     return;
                 case '/subagent':
-                    await this._cmdSubagent(arg, contextToken);
+                    if (!arg || /^(status|list|状态|列表)$/i.test(arg)) await this._cmdSubagentStatus(contextToken);
+                    else await this._cmdSubagent(arg, contextToken);
+                    return;
+                case '/agents':
+                case '/subagents':
+                    await this._cmdSubagentStatus(contextToken);
                     return;
                 case '/stop':
                     if (this.activeRun) {
@@ -751,6 +842,10 @@ class WechatBotManager {
                 case '/cat':
                     await this._cmdCat(arg, contextToken);
                     return;
+                case '/send':
+                case '/file':
+                    await this._cmdSend(arg, contextToken);
+                    return;
                 default:
                     await this._replyToOwner(`未知指令「${cleanOneLine(cmd, 40)}」，发 /help 查看支持的指令。`, contextToken);
                     return;
@@ -763,10 +858,13 @@ class WechatBotManager {
     _helpText() {
         return [
             '🤖 LightPilot 微信遥控已就绪',
-            '直接发文字即可让电脑里的 Agent 执行任务，完成后回复你结果；也可以直接发语音（按微信转文字）。',
+            '直接发文字、图片、文件、视频或语音（按微信转文字）即可让电脑里的 Agent 执行任务，完成后回复你结果。',
             '',
             '【常用指令】',
             '/status — 当前连接、会话、模型与运行状态',
+            '/context（或 /ctx）— 查看当前会话上下文占用',
+            '/subagent — 查看子智能体开关与运行/历史情况',
+            '/agents（或 /subagents）— 同 /subagent 查看列表',
             '/new [标题] — 新建微信会话',
             '/list — 查看最近对话列表',
             '/use 序号或关键词 — 切换当前操作的会话',
@@ -779,6 +877,8 @@ class WechatBotManager {
             '/term 命令 — 在工作区执行命令并回显结果',
             '/ls 子目录 — 查看工作区文件列表',
             '/cat 文件路径 — 读取文本文件内容',
+            '/send 文件路径 — 把工作区文件/图片作为附件发回微信（/send 查看最近产物编号）',
+            '提示：Agent 每次任务新增或修改的文件（最多 4 个/次）会自动作为图片/文件卡片发回微信。',
             '',
             '【审批】',
             '任务遇到需要授权的步骤时，微信会推送详情：回复 y 允许、n 拒绝（n 后面可直接写原因）。',
@@ -798,6 +898,13 @@ class WechatBotManager {
             `正在运行：${this.activeRun ? '是（已运行 ' + Math.round((Date.now() - this.activeRun.startedAt) / 1000) + ' 秒，回复 /stop 停止）' : '否'}`,
             `待处理审批：${this.pendingApprovals.size}`
         ];
+        if (chat) {
+            const ctx = this._getContextBudgetForChat(chat);
+            lines.push(this._contextSummaryLine(ctx));
+            const subs = this._listSubagentsForChat(chat.id);
+            const running = subs.filter(s => ['running', 'awaiting_approval', 'pending'].includes(s.status)).length;
+            lines.push(`子智能体：${chat.subagentsEnabled === true ? '已开启' : '已关闭'}（最近 ${subs.length} 个，进行中 ${running} 个；发 /subagent 查看详情）`);
+        }
         if (this.data.tokenStorage === 'memory-only') lines.push('提示：系统加密不可用，凭证仅保留在内存，重启软件后需重扫。');
         return lines.join('\n');
     }
@@ -1024,6 +1131,250 @@ class WechatBotManager {
         await this._replyToOwner(`✅ 已设置当前会话思考强度为「${val}」（已记住该模型偏好）`, contextToken);
     }
 
+    _isVisionModel(providerId, modelName) {
+        try {
+            const info = this.deps.resolveModelInfo(providerId, modelName) || {};
+            if (Array.isArray(info.inputModalities) && info.inputModalities.some(m => String(m).toLowerCase() === 'image')) return true;
+            if (info.capabilities && info.capabilities.vision === true) return true;
+        } catch (_) {}
+        return false;
+    }
+
+    _contextWindowForModel(providerId, modelName) {
+        try {
+            const info = this.deps.resolveModelInfo(providerId, modelName) || {};
+            const w = Number(info.contextWindow || info.contextWindowTokens);
+            if (Number.isFinite(w) && w > 0) return Math.floor(w);
+        } catch (_) {}
+        return 0;
+    }
+
+    _computeEstimatedContextBudget(chat) {
+        const store = this.deps.getStore();
+        const settings = (store && store.get('settings')) || {};
+        const modelStr = String(chat && chat.model || '');
+        const sep = modelStr.indexOf('|');
+        const pid = sep >= 0 ? modelStr.slice(0, sep) : String(chat && chat.providerId || '');
+        const mid = sep >= 0 ? modelStr.slice(sep + 1) : modelStr;
+        const win = this._contextWindowForModel(pid, mid) || Math.max(0, Math.floor(Number(chat && chat.contextWindowTokens) || 0));
+        const sys = chat && typeof chat.systemPrompt === 'string' ? chat.systemPrompt : String(settings.systemPrompt || '');
+        const rawMsgs = chat && Array.isArray(chat.messages) ? chat.messages : [];
+        const normalized = [];
+        for (const m of rawMsgs) {
+            if (!m || (m.role !== 'user' && m.role !== 'assistant')) continue;
+            const text = extractMessageText(m.content);
+            if (!text) continue;
+            normalized.push({ role: m.role, content: text });
+        }
+        const estimatedInput = Math.floor(textBudget.estimateTokensFromText(sys) + textBudget.estimateTokensFromMessages(normalized) + 64);
+        return {
+            ...contextBudgetBuilder.buildContextBudget({
+                step: 1, fitted: { estimatedTokens: estimatedInput }, outputReserve: 4096,
+                toolSchemaTokens: 0, contextWindowTokens: win, prunedCount: 0, spilledCount: 0
+            }),
+            estimatedOnly: true
+        };
+    }
+
+    _getContextBudgetForChat(chatOrId) {
+        const chatId = typeof chatOrId === 'string' ? chatOrId : (chatOrId && chatOrId.id);
+        if (this.activeRun && this.activeRun.chatId === chatId && this.activeRun.contextBudget) return this.activeRun.contextBudget;
+        const mem = chatId ? this.chatContextBudgets.get(chatId) : null;
+        if (mem) return mem;
+        try {
+            const rs = this.deps.getRunStore && this.deps.getRunStore();
+            if (rs && typeof rs.listRuns === 'function' && typeof rs.getRun === 'function' && chatId) {
+                const runs = (rs.listRuns({ chatId }) || []).filter(r => r && (!r.depth || r.depth === 0)).slice(0, 3);
+                for (const r of runs) {
+                    const detail = rs.getRun(r.runId, { previewChars: 0 });
+                    if (!detail || !detail.ok || !Array.isArray(detail.records)) continue;
+                    const rec = [...detail.records].reverse().find(x => x && x.type === 'context-budget');
+                    if (rec) {
+                        const b = normalizeBudgetRecord(rec);
+                        this.chatContextBudgets.set(chatId, b);
+                        return b;
+                    }
+                }
+            }
+        } catch (_) {}
+        const chat = (chatOrId && typeof chatOrId === 'object') ? chatOrId : this._getTargetChat({ allowCreate: false });
+        return chat ? this._computeEstimatedContextBudget(chat) : null;
+    }
+
+    _contextSummaryLine(ctx) {
+        if (!ctx) return '上下文占用：暂无数据（尚未运行 Agent 步骤）';
+        const used = (Number(ctx.estimatedInput) || 0) + (Number(ctx.outputReserve) || 0) + (Number(ctx.toolSchemaTokens) || 0);
+        if (ctx.unknownWindow || !ctx.contextWindowTokens || ctx.percent == null) {
+            return `上下文占用：约 ${fmtTokens(used)} tokens（未声明上下文窗口，百分比未知）`;
+        }
+        return `上下文占用：约 ${ctx.percent}%（~${fmtTokens(used)} / ${fmtTokens(ctx.contextWindowTokens)} tokens，剩余 ~${fmtTokens(ctx.remaining)}）`;
+    }
+
+    _contextDetailText(chat, ctx) {
+        const lines = [
+            `📊 当前会话上下文占用（${cleanOneLine(chat && chat.title || '微信遥控', 30)}）`,
+            `模型：${chat && chat.model || '未设置'}`,
+            this._contextSummaryLine(ctx)
+        ];
+        if (ctx) {
+            lines.push(`组成明细：输入估算 ${fmtTokens(ctx.estimatedInput)} · 输出预留 ${fmtTokens(ctx.outputReserve)} · 工具定义 ${fmtTokens(ctx.toolSchemaTokens)}`);
+            if (ctx.estimatedOnly) {
+                lines.push('说明：当前按会话历史文字估算，运行一轮后显示 Agent 实时统计。');
+            } else {
+                lines.push(`最近统计：第 ${ctx.step || 1} 步 · 旧结果裁剪 ${ctx.prunedCount || 0} 处 · 溢出落盘 ${ctx.spilledCount || 0} 处`);
+            }
+            if (ctx.percent != null && ctx.percent >= 85) lines.push('提示：上下文压力较高，建议发 /new 开启新会话或在电脑端压缩上下文。');
+        }
+        return lines.join('\n');
+    }
+
+    async _cmdContext(contextToken) {
+        const chat = this._getTargetChat({ allowCreate: false });
+        if (!chat) {
+            await this._replyToOwner('当前还没有会话，先发一条任务后会自动创建，再用 /context 查看上下文占用。', contextToken);
+            return;
+        }
+        const ctx = this._getContextBudgetForChat(chat);
+        await this._replyToOwner(this._contextDetailText(chat, ctx), contextToken);
+    }
+
+    _recordSubagentEvent(chatId, payload, run) {
+        if (!chatId || !payload || typeof payload !== 'object' || !payload.subagentId) return;
+        const rootKey = String(payload.rootRunId || payload.parentRunId || payload.runId || 'root');
+        const key = `${rootKey}|${String(payload.subagentId).slice(0, 80)}`;
+        let map = this.chatSubagents.get(chatId);
+        if (!map) { map = new Map(); this.chatSubagents.set(chatId, map); }
+        const prev = map.get(key) || {};
+        const type = String(payload.type || '');
+        const next = {
+            ...prev,
+            key,
+            subagentId: String(payload.subagentId).slice(0, 80),
+            name: cleanOneLine(payload.name !== undefined ? payload.name : prev.name, 80),
+            depth: Number.isInteger(Number(payload.depth)) ? Number(payload.depth) : (prev.depth || 1),
+            parentRunId: payload.parentRunId || prev.parentRunId || '',
+            rootRunId: payload.rootRunId || prev.rootRunId || '',
+            updatedAt: Date.now(),
+            startedAt: prev.startedAt || Date.now()
+        };
+        if (type === 'agent-subagent-start') {
+            next.status = 'running';
+            next.runId = payload.runId || prev.runId || '';
+            next.task = cleanOneLine(payload.task || prev.task || '', 300);
+            next.maxSteps = Number(payload.maxSteps) || prev.maxSteps || 0;
+            next.permissionMode = payload.permissionMode || prev.permissionMode || '';
+        } else if (type === 'agent-subagent-update') {
+            next.status = payload.status || prev.status || 'running';
+            if (payload.step != null) next.step = Number(payload.step) || 0;
+            if (payload.maxSteps != null) next.maxSteps = Number(payload.maxSteps) || 0;
+            if (payload.phase) next.phase = cleanOneLine(payload.phase, 80);
+            if (payload.lastToolTitle) next.lastToolTitle = cleanOneLine(payload.lastToolTitle, 80);
+            if (payload.usage) next.usage = payload.usage;
+            if (payload.durationMs != null) next.durationMs = Number(payload.durationMs) || 0;
+            next.runId = next.runId || prev.runId || '';
+        } else if (type === 'agent-subagent-end') {
+            const rawStatus = String(payload.status || payload.stopReason || 'completed');
+            next.status = rawStatus === 'done' ? 'completed' : rawStatus;
+            next.stopReason = payload.stopReason || prev.stopReason || '';
+            next.endedAt = Date.now();
+            next.durationMs = Number(payload.durationMs) || (next.endedAt - next.startedAt);
+            if (payload.usage) next.usage = payload.usage;
+            if (payload.outputPreview) next.outputPreview = cleanOneLine(payload.outputPreview, 200);
+            if (payload.diagnostic) next.diagnostic = cleanOneLine(payload.diagnostic, 200);
+            next.runId = next.runId || prev.runId || payload.runId || '';
+        } else {
+            next.status = payload.status || prev.status || 'running';
+        }
+        map.set(key, next);
+        // Bound memory per chat: drop oldest finished entries first, keep running ones.
+        if (map.size > 24) {
+            const finishedSorted = Array.from(map.entries())
+                .filter(([, v]) => !['running', 'awaiting_approval', 'pending'].includes(v.status))
+                .sort((a, b) => (a[1].startedAt || 0) - (b[1].startedAt || 0));
+            for (const [k] of finishedSorted) {
+                if (map.size <= 24) break;
+                map.delete(k);
+            }
+        }
+        if (run && run.subagentKeys) run.subagentKeys.add(key);
+    }
+
+    _listSubagentsForChat(chatId) {
+        if (!chatId) return [];
+        const out = [];
+        const map = this.chatSubagents.get(chatId);
+        if (map) for (const v of map.values()) out.push({ ...v });
+        try {
+            const rs = this.deps.getRunStore && this.deps.getRunStore();
+            if (rs && typeof rs.listRuns === 'function') {
+                const knownRunIds = new Set(out.map(s => s.runId).filter(Boolean));
+                const childRuns = (rs.listRuns({ chatId, includeSubagents: true }) || []).filter(r => r && Number(r.depth) > 0);
+                for (const r of childRuns) {
+                    if (knownRunIds.has(r.runId)) continue;
+                    out.push({
+                        key: `disk|${r.runId}`, subagentId: '', runId: r.runId, name: r.name || '子智能体',
+                        status: r.status || 'completed', depth: r.depth || 1, startedAt: r.startedAt || 0,
+                        updatedAt: r.updatedAt || r.startedAt || 0, step: r.stepCount || 0, fromRunStore: true
+                    });
+                }
+            }
+        } catch (_) {}
+        out.sort((a, b) => Number(b.startedAt || b.updatedAt || 0) - Number(a.startedAt || a.updatedAt || 0));
+        return out.slice(0, 20);
+    }
+
+    _subagentStatusText(chat) {
+        const subs = chat ? this._listSubagentsForChat(chat.id) : [];
+        const enabled = chat && chat.subagentsEnabled === true;
+        const activeCount = subs.filter(s => ['running', 'awaiting_approval', 'pending'].includes(s.status)).length;
+        const lines = [
+            `🤖 子智能体情况${chat ? `（会话：${cleanOneLine(chat.title || '未命名', 24)}）` : ''}`,
+            `会话开关：${enabled ? '已开启' : '已关闭'}（/subagent on 开启 · /subagent off 关闭）`,
+            `记录统计：最近 ${subs.length} 个，进行中 ${activeCount} 个（每次创建仍需你回复 y 批准）`
+        ];
+        if (!subs.length) {
+            lines.push('暂无子智能体记录。任务需要拆分并行时，Agent 会申请创建子智能体。');
+        } else {
+            lines.push('');
+            for (const s of subs.slice(0, 12)) {
+                const [icon, label] = SUBAGENT_STATUS_META[s.status] || ['▫️', String(s.status || '未知')];
+                const title = cleanOneLine(s.name || s.subagentId || '子智能体', 30);
+                const idTag = s.subagentId ? `（${s.subagentId}）` : '';
+                let detail = '';
+                if (['running', 'awaiting_approval', 'pending'].includes(s.status)) {
+                    detail = `第 ${s.step || 1}${s.maxSteps ? '/' + s.maxSteps : ''} 步` + (s.phase ? ` · ${cleanOneLine(s.phase, 30)}` : '');
+                    if (s.lastToolTitle) detail += ` · 工具 ${cleanOneLine(s.lastToolTitle, 24)}`;
+                } else {
+                    const secs = Number(s.durationMs) > 0 ? ` · ${(Number(s.durationMs) / 1000).toFixed(1)}s` : '';
+                    const tok = s.usage && Number(s.usage.total_tokens) > 0 ? ` · ${fmtTokens(s.usage.total_tokens)} tok` : '';
+                    detail = `${secs}${tok}`.replace(/^ · /, '');
+                }
+                lines.push(`${icon} ${title}${idTag} — ${label}${detail ? ' · ' + detail : ''}`);
+                if (s.task) lines.push(`   任务：${cleanOneLine(s.task, 56)}`);
+                if (s.outputPreview) lines.push(`   结果：${cleanOneLine(s.outputPreview, 80)}`);
+                else if (s.diagnostic) lines.push(`   诊断：${cleanOneLine(s.diagnostic, 80)}`);
+            }
+            if (subs.length > 12) lines.push(`…其余 ${subs.length - 12} 个记录略`);
+        }
+        return lines.join('\n');
+    }
+
+    async _cmdSubagentStatus(contextToken) {
+        const chat = this._getTargetChat({ allowCreate: false });
+        await this._replyToOwner(this._subagentStatusText(chat), contextToken);
+    }
+
+    _subagentRunFooter(chatId, run) {
+        if (!run || !run.subagentKeys || !run.subagentKeys.size) return '';
+        const map = this.chatSubagents.get(chatId);
+        const items = map ? Array.from(run.subagentKeys).map(k => map.get(k)).filter(Boolean) : [];
+        if (!items.length) return `🤖 本轮子智能体：${run.subagentKeys.size} 个（回复 /subagent 查看详情）`;
+        const done = items.filter(s => s.status === 'completed').length;
+        const active = items.filter(s => ['running', 'awaiting_approval', 'pending'].includes(s.status)).length;
+        const other = items.length - done - active;
+        return `🤖 本轮子智能体 ${items.length} 个：完成 ${done} · 进行中 ${active} · 其他 ${other}（回复 /subagent 查看详情）`;
+    }
+
     async _cmdSubagent(arg, contextToken) {
         const target = this._getTargetChat({ allowCreate: true });
         if (!target) { await this._replyToOwner('暂时无法确定目标会话，请先新建会话再设置子智能体。', contextToken); return; }
@@ -1073,9 +1424,186 @@ class WechatBotManager {
         await this._replyToOwner(`📄 ${arg}（${res.size || body.length} 字节）\n${body.slice(0, 3600)}${body.length > 3600 ? '\n…（过长已截取前 3600 字）' : ''}`, contextToken);
     }
 
+    // ---------------- Outbound files & produced artifacts to WeChat ----------------
+
+    _snapshotWorkspaceFiles(rootDir) {
+        const out = new Map();
+        const root = path.resolve(rootDir || this._wechatWorkspaceRoot());
+        const startedAt = Date.now();
+        let visited = 0;
+        const stack = [{ abs: root, rel: '', depth: 0 }];
+        while (stack.length && visited < 4000 && Date.now() - startedAt < 600) {
+            const cur = stack.pop();
+            let entries = [];
+            try { entries = fs.readdirSync(cur.abs, { withFileTypes: true }); } catch (_) { continue; }
+            for (const ent of entries) {
+                if (++visited > 4000 || Date.now() - startedAt >= 600) break;
+                const name = String(ent.name || '');
+                if (!name || ent.isSymbolicLink()) continue;
+                const abs = path.join(cur.abs, name);
+                const rel = cur.rel ? cur.rel + '/' + name : name;
+                if (ent.isDirectory()) {
+                    if (cur.depth < 4 && !SNAPSHOT_SKIP_DIRS.has(name.toLowerCase())) {
+                        stack.push({ abs, rel, depth: cur.depth + 1 });
+                    }
+                    continue;
+                }
+                if (!ent.isFile() || isSensitiveRelPath(rel)) continue;
+                if (/\.(tmp|swp|swo|part|crdownload)$/i.test(name) || name.endsWith('~')) continue;
+                try {
+                    const st = fs.statSync(abs);
+                    if (st.isFile()) out.set(rel, `${st.size}:${st.mtimeMs}`);
+                } catch (_) {}
+            }
+        }
+        return out;
+    }
+
+    _diffProducedFiles(beforeMap, afterMap) {
+        const changed = [];
+        for (const [rel, sig] of afterMap.entries()) {
+            if (beforeMap.get(rel) !== sig) changed.push(rel);
+        }
+        changed.sort((a, b) => a.localeCompare(b, 'zh-CN'));
+        return changed;
+    }
+
+    _resolveWorkspaceFileForSend(input) {
+        const raw = String(input || '').trim().replace(/^"|"$/g, '');
+        if (!raw) return { ok: false, error: '请提供文件路径' };
+        if (/[\u0000-\u001f]/.test(raw)) return { ok: false, error: '路径包含非法字符' };
+        const rootAbs = path.resolve(this._wechatWorkspaceRoot());
+        const candidate = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(rootAbs, raw);
+        const rel = path.relative(rootAbs, candidate);
+        const insideLexical = rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+        if (!insideLexical || !candidate.toLowerCase().startsWith(rootAbs.toLowerCase() + path.sep)) {
+            return { ok: false, error: '只能发送微信专用工作区内的文件（路径越界已拒绝）' };
+        }
+        const relNorm = rel.split(path.sep).join('/');
+        if (isSensitiveRelPath(relNorm)) {
+            return { ok: false, error: '出于安全考虑不发送凭据/密钥类文件（如 .env、私钥、.npmrc）' };
+        }
+        let realRoot, realFile;
+        try { realRoot = fs.realpathSync.native(rootAbs); } catch (_) { realRoot = rootAbs; }
+        try { realFile = fs.realpathSync.native(candidate); } catch (_) {
+            return { ok: false, error: `找不到文件：${cleanOneLine(relNorm, 80)}` };
+        }
+        const realRel = path.relative(realRoot, realFile);
+        if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
+            return { ok: false, error: '该文件通过链接指向工作区之外，已拒绝发送' };
+        }
+        let stat;
+        try { stat = fs.statSync(realFile); } catch (_) { return { ok: false, error: '无法读取文件状态' }; }
+        if (!stat.isFile()) return { ok: false, error: '目标不是普通文件（文件夹请先发 /ls 查看）' };
+        if (!stat.size) return { ok: false, error: '文件是空的（0 字节），微信不展示空附件' };
+        if (stat.size > MAX_OUTBOUND_FILE_BYTES) return { ok: false, error: '文件超过 20MB 上限，微信通道不支持自动上传这么大的附件' };
+        return { ok: true, absPath: realFile, relPath: relNorm, fileName: path.basename(realFile), size: stat.size };
+    }
+
+    async _sendResolvedFileToWechat(fileInfo, contextToken) {
+        if (typeof this.client.sendFile !== 'function') throw new Error('当前客户端不支持文件上传发送');
+        const buf = fs.readFileSync(fileInfo.absPath);
+        return this.client.sendFile(
+            this.data.baseUrl, this.token, this.data.ownerUserId,
+            contextToken || this.data.contextTokens[this.data.ownerUserId] || '',
+            buf, fileInfo.fileName,
+            { signal: null, sleepFn: this.sleepFn }
+        );
+    }
+
+    _getLastProducedPaths() {
+        return this.lastProducedByChat.get(this.data.targetChatId || '') || [];
+    }
+
+    async _cmdSend(arg, contextToken) {
+        const a = String(arg || '').trim();
+        const lastPaths = this._getLastProducedPaths();
+        if (!a || /^last$/i.test(a)) {
+            if (!lastPaths.length) {
+                await this._replyToOwner('用法：/send 文件路径（相对微信专用工作区，如 output/report.pdf 或 chart.png）\n作用：把工作区里的图片/文件作为微信原生图片或附件卡片发给你。Agent 每次任务新增/修改的文件也会自动回传。', contextToken);
+                return;
+            }
+            if (/^last$/i.test(a)) {
+                const batch = lastPaths.slice(0, 5);
+                let sent = 0;
+                const fails = [];
+                for (const rel of batch) {
+                    const info = this._resolveWorkspaceFileForSend(rel);
+                    if (!info.ok) { fails.push(`${rel}（${info.error}）`); continue; }
+                    try { await this._sendResolvedFileToWechat(info, contextToken); sent++; }
+                    catch (e) { fails.push(`${info.fileName}（${cleanOneLine(e && e.message, 60)}）`); }
+                    await this.sleepFn(400, null);
+                }
+                if (fails.length || sent === 0) {
+                    await this._replyToOwner(`已重发最近产物：成功 ${sent} 个${fails.length ? '，失败：' + fails.slice(0, 3).join('；') : ''}`, contextToken);
+                }
+                return;
+            }
+            // Bare /send shows numbered recent artifacts for easy mobile reply.
+            const lines = lastPaths.slice(0, 20).map((rel, i) => `${i + 1}. ${rel}`);
+            await this._replyToOwner(`最近任务变更/产出的文件：\n${lines.join('\n')}\n\n回复 /send 序号（如 /send 1）直接发送，或 /send 具体路径。`, contextToken);
+            return;
+        }
+        if (/^\d+$/.test(a) && lastPaths.length) {
+            const idx = parseInt(a, 10) - 1;
+            const picked = lastPaths[idx];
+            if (!picked) { await this._replyToOwner(`序号 ${a} 超出范围（共 ${Math.min(20, lastPaths.length)} 项），发 /send 查看列表。`, contextToken); return; }
+            const info = this._resolveWorkspaceFileForSend(picked);
+            if (!info.ok) { await this._replyToOwner('发送失败：' + info.error, contextToken); return; }
+            try { await this._sendResolvedFileToWechat(info, contextToken); }
+            catch (e) { await this._replyToOwner('发送文件失败：' + cleanOneLine(e && e.message, 140), contextToken); }
+            return;
+        }
+        const info = this._resolveWorkspaceFileForSend(a);
+        if (!info.ok) { await this._replyToOwner('发送失败：' + info.error, contextToken); return; }
+        try {
+            await this._sendResolvedFileToWechat(info, contextToken);
+        } catch (e) {
+            await this._replyToOwner('发送文件失败：' + cleanOneLine(e && e.message, 140), contextToken).catch(() => {});
+        }
+    }
+
+    _rememberProducedFiles(chatId, relPaths) {
+        if (!chatId) return;
+        this.lastProducedByChat.set(chatId, (relPaths || []).slice(0, 50));
+        if (this.lastProducedByChat.size > 50) {
+            const firstKey = this.lastProducedByChat.keys().next().value;
+            this.lastProducedByChat.delete(firstKey);
+        }
+    }
+
+    async _autoSendProducedFiles(chatId, relPaths, contextToken, outcomeOk) {
+        if (!Array.isArray(relPaths) || !relPaths.length) return { skipped: true };
+        if (!outcomeOk) {
+            return { skipped: true, notAutoSent: true };
+        }
+        const toSend = relPaths.slice(0, MAX_AUTO_SEND_FILES);
+        const omittedCount = relPaths.length - toSend.length;
+        let sentCount = 0;
+        const failures = [];
+        for (const rel of toSend) {
+            const info = this._resolveWorkspaceFileForSend(rel);
+            if (!info.ok) { failures.push(`${cleanOneLine(rel, 40)}：${info.error}`); continue; }
+            try {
+                await this._sendResolvedFileToWechat(info, contextToken);
+                sentCount++;
+            } catch (e) {
+                failures.push(`${info.fileName}（${cleanOneLine(e && e.message, 60)}）`);
+            }
+            await this.sleepFn(450, null); // pace uploads to avoid WeChat rate limiting
+        }
+        if (failures.length || omittedCount > 0) {
+            const parts = [`📎 产物附件回传：成功发到微信 ${sentCount} 个`];
+            if (failures.length) parts.push(`，失败 ${failures.length} 个（${failures.slice(0, 3).join('；')}）`);
+            if (omittedCount > 0) parts.push(`\n另有 ${omittedCount} 个变更文件未自动回传，回复 /send 查看编号后单独发送。`);
+            await this._replyToOwner(parts.join(''), contextToken).catch(() => {});
+        }
+        return { sentCount, failures: failures.length, omittedCount };
+    }
+
     // ---------------- Run real Agent loop for WeChat prompts ----------------
 
-    async _runWechatPrompt(promptText, contextToken) {
+    async _runWechatPrompt(promptText, contextToken, extra = {}) {
         if (this.activeRun) {
             await this._replyToOwner(`⏳ 上一条微信任务还在执行中（已运行 ${Math.round((Date.now() - this.activeRun.startedAt) / 1000)} 秒）。回复 /stop 可停止，或等它完成后再发。`, contextToken);
             return;
@@ -1094,24 +1622,69 @@ class WechatBotManager {
             if (fallback) this._mutateStoreChats(list => list.map(c => c && c.id === chat.id ? { ...c, model: fallback } : c));
         }
 
-        const userMsg = { role: 'user', content: promptText, timestamp: Date.now() };
-        let freshChat = chat;
-        const nextChats = this._mutateStoreChats(list => list.map(c => {
-            if (!c || c.id !== chat.id) return c;
-            const msgs = Array.isArray(c.messages) ? c.messages : [];
-            freshChat = { ...c, messages: [...msgs, userMsg], updatedAt: Date.now() };
-            return freshChat;
-        }));
-        void nextChats;
-
-        const modelStr = String(freshChat.model || '');
+        const refreshed = this._getTargetChat({ allowCreate: false }) || chat;
+        const modelStr = String(refreshed.model || chat.model || '');
         const sep = modelStr.indexOf('|');
-        const providerId = sep >= 0 ? modelStr.slice(0, sep) : (freshChat.providerId || '');
+        const providerId = sep >= 0 ? modelStr.slice(0, sep) : (refreshed.providerId || chat.providerId || '');
         const modelName = sep >= 0 ? modelStr.slice(sep + 1) : modelStr;
         if (!providerId || !modelName) {
             await this._replyToOwner('尚未配置可用模型。请先在电脑「设置 → 模型服务商」里配置模型和 API Key。', contextToken);
             return;
         }
+
+        const mediaRefs = Array.isArray(extra.mediaRefs) ? extra.mediaRefs : [];
+        let mediaResult = null;
+        if (mediaRefs.length) {
+            mediaResult = await processWechatMediaItems(mediaRefs, {
+                workspaceRoot: this._wechatWorkspaceRoot(),
+                downloadMedia: ref => {
+                    if (typeof this.client.downloadMedia !== 'function') throw new Error('当前客户端不支持媒体下载');
+                    return this.client.downloadMedia(ref, { signal: extra.signal || null });
+                }
+            });
+            if (!mediaResult.chatAttachments.length && !mediaResult.promptExtraBlocks.length && mediaResult.errors.length && !promptText) {
+                await this._replyToOwner('媒体接收失败：\n' + mediaResult.errors.slice(0, 3).join('\n') + '\n\n请重新发送图片/文件，或改用文字描述任务。', contextToken);
+                return;
+            }
+        }
+
+        const vision = this._isVisionModel(providerId, modelName);
+        const allImageParts = mediaResult ? mediaResult.imageParts : [];
+        const imageParts = vision ? allImageParts : [];
+        const displayPrompt = String(promptText || '').trim() || (allImageParts.length ? '请查看我发来的图片' : '请查看我发来的附件');
+        const extraBlocks = mediaResult ? mediaResult.promptExtraBlocks.slice() : [];
+        const mediaNotices = mediaResult ? mediaResult.notices.slice() : [];
+        if (allImageParts.length && !vision) {
+            const notice = `当前模型（${modelName}）未声明图片视觉能力，图片已保存到工作区路径，未直接作为图像送入模型（可用 /model 切换视觉模型）。`;
+            mediaNotices.push(notice);
+            extraBlocks.push(`[说明：${notice}]`);
+        }
+        if (mediaResult && mediaResult.errors.length) {
+            for (const errText of mediaResult.errors.slice(0, 4)) mediaNotices.push('⚠️ ' + errText);
+        }
+        const modelPromptText = [displayPrompt, ...extraBlocks].filter(Boolean).join('\n\n');
+        const currentModelContent = imageParts.length
+            ? [{ type: 'text', text: modelPromptText }, ...imageParts]
+            : modelPromptText;
+        // Only images go into `content.attachments` (desktop renders thumbnails and
+        // re-converts them); non-image files are noted inline so desktop never
+        // re-sends an empty base64 file_data placeholder on follow-up turns.
+        const imageAttachments = mediaResult ? mediaResult.chatAttachments.filter(a => String(a.type || '').startsWith('image/')) : [];
+        const nonImageAttachments = mediaResult ? mediaResult.chatAttachments.filter(a => !String(a.type || '').startsWith('image/')) : [];
+        const displayWithFileNote = nonImageAttachments.length
+            ? displayPrompt + '\n' + nonImageAttachments.map(a => `[附件: ${a.name}]`).join(' ')
+            : displayPrompt;
+        const userMsgContent = imageAttachments.length
+            ? { content: displayWithFileNote, attachments: imageAttachments }
+            : displayWithFileNote;
+        const userMsg = { role: 'user', content: userMsgContent, timestamp: Date.now() };
+        let freshChat = refreshed;
+        this._mutateStoreChats(list => list.map(c => {
+            if (!c || c.id !== chat.id) return c;
+            const msgs = Array.isArray(c.messages) ? c.messages : [];
+            freshChat = { ...c, messages: [...msgs, userMsg], updatedAt: Date.now() };
+            return freshChat;
+        }));
 
         const requestId = 'wx-' + crypto.randomBytes(12).toString('hex');
         const wechatWorkspaceId = this._wechatWorkspaceId();
@@ -1119,6 +1692,11 @@ class WechatBotManager {
         const mcpServerIds = Array.isArray(settings.mcpServers)
             ? settings.mcpServers.filter(s => s && s.enabled).map(s => s.id).filter(Boolean).slice(0, 32) : [];
         const messages = freshChat.messages || [];
+        const modelMessages = buildModelMessagesFromChat(messages, {
+            currentIndex: messages.length - 1,
+            currentModelContent,
+            vision
+        });
         const agentRunRefs = [];
         messages.forEach((m, index) => {
             const rid = m && m.agent && typeof m.agent.runId === 'string' ? m.agent.runId : '';
@@ -1131,7 +1709,7 @@ class WechatBotManager {
             providerId,
             modelName,
             systemPrompt: typeof freshChat.systemPrompt === 'string' ? freshChat.systemPrompt : String(settings.systemPrompt || ''),
-            messages,
+            messages: modelMessages,
             agentRunRefs,
             workspaceId: wechatWorkspaceId || freshChat.workspaceId,
             permissionMode,
@@ -1142,7 +1720,10 @@ class WechatBotManager {
             ...(freshChat.agentConfig && Number.isInteger(freshChat.agentConfig.maxSteps) && freshChat.agentConfig.maxSteps >= 0 ? { agent: { maxSteps: freshChat.agentConfig.maxSteps } } : {})
         };
 
-        const run = { requestId, chatId: chat.id, startedAt: Date.now(), accumulated: '', maxStep: 0, runId: '' };
+        const run = {
+            requestId, chatId: chat.id, startedAt: Date.now(), accumulated: '', maxStep: 0, runId: '',
+            contextBudget: null, subagentKeys: new Set(), mediaNotices
+        };
         this.activeRun = run;
         this._notify();
 
@@ -1171,10 +1752,18 @@ class WechatBotManager {
                     if (channel === 'stream-chunk' && typeof payload.content === 'string') {
                         run.accumulated += payload.content;
                     } else if (channel === 'agent-event') {
-                        if (payload.step && Number(payload.step) > run.maxStep) run.maxStep = Number(payload.step);
-                        if (payload.requestId === requestId && payload.runId && !run.runId) run.runId = payload.runId;
+                        const type = String(payload.type || '');
+                        const isSubagentEvent = type.startsWith('agent-subagent-') || !!payload.subagentId;
+                        if (payload.step && !isSubagentEvent && Number(payload.step) > run.maxStep) run.maxStep = Number(payload.step);
+                        if (payload.requestId === requestId && payload.runId && !run.runId && !isSubagentEvent) run.runId = payload.runId;
                         if (payload.type === 'agent-approval-request') this._recordWechatApproval(payload, requestId);
                         else if (payload.type === 'agent-approval-resolved') this._clearResolvedApproval(payload.approvalId);
+                        else if (type === 'agent-context-budget' && !payload.subagentId) {
+                            run.contextBudget = normalizeBudgetRecord(payload);
+                            this.chatContextBudgets.set(chat.id, run.contextBudget);
+                        } else if (type.startsWith('agent-subagent-')) {
+                            this._recordSubagentEvent(chat.id, payload, run);
+                        }
                     } else if (channel === 'stream-end') {
                         settle({ ok: payload.status !== 'error' && payload.status !== 'cancelled', status: payload.status || 'complete', warning: payload.warning, content: run.accumulated });
                     } else if (channel === 'stream-error') {
@@ -1184,6 +1773,8 @@ class WechatBotManager {
             }
         };
 
+        const runWorkspaceRoot = this._wechatWorkspaceRoot();
+        const preRunSnapshot = this._snapshotWorkspaceFiles(runWorkspaceRoot);
         Promise.resolve()
             .then(() => this.deps.runAgent(syntheticEvent, requestData))
             .then(() => { setTimeout(() => settle({ ok: true, status: 'complete', content: run.accumulated }), 1200).unref?.(); })
@@ -1247,6 +1838,15 @@ class WechatBotManager {
 
         try { this.deps.notifyDesktop('wechat-chats-updated', { chatIds: [chat.id] }); } catch (_) {}
 
+        let changedRelPaths = [];
+        if (outcome.ok) {
+            try {
+                const afterSnapshot = this._snapshotWorkspaceFiles(runWorkspaceRoot);
+                changedRelPaths = this._diffProducedFiles(preRunSnapshot, afterSnapshot);
+            } catch (_) {}
+        }
+        this._rememberProducedFiles(chat.id, changedRelPaths);
+
         let wechatReply;
         if (outcome.ok) {
             wechatReply = persistedAnswer + (outcome.warning ? `\n\n⚠️ ${outcome.warning}` : '');
@@ -1254,7 +1854,21 @@ class WechatBotManager {
         } else {
             wechatReply = `❌ ${outcome.error || '执行失败'}${persistedAnswer ? '\n\n已生成的部分内容：\n' + persistedAnswer : ''}`;
         }
+        const contextLine = this._contextSummaryLine(run.contextBudget || this._getContextBudgetForChat(chat.id));
+        const footerLines = [contextLine, this._subagentRunFooter(chat.id, run), ...(run.mediaNotices || []).slice(0, 4)].filter(Boolean);
+        if (changedRelPaths.length) {
+            footerLines.push(`📎 本次新增/修改 ${changedRelPaths.length} 个文件${changedRelPaths.length > MAX_AUTO_SEND_FILES ? `（自动发回前 ${MAX_AUTO_SEND_FILES} 个，其余发 /send 获取）` : '，下面直接以附件发回微信'}`);
+        }
+        const footer = footerLines.join('\n');
+        if (footer) {
+            const maxBody = Math.max(1000, MAX_REPLY_FOR_WECHAT - footer.length - 40);
+            if (wechatReply.length > maxBody) wechatReply = wechatReply.slice(0, maxBody) + '\n…（回复过长已截取）';
+            wechatReply += '\n\n' + footer;
+        }
         await this._replyToOwner(wechatReply, contextToken);
+        if (changedRelPaths.length) {
+            try { await this._autoSendProducedFiles(chat.id, changedRelPaths, contextToken, outcome.ok); } catch (_) {}
+        }
     }
 }
 

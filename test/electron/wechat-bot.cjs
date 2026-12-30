@@ -10,6 +10,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const http = require('node:http');
+const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
 
 const repo = path.resolve(__dirname, '../..');
@@ -48,15 +49,27 @@ const loopServer = http.createServer((req, res) => {
         try { body = JSON.parse(raw || '{}'); } catch (_) {}
         const msgs = Array.isArray(body.messages) ? body.messages : [];
         const hasToolResult = msgs.some(m => m && m.role === 'tool');
+        global.__modelBodies = global.__modelBodies || [];
+        global.__modelBodies.push(msgs);
+        let lastUserIdx = -1;
+        msgs.forEach((m, i) => { if (m && m.role === 'user') lastUserIdx = i; });
+        const turnMsgs = lastUserIdx >= 0 ? msgs.slice(lastUserIdx) : msgs;
+        const wantsImageTask = JSON.stringify(turnMsgs).includes('看图分析');
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
-        if (!hasToolResult) {
+        const turnHasToolResult = turnMsgs.some(m => m && m.role === 'tool');
+        if (!turnHasToolResult) {
             res.end(JSON.stringify({
                 choices: [{
                     message: {
                         role: 'assistant', content: '',
                         tool_calls: [{
                             id: 'call_wx_write_1', type: 'function',
-                            function: { name: 'write_file', arguments: JSON.stringify({ path: 'wx-from-phone.txt', content: 'from wechat phone' }) }
+                            function: {
+                                name: 'write_file',
+                                arguments: JSON.stringify(wantsImageTask
+                                    ? { path: 'wx-from-image.txt', content: 'from wechat image' }
+                                    : { path: 'wx-from-phone.txt', content: 'from wechat phone' })
+                            }
                         }]
                     },
                     finish_reason: 'tool_calls'
@@ -89,13 +102,40 @@ app.whenReady().then(async () => {
     const fakeFetch = async (url, init = {}) => {
         const u = String(url);
         const headers = init.headers || {};
-        assert.equal(headers['iLink-App-Id'], 'bot', 'official iLink-App-Id header must be sent');
 
         const jsonRes = (obj, status = 200) => ({
             ok: status >= 200 && status < 300, status,
             text: async () => JSON.stringify(obj)
         });
 
+        // Tencent C2C CDN download / upload: must NOT carry bot_token.
+        if (u.includes('cdn.weixin.qq.com') || u.includes('/c2c/download') || u.includes('/c2c/upload')) {
+            assert.equal(headers.authorization, undefined, 'bot_token never sent to CDN');
+            assert.equal(headers.Authorization, undefined, 'Authorization header never sent to CDN');
+            if (init.method === 'POST' || u.includes('/c2c/upload')) {
+                assert.equal(headers['Content-Type'], 'application/octet-stream', 'CDN upload uses octet-stream');
+                const filekey = new URL(u).searchParams.get('filekey');
+                const reqMeta = (global.__uploadReqs || {})[filekey];
+                assert(reqMeta, 'upload filekey matches a prior getuploadurl request');
+                const cipherBytes = Buffer.from(init.body);
+                assert.equal(cipherBytes.length, reqMeta.filesize, 'uploaded ciphertext size matches padded filesize');
+                const decipher = crypto.createDecipheriv('aes-128-ecb', Buffer.from(reqMeta.aeskey, 'hex'), null);
+                const plain = Buffer.concat([decipher.update(cipherBytes), decipher.final()]);
+                assert.equal(crypto.createHash('md5').update(plain).digest('hex'), reqMeta.rawfilemd5, 'uploaded plaintext md5 matches');
+                assert.equal(plain.length, reqMeta.rawsize, 'uploaded plaintext size matches');
+                global.__uploadPlain = global.__uploadPlain || {};
+                global.__uploadPlain[filekey] = plain;
+                return { ok: true, status: 200, headers: { get: name => (String(name).toLowerCase() === 'x-encrypted-param' ? 'DLQ-' + filekey : null) } };
+            }
+            const cipher = global.__cdnCipher;
+            return {
+                ok: true, status: 200,
+                headers: { get: name => (String(name).toLowerCase() === 'content-length' ? String(cipher.length) : null) },
+                arrayBuffer: async () => cipher.buffer.slice(cipher.byteOffset, cipher.byteOffset + cipher.length)
+            };
+        }
+
+        assert.equal(headers['iLink-App-Id'], 'bot', 'official iLink-App-Id header must be sent');
         if (u.includes('get_bot_qrcode')) {
             assert(headers['iLink-App-Id'] === 'bot');
             return jsonRes({ qrcode: 'E2E-QR-ID', qrcode_img_content: 'https://weixin.qq.com/ilink-bot-qr-content' });
@@ -120,8 +160,31 @@ app.whenReady().then(async () => {
         assert(body.base_info && body.base_info.channel_version, 'base_info included');
 
         if (u.includes('msg/notifystart')) return jsonRes({ ret: 0 });
+        if (u.includes('getuploadurl')) {
+            assert.equal(body.media_type, 3, 'txt produced file uploads as media_type 3 (file)');
+            assert.equal(body.no_need_thumb, true);
+            assert(/^[0-9a-f]{32}$/.test(body.aeskey));
+            global.__uploadReqs = global.__uploadReqs || {};
+            global.__uploadReqs[body.filekey] = body;
+            return jsonRes({ ret: 0, upload_param: 'UPQ-' + body.filekey });
+        }
         if (u.includes('sendmessage')) {
-            outbox.push({ to: body.msg.to_user_id, text: body.msg.item_list[0].text_item.text, ctx: body.msg.context_token || '' });
+            const item = body.msg.item_list[0];
+            if (item.type === 1) {
+                outbox.push({ to: body.msg.to_user_id, text: item.text_item.text, ctx: body.msg.context_token || '' });
+            } else {
+                const media = (item.file_item && item.file_item.media) || (item.image_item && item.image_item.media) || (item.video_item && item.video_item.media);
+                assert(media && media.encrypt_type === 1 && String(media.encrypt_query_param || '').startsWith('DLQ-'), 'outbound media item references uploaded download param');
+                const fk = media.encrypt_query_param.slice(4);
+                const plain = global.__uploadPlain[fk];
+                const entry = {
+                    to: body.msg.to_user_id, text: item.file_item ? '[文件:' + item.file_item.file_name + ']' : '[媒体' + item.type + ']',
+                    itemType: item.type, fileName: item.file_item && item.file_item.file_name, plain, ctx: body.msg.context_token || ''
+                };
+                outbox.push(entry);
+                global.__deliveredMedia = global.__deliveredMedia || [];
+                global.__deliveredMedia.push(entry);
+            }
             return jsonRes({ ret: 0 });
         }
         if (u.includes('getupdates')) {
@@ -166,7 +229,8 @@ app.whenReady().then(async () => {
                 protocol: 'openai-completions', models: 'wx-agent-model', visibleModels: 'wx-agent-model',
                 allModels: JSON.stringify([{
                     id: 'wx-agent-model', contextWindow: 65536,
-                    capabilities: { tools: true, reasoning: true },
+                    inputModalities: ['text', 'image'],
+                    capabilities: { tools: true, reasoning: true, vision: true },
                     reasoningEfforts: { off: '', low: 'low', high: 'high' }, defaultEffort: 'low'
                 }])
             }],
@@ -316,6 +380,8 @@ app.whenReady().then(async () => {
         assert(!fs.existsSync(defaultWsCopy), 'file must NOT be written into default workspace when fixed workspace is configured');
         assert.equal(fs.readFileSync(fileBefore, 'utf8'), 'from wechat phone');
         assert(outbox.some(o => o.text.includes('已允许执行')), 'approval confirmation sent to WeChat');
+        // Model-produced file wx-from-phone.txt must also arrive as a real WeChat file item
+        assert((global.__deliveredMedia || []).some(m => m.fileName === 'wx-from-phone.txt' && m.plain && m.plain.toString('utf8') === 'from wechat phone'), 'produced file auto-sent to WeChat as decrypted-verified attachment');
 
         // Conversation persisted in store chats
         const chatsOnDisk = store.get('chats');
@@ -337,7 +403,58 @@ app.whenReady().then(async () => {
         await waitFor(async () => outbox.find(o => o.text.includes('wx-from-phone.txt')) || null, 8000, '/ls reply');
         assert(outbox.some(o => o.text.includes('工作区目录')));
 
-        // 4. Disconnect via renderer button/IPC
+        // 3b. Explicit /send command sends a workspace file back to WeChat, blocks escapes
+        const beforeManual = (global.__deliveredMedia || []).filter(m => m.fileName === 'wx-from-phone.txt').length;
+        incomingBatches.push({
+            msgs: [{ from_user_id: OWNER, message_type: 1, client_id: 'owner-cmd-send', context_token: '{{SECRET_2m2n8p5k}}', item_list: [{ type: 1, text_item: { text: '/send wx-from-phone.txt' } }] }]
+        });
+        await waitFor(async () => (global.__deliveredMedia || []).filter(m => m.fileName === 'wx-from-phone.txt').length > beforeManual, 8000, '/send delivers file card');
+        outbox.length = 0;
+        incomingBatches.push({
+            msgs: [{ from_user_id: OWNER, message_type: 1, client_id: 'owner-cmd-escape', context_token: '{{SECRET_2r2s6t9u}}', item_list: [{ type: 1, text_item: { text: '/send ../outside.txt' } }] }]
+        });
+        await waitFor(async () => outbox.find(o => o.text.includes('只能发送微信专用工作区内的文件')) || null, 8000, '/send rejects path escape');
+        outbox.length = 0;
+
+        // 4. Encrypted non-text input: real C2C download + AES decrypt -> vision image_url into Agent loop
+        const pngPlain = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+        const aesKey = crypto.randomBytes(16);
+        const cipher = crypto.createCipheriv('aes-128-ecb', aesKey, null);
+        global.__cdnCipher = Buffer.concat([cipher.update(pngPlain), cipher.final()]);
+        const aesKeyB64Hex = Buffer.from(aesKey.toString('hex'), 'utf8').toString('base64');
+        incomingBatches.push({
+            msgs: [{
+                from_user_id: OWNER, message_type: 1, client_id: 'owner-img-1', context_token: '{{SECRET_j2y3krz5}}', create_time: 1700000002000,
+                item_list: [
+                    { type: 1, text_item: { text: '看图分析并写入图片结果' } },
+                    { type: 2, image_item: { file_name: 'shot.png', media: { encrypt_query_param: 'ENCIMG-E2E-1', aes_key: aesKeyB64Hex } } }
+                ]
+            }]
+        });
+        await waitFor(async () => outbox.find(o => o.text.includes('Agent 请求你的批准') && o.text.includes('wx-from-image.txt')) || null, 20000, 'image task approval prompt');
+        incomingBatches.push({
+            msgs: [{ from_user_id: OWNER, message_type: 1, client_id: 'owner-img-y', context_token: '{{SECRET_2v2ahub2}}', create_time: 1700000003000, item_list: [{ type: 1, text_item: { text: 'y' } }] }]
+        });
+        await waitFor(async () => outbox.find(o => o.text.includes('WX-E2E-FINAL-OK') && o.text.includes('上下文占用')) || null, 20000, 'image task final reply with context footer');
+        const inboxFiles = fs.readdirSync(path.join(customWechatDir, 'wechat-inbox')).filter(f => f.endsWith('.png'));
+        assert.equal(inboxFiles.length, 1, 'decrypted image saved into wechat-inbox');
+        assert(fs.readFileSync(path.join(customWechatDir, 'wechat-inbox', inboxFiles[0])).equals(pngPlain), 'saved image decrypted to original bytes');
+        const sawImageUrl = (global.__modelBodies || []).some(msgs => msgs.some(m => Array.isArray(m.content) && m.content.some(p => p && p.type === 'image_url' && String(p.image_url && p.image_url.url || '').startsWith('data:image/png;base64,'))));
+        assert.equal(sawImageUrl, true, 'vision model received OpenAI image_url part through real Agent loop');
+
+        // 5. /context and /subagent commands through real polling
+        outbox.length = 0;
+        incomingBatches.push({
+            msgs: [{ from_user_id: OWNER, message_type: 1, client_id: 'owner-cmd-ctx', context_token: '{{SECRET_2l2r5q7g}}', item_list: [{ type: 1, text_item: { text: '/context' } }] }]
+        });
+        await waitFor(async () => outbox.find(o => o.text.includes('上下文占用：约')) || null, 8000, '/context reply');
+        outbox.length = 0;
+        incomingBatches.push({
+            msgs: [{ from_user_id: OWNER, message_type: 1, client_id: 'owner-cmd-sa', context_token: '{{SECRET_2p2t8v4m}}', item_list: [{ type: 1, text_item: { text: '/subagent' } }] }]
+        });
+        await waitFor(async () => outbox.find(o => o.text.includes('子智能体情况')) || null, 8000, '/subagent status reply');
+
+        // 6. Disconnect via renderer button/IPC
         const disc = await w.webContents.executeJavaScript(`window.api.wechatBotDisconnect()`);
         assert(disc.ok);
         const afterDisc = await w.webContents.executeJavaScript(`window.api.wechatBotGetState()`);

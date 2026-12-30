@@ -908,12 +908,12 @@
 
                             <div class="settings-section-title" style="font-size:14px;">手机上怎么用（直接在微信里发消息）</div>
                             <ul class="wxb-cmds">
-                                <li><strong>直接发文字</strong>：把话发给当前目标会话里的 Agent 执行，完成后把回复发回微信（长回复自动分段）。</li>
+                                <li><strong>直接发消息</strong>：支持文字、图片（视觉模型直接看图并保存原图）、文本/普通文件、视频（保存到工作区 <code>wechat-inbox/</code> 交给 Agent）和语音（优先用微信转文字）；回复末尾附上下文占用。<strong>模型产出或修改的文件/图片会自动作为原生附件发回微信</strong>（每次最多 4 个）。</li>
                                 <li><strong>审批回复</strong>：需要授权写文件或执行命令时，微信收到详情，回复 <code>y</code> 允许一次，<code>n</code> 拒绝（也可写「n 原因」指导模型换一种做法）。</li>
                                 <li><code>/help</code> 查看全部指令 · <code>/status</code> 状态 · <code>/new</code> 新对话 · <code>/list</code> + <code>/use 序号</code> 切换会话</li>
                                 <li><code>/model</code> 查看/切换模型 · <code>/effort 档位</code> 思考强度 · <code>/think on|off</code> 开关思考</li>
-                                <li><code>/subagent on|off</code> 子智能体开关（每次创建仍需批准） · <code>/stop</code> 停止当前任务</li>
-                                <li><code>/term 命令</code> 在工作区跑终端命令并回显 · <code>/ls 子目录</code> 看文件列表 · <code>/cat 文件</code> 读文本内容</li>
+                                <li><code>/context</code> 查看上下文占用 · <code>/subagent</code> 或 <code>/agents</code> 查看子智能体情况 · <code>/subagent on|off</code> 开关子智能体（创建仍需批准） · <code>/stop</code> 停止任务</li>
+                                <li><code>/term 命令</code> 跑终端命令 · <code>/ls 子目录</code> 看文件 · <code>/cat 文件</code> 读文本 · <code>/send 路径或序号</code> 把文件发回微信</li>
                             </ul>
                             <p class="external-engine-note">
                                 安全说明：只响应扫码本人微信号的消息，其他联系人发来的一律忽略；微信对话会同步保存并显示在电脑端对应会话里；「完全权限（full-auto）」仍需在电脑端弹窗确认，不会在手机上直接放开。
