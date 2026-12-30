@@ -29,6 +29,7 @@ const subagentsTools = require('./subagents/tools');
 const spill = require('./spill');
 const outputPolicy = require('./outputPolicy');
 const contextBudget = require('./contextBudget');
+const autoCompaction = require('./autoCompaction');
 
 const MAX_TOOL_CALLS_PER_RUN = 200;
 const MAX_STEPS_LIMIT = 500;
@@ -615,6 +616,94 @@ async function runAgentLoop(ctx) {
             }
         };
 
+        // v2.6.8 DSH-style automatic context compaction (step-boundary pressure + provider overflow recovery).
+        const autoCompactPolicy = autoCompaction.resolveAutoCompactionPolicy(validContextWindow);
+        const autoCompactState = { pressureFailures: 0, overflowRetries: 0, count: 0, disabledNotified: false };
+        const computeFit = () => context.fitBudget([{ role: 'system', content: systemContent }, ...history], {
+            contextWindowTokens: validContextWindow,
+            outputReserve: explicitMaxTokens || context.AGENT_OUTPUT_RESERVE_TOKENS,
+            safetyRatio: 0.1,
+            toolSchemaTokens: effectiveToolSchemaTokens,
+            currentRunStart: 1 + currentRunStartIndex,
+            maxToolResultChars: maxResultChars
+        });
+        const tryAutoCompact = async (reason = 'pressure') => {
+            if ((Number(depth) || 0) !== 0) return false;
+            const policy = autoCompactPolicy;
+            if (reason === 'pressure') {
+                if (!policy.triggerTokens || autoCompactState.pressureFailures >= policy.maxPressureFailures) return false;
+                const inputTokens = textBudget.estimateAgentMessages(history) + (Number(effectiveToolSchemaTokens) || 0);
+                if (inputTokens < policy.triggerTokens) return false;
+            } else if (reason === 'overflow') {
+                if (autoCompactState.overflowRetries >= policy.maxOverflowRetries
+                    || autoCompactState.pressureFailures >= policy.maxPressureFailures) return false;
+            }
+            const plan = autoCompaction.planCompactionSpan(history, policy, {
+                force: reason === 'overflow',
+                tailBudgetTokens: reason === 'overflow' ? Math.max(256, Math.floor(policy.tailBudgetTokens * 0.5)) : undefined
+            });
+            if (!plan.ok) return false;
+            if (reason === 'overflow') autoCompactState.overflowRetries += 1;
+            const summaryPrompt = autoCompaction.buildSummaryPromptMessages(plan.span, {
+                maxTranscriptChars: Math.min(160000, Math.max(24000, (policy.windowTokens || 32000) * 2))
+            });
+            const summaryMaxTokens = Math.min(4096, Math.max(1024, Math.floor(policy.headroomTokens / 8)));
+            const sc = new AbortController();
+            const onRunAbort = () => { try { sc.abort(); } catch (_) {} };
+            if (controller.signal.aborted) return false;
+            controller.signal.addEventListener('abort', onRunAbort, { once: true });
+            const timer = setTimeout(() => { try { sc.abort(); } catch (_) {} }, 60000);
+            try {
+                const summaryBody = providersCompat.buildRequestBody({
+                    modelName, messages: summaryPrompt, tools: [],
+                    temperature: 0.2, enableThinking: false,
+                    max_tokens: summaryMaxTokens, maxTokenParameter,
+                    includeTools: false, includeToolChoice: false,
+                    modelInfo: resolvedModelInfo, suppressReasoning: true,
+                    compat: (resolvedModelInfo && resolvedModelInfo.compat) || {}
+                });
+                // Never forward summary tokens to the user chat stream.
+                const response = await fetchRoundWithFallback(endpoint, resolvedApiKey, summaryBody, sc);
+                const sres = await consumeResponse(response, () => {}, sc, false, modelName, Date.now(), { agent: true });
+                if (controller.signal.aborted) throw abortError();
+                const summaryText = String((sres && sres.content) || '').trim();
+                const applied = autoCompaction.applyCompactionToHistory(history, plan, summaryText);
+                if (!applied.ok) throw new Error('compaction_not_applied: ' + applied.reason);
+                if (sres && sres.usage) { try { addUsage(usageTotal, sres.usage); } catch (_) {} }
+                autoCompactState.count += 1;
+                autoCompactState.pressureFailures = 0;
+                contextBudgetState.lastEmitted = null; // force refreshed post-compaction budget event
+                const isOverflow = reason === 'overflow';
+                const notice = {
+                    level: 'info',
+                    code: isOverflow ? 'context_overflow_compacted' : 'context_auto_compacted',
+                    message: isOverflow
+                        ? '检测到上下文超限，已自动压缩早期执行过程并重试当前步骤（保留初始任务与最近进度摘要）。'
+                        : '上下文接近模型窗口上限，已自动压缩早期执行过程（保留初始任务与最近进度摘要；完整原文仍保留在运行记录中）。'
+                };
+                emitter.emit('agent-notice', notice);
+                runStore.appendRecord(run.runId, { type: 'notice', ...notice });
+                return true;
+            } catch (err) {
+                if (controller.signal.aborted) throw abortError();
+                autoCompactState.pressureFailures += 1;
+                runStore.appendRecord(run.runId, {
+                    type: 'notice', level: 'warn', code: 'context_auto_compact_failed',
+                    message: '自动上下文压缩尝试未生效（不影响当前任务继续）：' + String(err?.message || err || '').slice(0, 120)
+                });
+                if (autoCompactState.pressureFailures >= policy.maxPressureFailures && !autoCompactState.disabledNotified) {
+                    autoCompactState.disabledNotified = true;
+                    const stopNotice = { level: 'warn', code: 'context_auto_compact_disabled', message: '自动上下文压缩连续失败 ' + policy.maxPressureFailures + ' 次，本任务后续不再尝试自动压缩（原有对话未改动）。' };
+                    emitter.emit('agent-notice', stopNotice);
+                    runStore.appendRecord(run.runId, { type: 'notice', ...stopNotice });
+                }
+                return false;
+            } finally {
+                clearTimeout(timer);
+                controller.signal.removeEventListener('abort', onRunAbort);
+            }
+        };
+
         for (let step = 1; maxSteps <= 0 || step <= maxSteps; step++) {
             throwIfAborted(controller.signal);
             stepsUsed = step;
@@ -663,14 +752,11 @@ async function runAgentLoop(ctx) {
                 });
             }
 
-            const fitted = context.fitBudget([{ role: 'system', content: systemContent }, ...history], {
-                contextWindowTokens: validContextWindow,
-                outputReserve: explicitMaxTokens || context.AGENT_OUTPUT_RESERVE_TOKENS,
-                safetyRatio: 0.1,
-                toolSchemaTokens: effectiveToolSchemaTokens,
-                currentRunStart: 1 + currentRunStartIndex,
-                maxToolResultChars: maxResultChars
-            });
+            let fitted = computeFit();
+            if ((Number(depth) || 0) === 0 && autoCompactPolicy.triggerTokens) {
+                const pressureCompacted = await tryAutoCompact('pressure');
+                if (pressureCompacted) fitted = computeFit();
+            }
             emitContextNotices(fitted.notices);
             // v2.5 C: context-pressure projection (observability only). One
             // event per step at most, emitted only on first step or a
@@ -717,7 +803,7 @@ async function runAgentLoop(ctx) {
                     }]);
                 }
             }
-            const requestMessages = fitted.messages;
+            let requestMessages = fitted.messages;
             // M4 degradation ladder, per step, total attempts <= 3:
             // drop thinking -> drop tool_choice (keep tools) -> drop tools and
             // flatten the transcript into plain text -> stream-error.
@@ -788,6 +874,21 @@ async function runAgentLoop(ctx) {
                     if (error?.name === 'AbortError' || controller.signal.aborted) throw error;
                     const sawOutput = attemptVisible || !!(error && (error.partialContent || error.partialReasoning || error.partialToolCalls));
                     const llmError = llmErrors.toLlmError(error, { apiKey: resolvedApiKeyForRedaction });
+                    // DSH-style context-overflow recovery: compact once and retry the step
+                    // before degradation/failure. Only when no visible output was streamed.
+                    if (!sawOutput && (Number(depth) || 0) === 0 && autoCompaction.isContextOverflowError(llmError)
+                        && autoCompactState.overflowRetries < autoCompactPolicy.maxOverflowRetries) {
+                        const compactedAfterOverflow = await tryAutoCompact('overflow');
+                        if (compactedAfterOverflow) {
+                            fitted = computeFit();
+                            requestMessages = fitted.messages;
+                            runStore.appendRecord(run.runId, {
+                                type: 'retry', step, attempt: attemptsUsed, code: 'context_overflow_compacted',
+                                delayMs: 0, providerRetryAfterMs: null
+                            });
+                            continue;
+                        }
+                    }
                     // v2.3 M1: retry transient model errors before the ladder.
                     const retryDecision = llmRetry.shouldRetry({
                         error: llmError, attempt: retriesUsed + 1, retryMax, visibleOutput: sawOutput,

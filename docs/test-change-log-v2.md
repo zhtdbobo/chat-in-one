@@ -768,3 +768,18 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
   - `test/unit/agent-m2-acceptance.test.js`：`save-settings` 超上限输入 `999` 期望由 `50` 改为 `500`；`0` 期望由 `1` 改为 `0`（合法不限）；非数字 `'many'` 回退期望由 `20` 改为 `0`。主进程独占字段拒绝改写断言未变。
   - `test/unit/agent-m3-acceptance.test.js`：`500` 期望改为 `500`；`0` 及二次读取期望由 `1` 改为 `0`。
 - 新增测试：`test/unit/unlimited-max-steps.test.js`（2 条真实主循环集成测试：`maxSteps=0` 连续 25 次工具调用、第 26 次模型调用正常产出最终文本、零 `max_steps` 通知；显式 `maxSteps=3` 仍在第 3 步以 `max_steps` 终态触发上限并记录 `notice`）。
+
+
+## v2.6.8 上下文自动压缩与 DSH/Codex 式界面分工测试变更台账
+
+- 产品调整：
+  1. 上下文压缩自动化（新增 `src/js/main/agent/autoCompaction.js` + `loop.js` 接入）：步边界压力达到 `floor(min(W*0.9, W-32768))`（仅 W>32768 启用阈值）时调用模型生成摘要检查点（保留初始目标与最近配对平衡尾部，工具配对平衡/非收缩保护，连续失败 3 次熔断）；服务商返回上下文超限且尚无可见输出时自动溢出压缩并重试当前步骤（最多 1 次，防死循环）。手动压缩按钮 `#context-compress-btn` 及 tooltip 绑定移除；底部会话统计条移入 `.input-wrapper` 内居中显示上下文百分比；执行过程面板默认折叠（仅用户点击展开）。`compressCurrentChatContext` 纯函数保留以兼容既有回归测试。
+  2. 模型参数归位：温度/Top P 默认值移至「设置 → 服务商 → 模型目录 → 编辑元数据」中的模型级 `temperature`/`topP`（`capabilities.js` 白名单与 `normalizeModelInfo` 放行 0–2 / 0–1 范围，`openaiCompletions.buildRequestBody` 在请求未显式传入时应用模型默认值）。
+  3. 推理思考控件移至模型选择器旁：`#reasoning-effort-setting` / `#conversation-reasoning-effort` 与 `#thinking-setting` / `#conversation-enable-thinking` 移入 `.tools-right`，change 即保存并写回每模型记忆。
+  4. 移除工具栏 `#conversation-settings-btn` 滑块按钮；顶部标题栏新增「…」菜单（重命名对话、系统提示词、切换工作区）与右侧边栏开关；`#conversation-settings-modal` 精简为对话名称 + 系统提示词，未主动修改提示词时保持 `chat.systemPrompt === undefined` 跟随全局默认提示词（修复此前仅保存名称就把全局默认固化进会话的问题），「恢复默认提示词」按钮删除会话覆盖。
+  5. 新增右侧边栏 `<aside id="right-sidebar">`（`src/js/rightSidebar.js`）：工作区文件夹（切换/打开目录 + 本次会话改动文件）、子智能体（迁移原 `#subagent-quick-toggle` 按钮 + 子任务列表与状态点击定位）、Git（只读 `gitPanel.js` + `agent-git-status` / `agent-git-file-diff` IPC，argv 无 shell + 路径包含校验）、TODO（默认 JSON 视图 `#rs-todo-json`，可切列表/复制 JSON）、前后台任务（当前对话活跃请求 + 其他会话 running runs）。
+- 测试变更：
+  - `test/unit/auto-compaction.test.js`（新增 7 例）：DSH 压力阈值公式（含 W≤32768 禁用阈值）、配对平衡检测、裁剪/应用/非收缩拒绝、图片与超大工具输出截断、溢出错误识别、压力阈值与溢出恢复主循环集成。修复测试中 `providers[0].allModels` 固化窗口导致的溢出用例多触发一次压力压缩问题（将溢出用例模型窗口同步设为 64000）。
+  - `test/unit/workspace-panel-and-sampling.test.js`（新增 8 例）：模型温度/TopP 白名单与 `sanitizeProviders` 往返、`resolveModelInfo` 与 `buildRequestBody` 默认/显式优先级、porcelain -z 解析（重命名/空格/ahead-behind）、路径穿越拒绝、只读 git 调用与未跟踪文件预览、TODO/改动文件/子智能体聚合、`index.html` DOM 位置断言。
+  - `test/electron/renderer-smoke.cjs`（改写约 40 条旧弹窗温度/推理断言为新位置断言，checks 数由 73 调整为 71，外部统计口径仍为上报值）：验证工具栏滑块按钮移除、推理/思考控件在 `.tools-right` 即时保存与按模型恢复、默认提示词跟随/覆盖/恢复默认、顶部「…」菜单打开重命名弹窗、右侧栏包含子智能体开关且 TODO 默认 JSON、模型目录温度/TopP 经 `save-settings` 白名单持久化；模型能力断言改为显式写入 p2 目录并同步 `rememberProviderModelMetadata`（不再依赖旧弹窗隐式拉取远端 /models）。
+- 验证快照：Jest 88 套件 / 1146 用例全通过；`test:electron`（71）、`test:agent`（48+1+3）、`test:agent-only`（27）、`test:subagent`（9+1+1）、`test:agency`（10）全部 exit 0。

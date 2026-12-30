@@ -795,92 +795,7 @@ function setupEvents() {
 
     }
 
-    // Context usage tooltip + compression button
-    const ctxBtn = document.getElementById('context-compress-btn');
-    const ctxTip = document.getElementById('context-usage-tooltip');
-    if (ctxBtn && ctxTip) {
-        let rafId = null;
-
-        const renderTip = () => {
-            const currentChat = state.chats.find(c => c.id === state.currentChatId);
-            const modelInfo = (typeof getCurrentChatProviderAndModel === 'function') 
-                ? getCurrentChatProviderAndModel(currentChat) 
-                : { modelName: 'Unknown' };
-
-            const est = (typeof getCurrentContextUsageEstimate === 'function')
-                ? getCurrentContextUsageEstimate({ includeDraftInput: true })
-                : null;
-
-            if (!est) {
-                ctxTip.innerHTML = `<div class="muted">无法计算上下文占用（缺少预估器或未选择对话）</div>`;
-                return;
-            }
-
-            // Keep tooltip simple by default; show details only near limit.
-            const used = est.msgTokens ?? 0; // so a fresh chat starts at 0
-            
-            // Calculate percentage with one decimal place for better precision
-            const calcPct = (val, limit) => limit ? (val / limit * 100).toFixed(limit > 100000 ? 2 : 1) : "0";
-            const usedPct = calcPct(used, est.contextLimit);
-            const totalPct = calcPct(est.estimatedTotal, est.contextLimit);
-            const totalPctNum = parseFloat(totalPct);
-            const cls = totalPctNum >= 98 ? 'bad' : (totalPctNum >= 85 ? 'warn' : '');
-
-            const usedStr = used.toLocaleString();
-            const limitStr = est.contextLimit.toLocaleString();
-
-            const basic = `
-                <div style="display:flex; justify-content:space-between; align-items:center;">
-                    <strong>上下文占用</strong>
-                    <span style="font-size:10px; opacity:0.7;">${escapeHtml(modelInfo.modelName)}</span>
-                </div>
-                <div class="${cls}" style="font-size: 13px; margin: 4px 0;">${usedPct}%（${usedStr}/${limitStr} tokens）</div>
-                <div class="muted">点击压缩早期对话</div>
-            `;
-
-            if (totalPctNum < 85) {
-                ctxTip.innerHTML = basic;
-                return;
-            }
-
-            const promptTokensStr = (est.promptTokens ?? 0).toLocaleString();
-            const outputReserveStr = est.outputReserve.toLocaleString();
-            const estimatedTotalStr = est.estimatedTotal.toLocaleString();
-
-            ctxTip.innerHTML = `
-                ${basic}
-                <div class="muted" style="margin-top:6px; font-size:11px; border-top:1px solid var(--border-subtle); padding-top:6px;">
-                    细节：系统词 ${promptTokensStr} · 预留 ${outputReserveStr} · 总计 ~ ${estimatedTotalStr}/${limitStr}（${totalPct}%）
-                </div>
-            `;
-        };
-
-        const show = () => {
-            renderTip();
-            ctxTip.style.display = 'block';
-            const loop = () => {
-                renderTip();
-                rafId = requestAnimationFrame(loop);
-            };
-            rafId = requestAnimationFrame(loop);
-        };
-
-        const hide = () => {
-            ctxTip.style.display = 'none';
-            if (rafId) cancelAnimationFrame(rafId);
-            rafId = null;
-        };
-
-        ctxBtn.addEventListener('mouseenter', show);
-        ctxBtn.addEventListener('mouseleave', hide);
-        ctxBtn.addEventListener('click', async (e) => {
-            e.stopPropagation();
-            hide();
-            if (typeof compressCurrentChatContext === 'function') {
-                await compressCurrentChatContext();
-            }
-        });
-    }
+    // 手动压缩按钮已移除：上下文占用百分比在输入框底部居中状态条显示，由主循环按 DSH 阈值自动压缩。
 
     // Conversation settings modal interactions
     if (closeConversationSettingsBtn) {
@@ -891,6 +806,84 @@ function setupEvents() {
     }
     if (saveConversationSettingsBtn) {
         saveConversationSettingsBtn.addEventListener('click', saveConversationSettings);
+    }
+
+    // Slim conversation name/prompt modal (opened from header … menu)
+    const promptInput = document.getElementById('conversation-prompt');
+    if (promptInput) {
+        promptInput.addEventListener('input', () => {
+            conversationPromptDirty = true;
+            conversationPromptReset = false;
+            updateConversationPromptState(state.chats.find(c => c.id === conversationSettingsChatId));
+        });
+    }
+    const promptDefaultBtn = document.getElementById('conversation-prompt-default-btn');
+    if (promptDefaultBtn) {
+        promptDefaultBtn.addEventListener('click', () => {
+            if (promptInput) promptInput.value = String(state.settings?.systemPrompt || '');
+            conversationPromptDirty = true;
+            conversationPromptReset = true;
+            updateConversationPromptState(state.chats.find(c => c.id === conversationSettingsChatId));
+        });
+    }
+
+    // Reasoning & thinking controls live next to the model selector: save immediately.
+    const quickThinking = document.getElementById('conversation-enable-thinking');
+    if (quickThinking) {
+        quickThinking.addEventListener('change', () => {
+            const chat = state.chats.find(c => c.id === state.currentChatId);
+            if (!chat) return;
+            chat.enableThinking = quickThinking.checked;
+            saveChats();
+        });
+    }
+    const quickEffort = document.getElementById('conversation-reasoning-effort');
+    if (quickEffort) {
+        quickEffort.addEventListener('change', () => {
+            const chat = state.chats.find(c => c.id === state.currentChatId);
+            if (!chat) return;
+            if (quickEffort.value) chat.reasoningEffort = quickEffort.value;
+            else delete chat.reasoningEffort;
+            rememberConversationModelOverrides(chat);
+            saveChats();
+        });
+    }
+
+    // Header "…" conversation menu + right sidebar toggle
+    const chatMenuBtn = document.getElementById('chat-header-menu-btn');
+    const chatMenu = document.getElementById('chat-header-menu');
+    const setChatMenuOpen = open => {
+        if (!chatMenu || !chatMenuBtn) return;
+        chatMenu.hidden = !open;
+        chatMenuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
+    if (chatMenuBtn && chatMenu) {
+        chatMenuBtn.addEventListener('click', e => {
+            e.stopPropagation();
+            setChatMenuOpen(chatMenu.hidden);
+        });
+        chatMenu.querySelectorAll('[data-chat-menu]').forEach(item => {
+            item.addEventListener('click', e => {
+                e.stopPropagation();
+                const action = item.dataset.chatMenu;
+                setChatMenuOpen(false);
+                if (action === 'rename') openConversationSettings('name');
+                else if (action === 'prompt') openConversationSettings('prompt');
+                else if (action === 'workspace') document.getElementById('agent-workspace-chip')?.click();
+            });
+        });
+        document.addEventListener('click', e => {
+            if (!chatMenu.hidden && !e.target.closest('#chat-header-menu-wrap')) setChatMenuOpen(false);
+        });
+        document.addEventListener('keydown', e => {
+            if (e.key === 'Escape') setChatMenuOpen(false);
+        });
+    }
+    const rsToggle = document.getElementById('right-sidebar-toggle');
+    if (rsToggle) {
+        rsToggle.addEventListener('click', () => {
+            if (window.RightSidebarPanel) window.RightSidebarPanel.toggle();
+        });
     }
 
     // Global event delegation for code block copy buttons
@@ -916,11 +909,6 @@ function setupEvents() {
         }
     });
 
-    // Reset model settings button
-    const resetModelSettingsBtn = document.getElementById('reset-model-settings-btn');
-    if (resetModelSettingsBtn) {
-        resetModelSettingsBtn.addEventListener('click', resetModelSettings);
-    }
 
     // Events are routed by request identity, including errors before HTTP headers arrive.
     window.api.onStreamStart(handleStreamStart);
@@ -1104,16 +1092,13 @@ async function submitApprovalItem(item, decision) {
     }
 }
 
-// Conversation settings: form values are overrides; server defaults are hints only.
-let conversationSettingsRevision = 0;
+// Conversation name & system prompt modal + quick reasoning controls next to model selector.
 let conversationSettingsChatId = null;
-const conversationMetadataRequests = new Map();
-const conversationNumberFields = [
-    { id: 'temperature', key: 'temperature', chatKey: 'temperature', label: '温度' },
-    { id: 'top-p', key: 'top_p', chatKey: 'topP', label: 'Top P' }
-];
+let conversationPromptDirty = false;
+let conversationPromptReset = false;
 
 function getConversationSettingsTargets(chat) {
+    if (!chat) return [];
     return [chat.model].map(id => {
         const [providerId, modelName] = String(id || '').split('|');
         const provider = (state.settings.providers || []).find(item => item.id === providerId);
@@ -1152,12 +1137,13 @@ function syncConversationReasoningSelect(chat, targets) {
         select.textContent = '';
         const auto = document.createElement('option');
         auto.value = '';
-        auto.textContent = info.defaultEffort ? '模型默认（' + info.defaultEffort + '）' : '模型默认';
+        auto.textContent = info.defaultEffort ? '默认 ' + info.defaultEffort : '默认';
+        auto.title = info.defaultEffort ? '模型默认（' + info.defaultEffort + '）' : '模型默认';
         select.append(auto);
         for (const key of Object.keys(info.efforts)) {
             const option = document.createElement('option');
             option.value = key;
-            option.textContent = key === 'off' ? 'off（关闭思考）' : key;
+            option.textContent = key === 'off' ? 'off（关闭）' : key;
             select.append(option);
         }
         const current = userChoice != null
@@ -1165,202 +1151,103 @@ function syncConversationReasoningSelect(chat, targets) {
             : (typeof getConversationReasoningEffort === 'function' ? getConversationReasoningEffort(chat) || '' : '');
         select.value = current && current in info.efforts ? current : '';
         if (current && !(current in info.efforts)) {
-            // A stored level the model no longer declares is shown as invalid
-            // so the user can pick a valid one; the main process rejects it too.
             const invalid = document.createElement('option');
             invalid.value = current;
-            invalid.textContent = current + '（模型不支持）';
+            invalid.textContent = current + '（不支持）';
             select.append(invalid);
             select.value = current;
         }
         if (select.dataset) select.dataset.chatModel = String(chat.model || '');
+        select.title = '当前模型推理等级：' + (select.selectedOptions?.[0]?.textContent || '模型默认');
     }
     if (setting) setting.style.display = info.hasEfforts ? '' : 'none';
     return info;
 }
 
-function updateConversationParameterHints(chat) {
-    const targets = getConversationSettingsTargets(chat);
-    document.querySelector('.model-override-hint').textContent =
-        '温度与 Top P 按模型分别保存；留空使用服务端默认。发送全部历史，输出长度由服务端决定。';
-    const reasoningInfo = syncConversationReasoningSelect(chat, targets);
-    // The legacy deep-thinking toggle stays available when the model declares
-    // reasoning levels or uses the deepseek thinking switch.
+// Compact thinking / reasoning controls next to #model-searchable-select.
+function syncQuickReasoningControls(chatOverride) {
+    const chat = chatOverride || state.chats.find(c => c.id === state.currentChatId);
     const thinkingSetting = document.getElementById('thinking-setting');
+    const thinkingInput = document.getElementById('conversation-enable-thinking');
+    if (!chat) {
+        if (thinkingSetting) thinkingSetting.style.display = 'none';
+        const effortSetting = document.getElementById('reasoning-effort-setting');
+        if (effortSetting) effortSetting.style.display = 'none';
+        return;
+    }
+    const reasoningInfo = syncConversationReasoningSelect(chat, getConversationSettingsTargets(chat));
     if (thinkingSetting) {
         thinkingSetting.style.display = (reasoningInfo.hasEfforts || reasoningInfo.thinkingFormat === 'deepseek') ? '' : 'none';
     }
-    for (const field of conversationNumberFields) {
-        const input = document.getElementById(field.id);
-        const hint = document.getElementById(field.id + '-hint');
-        const limits = targets.map(target => target.info.parameters[field.key]);
-        const unsupported = limits.some(limit => limit.supported === false);
-        const fixed = limits.length > 0 && limits.every(limit => limit.fixed);
-        input.disabled = unsupported || fixed;
-        if (input.disabled) input.value = '';
-        const minValues = limits.map(limit => limit.min).filter(value => value !== undefined);
-        const maxValues = limits.map(limit => limit.max).filter(value => value !== undefined);
-        input.min = String(minValues.length ? Math.max(...minValues) : 0);
-        if (maxValues.length) input.max = String(Math.min(...maxValues));
-        else input.removeAttribute('max');
-        const defaults = limits.map(limit => limit.defaultValue);
-        const sameDefault = defaults.length > 0 && defaults.every(value => value !== undefined && value === defaults[0]);
-        input.placeholder = unsupported ? '当前模型不支持' : fixed && sameDefault ? '服务端固定：' + defaults[0]
-            : sameDefault ? '服务端默认：' + defaults[0] + '（留空）' : '服务端默认（留空）';
-        let message = unsupported ? '所选模型不支持此参数，使用服务端行为。'
-            : sameDefault ? '服务端' + (fixed ? '固定值' : '默认值') + '：' + defaults[0] + '。'
-            : limits.some(limit => limit.defaultValue !== undefined)
-                ? targets.map(target => target.provider.name + ' / ' + target.modelName + '：' + (target.info.parameters[field.key].defaultValue ?? '默认值未提供')).join('；')
-                : '服务端默认值未提供；留空由服务端决定。';
-        if (maxValues.length && !fixed) message += ' 可设置上限：' + Math.min(...maxValues) + '。';
-        hint.textContent = message;
-    }
+    if (thinkingInput) thinkingInput.checked = chat.enableThinking ?? (state.settings.enableThinking !== false);
 }
 
 function refreshOpenConversationModelSettings(chat) {
-    if (conversationSettingsChatId !== chat.id || conversationSettingsModal.style.display === 'none') return;
-    const values = getConversationNumericOverrides(chat);
-    for (const field of conversationNumberFields) {
-        document.getElementById(field.id).value = values[field.key] ?? '';
-    }
-    updateConversationParameterHints(chat);
-    const revision = ++conversationSettingsRevision;
-    void refreshConversationParameterMetadata(chat, revision);
+    syncQuickReasoningControls(chat);
 }
 
-async function refreshConversationParameterMetadata(chat, revision) {
-    const providers = [...new Map(getConversationSettingsTargets(chat).map(target => [JSON.stringify([target.provider.id, target.provider.endpoint]), { ...target.provider }])).values()];
-    const status = document.getElementById('model-parameter-status');
-    if (!providers.length || providers.some(provider => !provider.endpoint || !provider.apiKey)) {
-        status.textContent = '配置服务商后可自动读取默认参数；数值留空时使用服务端默认。';
-        return;
-    }
-    status.textContent = '正在读取服务端模型参数…';
-    const results = await Promise.all(providers.map(provider => {
-        const key = JSON.stringify([provider.id, provider.endpoint]);
-        if (!conversationMetadataRequests.has(key)) {
-            const request = Promise.resolve().then(() => window.api.fetchProviderModels({
-                providerId: provider.id, endpoint: provider.endpoint, apiKey: provider.apiKey
-            })).then(result => {
-                if (result?.ok && Array.isArray(result.models)) rememberProviderModelMetadata(provider, result.models);
-                return result;
-            }).catch(() => ({ ok: false })).finally(() => conversationMetadataRequests.delete(key));
-            conversationMetadataRequests.set(key, request);
-        }
-        return conversationMetadataRequests.get(key);
-    }));
-    // A late response must not alter another chat's form or overwrite typed values.
-    if (revision !== conversationSettingsRevision || state.currentChatId !== chat.id || conversationSettingsModal.style.display === 'none') return;
-    updateConversationParameterHints(chat);
-    status.textContent = results.every(result => result?.ok)
-        ? '已读取模型信息。默认值和参数范围以服务端公开的信息为准；留空使用服务端默认。'
-        : '服务端模型信息读取失败，显示已缓存的信息；留空仍使用服务端默认。';
+function getDefaultSystemPrompt() {
+    return String(state.settings?.systemPrompt || '').trim() || 'You are a helpful assistant.';
 }
 
-function openConversationSettings() {
+function updateConversationPromptState(chat) {
+    const el = document.getElementById('conversation-prompt-state');
+    if (!el) return;
+    if (conversationPromptReset) {
+        el.textContent = '保存后将跟随「设置」中的全局默认系统提示词（后续修改全局默认也会自动生效）。';
+    } else if (conversationPromptDirty) {
+        el.textContent = '已修改，保存后仅作为本对话的专属系统提示词。';
+    } else if (typeof chat?.systemPrompt === 'string') {
+        el.textContent = '当前为本对话专属提示词。点「恢复默认提示词」可重新跟随全局默认。';
+    } else {
+        el.textContent = '当前跟随全局默认系统提示词（在此编辑后将成为本对话专属提示词）。';
+    }
+}
+
+function openConversationSettings(focusTarget) {
     const chat = state.chats.find(item => item.id === state.currentChatId);
     if (!chat || !conversationSettingsModal) return;
     conversationSettingsChatId = chat.id;
-    const revision = ++conversationSettingsRevision;
-    document.getElementById('conversation-name').value = chat.title || '未命名';
-    document.getElementById('conversation-prompt').value = chat.systemPrompt ?? state.settings.systemPrompt ?? 'You are a helpful assistant.';
-    const values = getConversationNumericOverrides(chat);
-    for (const field of conversationNumberFields) {
-        const input = document.getElementById(field.id);
-        input.value = values[field.key] ?? '';
-    }
-    const thinking = document.getElementById('conversation-enable-thinking');
-    thinking.checked = chat.enableThinking ?? (state.settings.enableThinking !== false);
-    const agentSettingsEl = document.getElementById('conversation-agent-settings');
-    const agentStepsEl = document.getElementById('conversation-agent-max-steps');
-    if (agentSettingsEl) agentSettingsEl.style.display = '';
-    if (agentStepsEl) agentStepsEl.value = chat.agentConfig?.maxSteps ?? '';
-    updateConversationParameterHints(chat);
+    conversationPromptDirty = false;
+    conversationPromptReset = false;
+    const nameInput = document.getElementById('conversation-name');
+    const promptInput = document.getElementById('conversation-prompt');
+    if (nameInput) nameInput.value = chat.title || '未命名';
+    if (promptInput) promptInput.value = typeof chat.systemPrompt === 'string' ? chat.systemPrompt : getDefaultSystemPrompt();
+    updateConversationPromptState(chat);
+    syncQuickReasoningControls(chat);
     conversationSettingsModal.style.display = 'flex';
-    void refreshConversationParameterMetadata(chat, revision);
+    const focusEl = focusTarget === 'name' ? nameInput : (focusTarget === 'prompt' ? promptInput : null);
+    if (focusEl) setTimeout(() => { try { focusEl.focus(); if (focusEl.select) focusEl.select(); } catch (_) {} }, 30);
 }
 
 function closeConversationSettings() {
-    conversationSettingsRevision++;
     conversationSettingsChatId = null;
+    conversationPromptDirty = false;
+    conversationPromptReset = false;
     if (conversationSettingsModal) conversationSettingsModal.style.display = 'none';
 }
 
 function saveConversationSettings() {
     const chat = state.chats.find(item => item.id === state.currentChatId);
     if (!chat || chat.id !== conversationSettingsChatId) return;
-    const values = {};
-    let agentMaxSteps;
-    try {
-        for (const field of conversationNumberFields) {
-            const input = document.getElementById(field.id);
-            if (input.disabled) continue;
-            if (!input.checkValidity()) { input.reportValidity(); throw new Error('请检查' + field.label + '的输入范围。'); }
-            if (input.value.trim()) {
-                const value = parameterNumber(input.value);
-                if (value === undefined) throw new Error(field.label + '必须是有效数字。');
-                values[field.key] = value;
-            }
-        }
-        const targets = getConversationSettingsTargets(chat);
-        if (targets.length) targets.forEach(target => validateModelParameterOverrides(values, target.info));
-        else validateModelParameterOverrides(values);
-        const agentStepsInput = document.getElementById('conversation-agent-max-steps');
-        const agentSettingsBox = document.getElementById('conversation-agent-settings');
-        const agentVisible = agentStepsInput && (!agentSettingsBox || agentSettingsBox.style.display !== 'none');
-        if (agentVisible && agentStepsInput.value.trim()) {
-            const steps = Number(agentStepsInput.value.trim());
-            if (!Number.isInteger(steps) || steps < 0 || steps > 500) throw new Error('Agent 最大步数必须是 0 到 500 的整数（0 表示不限步数）。');
-            agentMaxSteps = steps;
-        }
-    } catch (error) {
-        showNotification(error.message, 'error');
-        return;
-    }
-    // Validate the whole form before mutating or saving any chat settings.
-    chat.title = document.getElementById('conversation-name').value.trim() || '未命名';
-    chat.systemPrompt = document.getElementById('conversation-prompt').value.trim();
-    for (const field of conversationNumberFields) {
-        if (values[field.key] === undefined) delete chat[field.chatKey];
-        else chat[field.chatKey] = values[field.key];
+    chat.title = (document.getElementById('conversation-name')?.value || '').trim() || '未命名';
+    const promptVal = (document.getElementById('conversation-prompt')?.value || '').trim();
+    if (conversationPromptReset) {
+        // Follow global default again; do NOT freeze the current default into chat.
+        delete chat.systemPrompt;
+    } else if (conversationPromptDirty) {
+        chat.systemPrompt = promptVal;
+    } else if (chat.systemPrompt == null) {
+        delete chat.systemPrompt;
     }
     chat.modelSettingsVersion = 2;
     delete chat.maxMessageCount;
     delete chat.maxOutputTokens;
-    rememberConversationModelOverrides(chat);
     delete chat.streamOutput;
-    const agentStepsInput = document.getElementById('conversation-agent-max-steps');
-    const agentSettingsBox = document.getElementById('conversation-agent-settings');
-    const agentVisible = agentStepsInput && (!agentSettingsBox || agentSettingsBox.style.display !== 'none');
-    if (agentVisible) {
-        if (agentStepsInput.value.trim()) {
-            chat.agentConfig = { ...(chat.agentConfig || {}), maxSteps: agentMaxSteps };
-        } else if (chat.agentConfig) {
-            delete chat.agentConfig.maxSteps;
-            if (!Object.keys(chat.agentConfig).length) delete chat.agentConfig;
-        }
-    }
-    if (document.getElementById('thinking-setting').style.display !== 'none') {
-        chat.enableThinking = document.getElementById('conversation-enable-thinking').checked;
-    }
-    // v2.3 M3: the selected reasoning level is saved per model; the main
-    // process validates it against reasoningEfforts before any network I/O.
-    const reasoningSelect = document.getElementById('conversation-reasoning-effort');
-    const reasoningSetting = document.getElementById('reasoning-effort-setting');
-    if (reasoningSelect && (!reasoningSetting || reasoningSetting.style.display !== 'none')) {
-        if (reasoningSelect.value) chat.reasoningEffort = reasoningSelect.value;
-        else delete chat.reasoningEffort;
-    }
     saveChats();
     renderChatList();
-    currentChatTitle.textContent = chat.title;
+    if (currentChatTitle) currentChatTitle.textContent = chat.title;
     closeConversationSettings();
-    showNotification('对话设置已保存', 'success');
-}
-
-function resetModelSettings() {
-    for (const field of conversationNumberFields) document.getElementById(field.id).value = '';
-    document.getElementById('conversation-enable-thinking').checked = state.settings.enableThinking !== false;
-    const reasoningSelect = document.getElementById('conversation-reasoning-effort');
-    if (reasoningSelect) reasoningSelect.value = '';
+    showNotification('已保存对话名称与提示词', 'success');
 }

@@ -812,6 +812,30 @@ function setupIpcHandlers() {
         }
     });
 
+    // Right sidebar read-only Git panel: renderer passes only workspaceId; main resolves path.
+    handleTrusted('agent-git-status', async (event, payload = {}) => {
+        try {
+            const resolved = require('./agent/workspaces').resolveWorkspace(payload?.workspaceId);
+            if (!resolved || !resolved.workspace) return { ok: false, code: 'not_found', error: resolved?.error || '工作区不存在' };
+            return await require('./agent/gitPanel').getWorkspaceGitStatus({ workspacePath: resolved.workspace.path });
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '读取 Git 状态失败' };
+        }
+    });
+
+    handleTrusted('agent-git-file-diff', async (event, payload = {}) => {
+        try {
+            const resolved = require('./agent/workspaces').resolveWorkspace(payload?.workspaceId);
+            if (!resolved || !resolved.workspace) return { ok: false, code: 'not_found', error: resolved?.error || '工作区不存在' };
+            return await require('./agent/gitPanel').getWorkspaceFileDiff({
+                workspacePath: resolved.workspace.path,
+                relPath: payload?.path
+            });
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '读取文件 diff 失败' };
+        }
+    });
+
     // ------------------------------------------------------------------
     // v2.5 A: skills discovery / enablement (all handleTrusted). The
     // renderer only passes a workspaceId (main-process resolves the path)

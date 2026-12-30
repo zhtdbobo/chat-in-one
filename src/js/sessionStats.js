@@ -231,7 +231,7 @@
                 : '开启内置子智能体，让模型可以把子任务委派给子 Agent（点击开启；数量在 设置 → 子智能体 修改）');
     }
 
-    function updateSessionStatsBar() {
+    function updateSessionStatsBar(liveContextPercent) {
         if (typeof document === 'undefined') return null;
         const bar = document.getElementById('session-stats-bar');
         if (!bar) return null;
@@ -252,10 +252,27 @@
             cacheEl.hidden = agg.cacheHitRate == null;
             cacheEl.textContent = agg.cacheHitRate != null ? '缓存命中 ' + agg.cacheHitRate + '%' : '';
         }
+        let contextPct = null;
+        if (liveContextPercent != null && Number.isFinite(Number(liveContextPercent))) {
+            contextPct = Math.max(0, Math.min(100, Math.round(Number(liveContextPercent))));
+        } else if (agg.contextPercent != null) {
+            contextPct = agg.contextPercent;
+        } else if (typeof getCurrentContextUsageEstimate === 'function') {
+            try {
+                const est = getCurrentContextUsageEstimate({ includeDraftInput: false });
+                if (est && Number(est.contextLimit) > 0) {
+                    const used = Number(est.estimatedTotal || est.msgTokens) || 0;
+                    contextPct = Math.max(0, Math.min(100, Math.round(used / Number(est.contextLimit) * 100)));
+                }
+            } catch (_) {}
+        }
         const ctxEl = document.getElementById('ss-context');
         if (ctxEl) {
-            ctxEl.hidden = agg.contextPercent == null;
-            ctxEl.textContent = agg.contextPercent != null ? '上下文 ' + agg.contextPercent + '%' : '';
+            ctxEl.hidden = false;
+            const ctxText = document.getElementById('ss-context-text');
+            if (ctxText) ctxText.textContent = contextPct != null ? contextPct + '%' : '--';
+            else ctxEl.textContent = '上下文 ' + (contextPct != null ? contextPct + '%' : '--');
+            ctxEl.title = contextPct != null ? ('当前上下文已使用约 ' + contextPct + '%（接近上限自动压缩）') : '上下文占用';
         }
 
         setText('ss-pop-rounds', roundsSteps);
@@ -267,7 +284,7 @@
             ? formatTokenCompact(agg.totalTokens) + ' tok（输出 ' + formatTokenCompact(agg.completionTokens) + '）'
             : '0 tok');
         setText('ss-pop-cache', agg.cacheHitRate != null ? agg.cacheHitRate + '%' : '--');
-        setText('ss-pop-context', agg.contextPercent != null ? agg.contextPercent + '%' : '--');
+        setText('ss-pop-context', contextPct != null ? contextPct + '%' : '--');
         const saRow = document.getElementById('ss-pop-subagents-row');
         if (saRow) {
             saRow.hidden = agg.subagentCount === 0;

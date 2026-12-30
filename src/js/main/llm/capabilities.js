@@ -15,6 +15,7 @@ const MODEL_ENTRY_FIELDS = Object.freeze([
     'id', 'name',
     // v2.3 canonical fields
     'contextWindow', 'maxOutputTokens', 'inputModalities', 'reasoningEfforts', 'defaultEffort',
+    'temperature', 'topP',
     'capabilities', 'compat', 'supportedParameters',
     // legacy / raw server metadata kept for the UI and backward compatibility
     'capabilitiesSource', 'contextWindowTokens', 'context_window', 'context_length', 'contextLength',
@@ -44,6 +45,14 @@ function firstPositive(values) {
         if (number !== undefined) return number;
     }
     return undefined;
+}
+
+function boundedFloat(value, min, max) {
+    if (typeof value !== 'number' && typeof value !== 'string') return undefined;
+    if (typeof value === 'string' && !value.trim()) return undefined;
+    const num = Number(value);
+    if (!Number.isFinite(num) || num < min || num > max) return undefined;
+    return num;
 }
 
 function normalizeModalities(value) {
@@ -155,10 +164,14 @@ function normalizeModelInfo(entry, modelName) {
     const supportedParameters = Array.isArray(source.supportedParameters)
         ? source.supportedParameters.map(String).slice(0, 32)
         : (Array.isArray(source.supported_parameters) ? source.supported_parameters.map(String).slice(0, 32) : undefined);
+    const temperature = boundedFloat(source.temperature, 0, 2);
+    const topP = boundedFloat(source.topP, 0, 1);
     return {
         id,
         ...(contextWindow !== undefined ? { contextWindow } : {}),
         ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+        ...(temperature !== undefined ? { temperature } : {}),
+        ...(topP !== undefined ? { topP } : {}),
         inputModalities: inputModalitiesOf(source),
         reasoningEfforts,
         ...(defaultEffort ? { defaultEffort } : {}),
@@ -231,6 +244,14 @@ function whitelistModelEntry(raw) {
             const number = positiveInt(out[key]);
             if (number !== undefined) out[key] = number; else delete out[key];
         }
+    }
+    if (out.temperature !== undefined) {
+        const temp = boundedFloat(out.temperature, 0, 2);
+        if (temp !== undefined) out.temperature = temp; else delete out.temperature;
+    }
+    if (out.topP !== undefined) {
+        const topP = boundedFloat(out.topP, 0, 1);
+        if (topP !== undefined) out.topP = topP; else delete out.topP;
     }
     if (out.inputModalities !== undefined) {
         const modalities = normalizeModalities(out.inputModalities);

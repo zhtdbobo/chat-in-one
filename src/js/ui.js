@@ -27,6 +27,11 @@ function renderSearchableModelSelect() {
         const engineLabel = typeof externalBackendName === 'function' ? externalBackendName(activeChatForBackend.backend) : 'Codex';
         label.textContent = engineLabel + (model ? ' · ' + model : '');
         label.title = '由 ' + engineLabel + ' 执行，使用其自身登录与额度；本客户端不转发自己的模型与服务商配置';
+        for (const id of ['thinking-setting', 'reasoning-effort-setting']) {
+            const el = document.getElementById(id);
+            if (el) el.style.display = 'none';
+        }
+        if (window.RightSidebarPanel) window.RightSidebarPanel.onChatOrModelChanged();
         return;
     }
     const staleLabel = document.getElementById('external-model-label');
@@ -152,6 +157,10 @@ function renderSearchableModelSelect() {
 
     // Outside click handler is now handled globally in setupEvents
     refreshOptions();
+    if (typeof syncQuickReasoningControls === 'function') {
+        try { syncQuickReasoningControls(activeChat); } catch (_) {}
+    }
+    if (window.RightSidebarPanel) window.RightSidebarPanel.onChatOrModelChanged();
 }
 
 // -----------------------------------------

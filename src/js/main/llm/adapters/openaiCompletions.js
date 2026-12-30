@@ -82,7 +82,13 @@ function buildRequestBody(options = {}) {
     const body = {
         model: modelName,
         messages: compatMessages,
-        ...buildSamplingRequestConfig(modelName, { temperature, top_p, enableThinking })
+        // Model-directory defaults apply only when the request did not carry an
+        // explicit override; null/undefined still fall back to server defaults.
+        ...buildSamplingRequestConfig(modelName, {
+            temperature: temperature != null ? temperature : modelInfo?.temperature,
+            top_p: top_p != null ? top_p : modelInfo?.topP,
+            enableThinking
+        })
     };
     // v2.3 M3: reasoning fields come from the model's reasoningEfforts map and
     // compat.thinkingFormat (never from a model-name hardcode). `suppressReasoning`

@@ -1390,7 +1390,7 @@ const AgentUi = {
         const details = agentUiEl('details', 'agent-process');
         details.dataset.state = 'running';
         details.dataset.userToggled = 'false';
-        details.open = true;
+        details.open = false; // 默认自动折叠，只有主动点击才展开
         const summary = agentUiEl('summary', 'agent-process-head');
         const caret = agentUiIcon('ph-caret-right', 'agent-process-caret');
         const title = agentUiEl('span', 'agent-process-title', '执行过程');
@@ -1435,6 +1435,8 @@ const AgentUi = {
             label = engineName + ' · ' + (state === 'error' ? '失败' : label);
         }
         agentUiSetText(shell.stateText, label);
+        // 自动折叠：除非用户主动点击展开过（userToggled=true），否则保持收起。
+        if (shell.details && shell.details.dataset.userToggled !== 'true') shell.details.open = false;
     },
 
     applyProcessPermission(shell, mode) {

@@ -101,10 +101,20 @@
         <!-- Sidebar Resizer -->
         <div class="sidebar-resizer" id="sidebar-resizer"></div>
 
-        <!-- Main Chat Area -->
+            <!-- Main Chat Area -->
         <main class="chat-area">
             <header class="chat-header">
                 <div class="chat-title" id="current-chat-title" style="flex: 1;">新建对话</div>
+                <div class="chat-header-menu-wrap" id="chat-header-menu-wrap">
+                    <button type="button" id="chat-header-menu-btn" class="tool-btn" title="对话菜单（重命名 / 提示词）" aria-label="对话菜单" aria-expanded="false">
+                        <i class="ph ph-dots-three"></i>
+                    </button>
+                    <div class="chat-header-menu" id="chat-header-menu" hidden>
+                        <button type="button" class="chat-header-menu-item" data-chat-menu="rename"><i class="ph ph-pencil-simple"></i>重命名对话</button>
+                        <button type="button" class="chat-header-menu-item" data-chat-menu="prompt"><i class="ph ph-note-pencil"></i>系统提示词…</button>
+                        <button type="button" class="chat-header-menu-item" data-chat-menu="workspace"><i class="ph ph-folder-open"></i>切换工作区…</button>
+                    </div>
+                </div>
                 <div class="agent-header-controls" id="agent-header-controls">
                     <span class="agent-backend-badge" id="agent-backend-badge" hidden title="本对话使用的执行引擎">内置 Agent</span>
                     <button type="button" class="agent-workspace-chip" id="agent-workspace-chip" style="display: none;" title="选择工作区">
@@ -117,6 +127,9 @@
                             <option value="">默认对话</option>
                         </select>
                     </label>
+                    <button type="button" id="right-sidebar-toggle" class="tool-btn right-sidebar-toggle" title="右侧边栏（工作区 / Git / TODO / 任务）" aria-label="右侧边栏" aria-pressed="true">
+                        <i class="ph ph-sidebar-simple"></i>
+                    </button>
                 </div>
             </header>
 
@@ -283,37 +296,34 @@
                                 </div>
                             </label>
 
-                            <button type="button" id="subagent-quick-toggle" class="subagent-quick-toggle" aria-pressed="false" title="开启/关闭内置子智能体">
-                                <i class="ph ph-git-fork"></i><span id="subagent-quick-label">子智能体 关</span>
-                            </button>
-
-                            <div class="context-compress-wrapper">
-                                <button id="context-compress-btn" class="tool-btn" title="上下文压缩 / 查看占用">
-                                    <i class="ph ph-arrows-in"></i>
-                                </button>
-                                <div id="context-usage-tooltip" class="context-usage-tooltip"></div>
-                            </div>
+                            <!-- 手动压缩按钮已移除：上下文占比在底部居中状态条显示，接近上限时自动压缩 -->
 
 
                             <button class="tool-btn" title="集成知识库"><i class="ph ph-books"></i></button>
-                            <button id="conversation-settings-btn" class="tool-btn" title="对话设置"><i
-                                    class="ph ph-sliders"></i></button>
                         </div>
                         <div class="tools-right">
-                            <div class="model-select-wrapper" id="model-select-wrapper" style="display: flex; align-items: center; gap: 6px;"></div>
+                            <div class="model-select-wrapper" id="model-select-wrapper" style="display: flex; align-items: center; gap: 6px; min-width: 0;"></div>
+                            <!-- 推理思考控件放在模型选择旁 -->
+                            <label class="model-quick-thinking" id="thinking-setting" style="display:none;" title="开启/关闭深度思考">
+                                <input type="checkbox" id="conversation-enable-thinking" checked>
+                                <i class="ph ph-lightbulb"></i><span>思考</span>
+                            </label>
+                            <label class="model-quick-effort-setting" id="reasoning-effort-setting" style="display:none;" title="推理等级（按模型声明）">
+                                <i class="ph ph-brain" aria-hidden="true"></i>
+                                <select id="conversation-reasoning-effort" class="model-reasoning-effort model-quick-effort" aria-label="推理等级"></select>
+                            </label>
                         </div>
                     </div>
-                </div>
-            <div class="session-stats-wrapper" id="session-stats-wrapper">
-                <div class="session-stats-bar" id="session-stats-bar" role="button" tabindex="0" aria-expanded="false" title="点击查看详细会话统计">
-                    <span class="ss-item"><i class="ph ph-gauge"></i><span id="ss-rounds-steps">0 轮 0 步</span></span>
-                    <span class="ss-sep">·</span>
-                    <span class="ss-item" id="ss-tps">-- tok/s</span>
-                    <span class="ss-divider"></span>
-                    <span class="ss-item"><i class="ph ph-database"></i><span id="ss-tokens">0 tok</span></span>
-                    <span class="ss-item ss-cache" id="ss-cache" hidden></span>
-                    <span class="ss-item ss-context" id="ss-context" hidden></span>
-                </div>
+                <div class="session-stats-wrapper" id="session-stats-wrapper">
+                    <div class="session-stats-bar" id="session-stats-bar" role="button" tabindex="0" aria-expanded="false" title="点击查看详细会话统计（上下文接近上限自动压缩）">
+                        <span class="ss-item"><i class="ph ph-gauge"></i><span id="ss-rounds-steps">0 轮 0 步</span></span>
+                        <span class="ss-sep">·</span>
+                        <span class="ss-item" id="ss-tps">-- tok/s</span>
+                        <span class="ss-divider"></span>
+                        <span class="ss-item"><i class="ph ph-database"></i><span id="ss-tokens">0 tok</span></span>
+                        <span class="ss-item ss-cache" id="ss-cache" hidden></span>
+                        <span class="ss-item ss-context" id="ss-context"><i class="ph ph-chart-pie"></i><span id="ss-context-text">0%</span></span>
+                    </div>
                 <div class="session-stats-popover" id="session-stats-popover" hidden>
                     <div class="ss-pop-head"><span><i class="ph ph-gauge"></i> 会话统计</span><strong id="ss-pop-rounds">0 轮 0 步</strong></div>
                     <div class="ss-pop-body">
@@ -327,10 +337,78 @@
                         <div class="ss-pop-row"><span>上下文占用</span><span id="ss-pop-context">--</span></div>
                         <div class="ss-pop-row" id="ss-pop-subagents-row" hidden><span>子智能体调用</span><span id="ss-pop-subagents">0 个</span></div>
                     </div>
+                    </div>
                 </div>
-            </div>
+            </div> <!-- End of input-wrapper -->
             </div> <!-- End of input-area -->
         </main> <!-- End of chat-area -->
+
+        <!-- Right sidebar: workspace folder & changes, Git, TODO (JSON), foreground/background tasks, subagents -->
+        <aside class="right-sidebar" id="right-sidebar" aria-label="右侧工作面板">
+            <div class="rs-header">
+                <span class="rs-title"><i class="ph ph-layout"></i> 工作面板</span>
+                <button type="button" class="tool-btn" id="right-sidebar-close" title="收起右侧边栏" aria-label="收起右侧边栏"><i class="ph ph-x"></i></button>
+            </div>
+            <div class="rs-body" id="right-sidebar-body">
+                <section class="rs-section" id="rs-workspace-section">
+                    <div class="rs-section-head"><span><i class="ph ph-folder"></i> 工作区文件夹</span></div>
+                    <div class="rs-ws-card">
+                        <div class="rs-ws-name" id="rs-ws-name">未选择工作区</div>
+                        <div class="rs-ws-path" id="rs-ws-path">—</div>
+                        <div class="rs-btn-row">
+                            <button type="button" class="btn btn-ghost btn-sm" id="rs-ws-switch"><i class="ph ph-folder-open"></i>切换/选择</button>
+                            <button type="button" class="btn btn-ghost btn-sm" id="rs-ws-open"><i class="ph ph-arrow-square-out"></i>打开目录</button>
+                        </div>
+                    </div>
+                    <div class="rs-sub-label">本次会话改动的文件 <span class="rs-count" id="rs-changes-count">0</span></div>
+                    <div class="rs-list" id="rs-changes-list"><div class="rs-muted">暂无文件改动记录</div></div>
+                </section>
+
+                <section class="rs-section" id="rs-subagents-section">
+                    <div class="rs-section-head rs-subagent-head">
+                        <span><i class="ph ph-git-fork"></i> 子智能体</span>
+                        <button type="button" id="subagent-quick-toggle" class="subagent-quick-toggle" aria-pressed="false" title="开启/关闭内置子智能体">
+                            <i class="ph ph-git-fork"></i><span id="subagent-quick-label">子智能体 关</span>
+                        </button>
+                    </div>
+                    <div class="rs-muted rs-sub-meta" id="rs-subagent-summary">—</div>
+                    <div class="rs-list" id="rs-subagent-list"><div class="rs-muted">暂无子智能体任务</div></div>
+                </section>
+
+                <section class="rs-section" id="rs-git-section">
+                    <div class="rs-section-head">
+                        <span><i class="ph ph-git-branch"></i> Git</span>
+                        <button type="button" class="rs-icon-btn" id="rs-git-refresh" title="刷新 Git 状态" aria-label="刷新 Git 状态"><i class="ph ph-arrows-clockwise"></i></button>
+                    </div>
+                    <div class="rs-git-meta" id="rs-git-meta">尚未读取</div>
+                    <div class="rs-list" id="rs-git-files"></div>
+                    <div class="rs-diff-box" id="rs-git-diff-wrap" hidden>
+                        <div class="rs-diff-head"><span id="rs-git-diff-title"></span><button type="button" class="rs-icon-btn" id="rs-git-diff-close" title="关闭 diff"><i class="ph ph-x"></i></button></div>
+                        <pre class="rs-diff-pre" id="rs-git-diff"></pre>
+                    </div>
+                </section>
+
+                <section class="rs-section" id="rs-todo-section">
+                    <div class="rs-section-head">
+                        <span><i class="ph ph-list-checks"></i> TODO <span class="rs-count" id="rs-todo-count">0</span></span>
+                        <div class="rs-head-actions">
+                            <button type="button" class="rs-mini-btn" id="rs-todo-view-toggle" title="切换 JSON / 列表视图">列表</button>
+                            <button type="button" class="rs-icon-btn" id="rs-todo-copy" title="复制 TODO JSON" aria-label="复制 TODO JSON"><i class="ph ph-copy"></i></button>
+                        </div>
+                    </div>
+                    <pre class="rs-json-view" id="rs-todo-json">{}</pre>
+                    <div class="rs-list" id="rs-todo-list" hidden></div>
+                </section>
+
+                <section class="rs-section" id="rs-tasks-section">
+                    <div class="rs-section-head"><span><i class="ph ph-stack"></i> 前后台任务</span></div>
+                    <div class="rs-sub-label">前台（当前对话）</div>
+                    <div class="rs-list" id="rs-fg-tasks"><div class="rs-muted">当前对话空闲</div></div>
+                    <div class="rs-sub-label">后台（其他会话运行中）</div>
+                    <div class="rs-list" id="rs-bg-tasks"><div class="rs-muted">无后台运行任务</div></div>
+                </section>
+            </div>
+        </aside>
 
             <!-- Expert Roles (Agency Agents catalog page) -->
             <div class="companions-page" id="companions-modal" style="display: none;">
@@ -378,10 +456,11 @@
             </div>
 
             <!-- Conversation Settings Modal -->
+            <!-- 对话名称与系统提示词（原「对话设置」精简后从顶部「…」菜单进入） -->
             <div class="conversation-settings-modal" id="conversation-settings-modal" style="display: none;">
                 <div class="conversation-settings-content">
                     <div class="conversation-settings-header">
-                        <h2>对话设置</h2>
+                        <h2>对话名称与提示词</h2>
                         <button class="btn btn-icon btn-ghost" id="close-conversation-settings-btn" title="关闭">
                             <i class="ph ph-x"></i>
                         </button>
@@ -396,37 +475,10 @@
                         </div>
                         <div class="form-group">
                             <label for="conversation-prompt">系统提示词</label>
-                            <textarea id="conversation-prompt" rows="4" placeholder="你是一个有帮助的助手。"></textarea>
-                        </div>
-                        <div class="specific-model-settings">
-                            <div class="settings-header">
-                                <h3>模型参数设置</h3>
-                                <button class="btn btn-ghost btn-sm" id="reset-model-settings-btn">恢复默认</button>
-                            </div>
-                            <p class="model-parameter-status" id="model-parameter-status" aria-live="polite">数值留空时使用服务端默认值。</p>
-                            <p class="parameter-hint model-override-hint">温度与 Top P 按模型分别保存；留空使用服务端默认。发送全部历史，输出长度由服务端决定。</p>
-                            <div class="setting-item">
-                                <label for="temperature">温度 <i class="ph ph-info" title="控制生成文本的随机性；留空使用服务端默认值"></i></label>
-                                <input type="number" class="model-number-input" id="temperature" min="0" step="any" placeholder="服务端默认（留空）" aria-describedby="temperature-hint">
-                                <p class="parameter-hint" id="temperature-hint">服务端默认值未提供。</p>
-                            </div>
-                            <div class="setting-item">
-                                <label for="top-p">Top P <i class="ph ph-info" title="控制采样范围；留空使用服务端默认值"></i></label>
-                                <input type="number" class="model-number-input" id="top-p" min="0" max="1" step="any" placeholder="服务端默认（留空）" aria-describedby="top-p-hint">
-                                <p class="parameter-hint" id="top-p-hint">服务端默认值未提供。</p>
-                            </div>
-                            <div class="setting-item" id="thinking-setting" style="display:none;">
-                                <label for="conversation-enable-thinking">深度思考 <i class="ph ph-info" title="启用模型的推理/思考能力。关闭后可兼容不支持 thinking 参数的 API 端点。"></i></label>
-                                <div class="toggle-container">
-                                    <label class="switch">
-                                        <input type="checkbox" id="conversation-enable-thinking" checked>
-                                        <span class="slider round"></span>
-                                    </label>
-                                </div>
-                            </div>
-                            <div class="setting-item" id="reasoning-effort-setting" style="display:none;">
-                                <label for="conversation-reasoning-effort">推理等级 <i class="ph ph-info" title="按模型声明的推理等级构造请求；未声明等级的模型不显示此项。"></i></label>
-                                <select id="conversation-reasoning-effort" class="model-reasoning-effort"></select>
+                            <textarea id="conversation-prompt" rows="5" placeholder="你是一个有帮助的助手。"></textarea>
+                            <p class="parameter-hint" id="conversation-prompt-state">默认跟随「设置」中的全局系统提示词。</p>
+                            <div style="display:flex; justify-content:flex-end; margin-top:6px;">
+                                <button type="button" class="btn btn-ghost btn-sm" id="conversation-prompt-default-btn">恢复默认提示词</button>
                             </div>
                         </div>
                     </div>
@@ -915,6 +967,7 @@
     <script src="src/js/agent.js"></script>
     <script src="src/js/localPathChips.js"></script>
     <script src="src/js/events.js"></script>
+    <script src="src/js/rightSidebar.js"></script>
     <script src="src/js/sandbox.js"></script>
     <script src="src/js/ui.js"></script>
     <script src="src/js/skillsSettings.js"></script>

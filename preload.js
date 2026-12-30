@@ -63,6 +63,8 @@ contextBridge.exposeInMainWorld('api', {
     removeAgentWorkspace: (payload) => ipcRenderer.invoke('remove-agent-workspace', payload),
     renameAgentWorkspace: (payload) => ipcRenderer.invoke('rename-agent-workspace', payload),
     openAgentWorkspace: (payload) => ipcRenderer.invoke('open-agent-workspace', payload),
+    getWorkspaceGitStatus: (payload) => ipcRenderer.invoke('agent-git-status', payload || {}),
+    getWorkspaceFileDiff: (payload) => ipcRenderer.invoke('agent-git-file-diff', payload || {}),
     // v2.5 A: skills registry (workspaceId resolved in main; no paths from renderer).
     listAgentSkills: (payload) => ipcRenderer.invoke('list-agent-skills', payload || {}),
     refreshAgentSkills: (payload) => ipcRenderer.invoke('refresh-agent-skills', payload || {}),

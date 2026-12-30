@@ -900,6 +900,43 @@ function renderProviderDetail() {
                 });
                 defaultItem.append(defaultLabel, defaultSelect);
                 form.append(defaultItem);
+                // 模型级采样默认值：温度（0–2）与 Top P（0–1），留空用服务端默认
+                const addSamplingDefaultField = (labelText, key, min, max, step, className) => {
+                    const item = document.createElement('label');
+                    item.className = 'model-meta-field';
+                    const text = document.createElement('span');
+                    text.textContent = labelText;
+                    const input = document.createElement('input');
+                    input.type = 'number';
+                    input.min = String(min);
+                    input.max = String(max);
+                    input.step = String(step);
+                    input.className = className;
+                    input.placeholder = '服务端默认（留空）';
+                    input.value = model[key] !== undefined && model[key] !== null ? String(model[key]) : '';
+                    input.addEventListener('change', () => {
+                        const raw = input.value.trim();
+                        if (!raw) {
+                            delete model[key];
+                            input.value = '';
+                            saveModelDirectory(models);
+                            return;
+                        }
+                        const num = Number(raw);
+                        if (!Number.isFinite(num) || num < min || num > max) {
+                            input.value = model[key] !== undefined ? String(model[key]) : '';
+                            showNotification(labelText + '必须在 ' + min + ' 到 ' + max + ' 之间（或留空）', 'error');
+                            return;
+                        }
+                        model[key] = num;
+                        input.value = String(num);
+                        saveModelDirectory(models);
+                    });
+                    item.append(text, input);
+                    form.append(item);
+                };
+                addSamplingDefaultField('默认温度', 'temperature', 0, 2, 0.1, 'model-meta-temperature');
+                addSamplingDefaultField('默认 Top P', 'topP', 0, 1, 0.05, 'model-meta-top-p');
                 // v2.3 M3: gateway compat switches (collapsed by default; not
                 // configured = request body unchanged). Only the whitelisted
                 // keys are stored; the main process whitelist drops anything else.

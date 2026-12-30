@@ -1051,6 +1051,9 @@ const Agent = {
     // --- agent-event handling ----------------------------------------------------
     handleEvent(data) {
         if (!data || typeof data !== 'object') return;
+        if (typeof window !== 'undefined' && window.RightSidebarPanel) {
+            try { window.RightSidebarPanel.onAgentEvent(data); } catch (_) {}
+        }
         const request = state.activeRequests ? state.activeRequests[data.requestId] : null;
         if (!request || request.chatId !== data.chatId) {
             this.handleOrphanApprovalEvent(data);
@@ -1247,7 +1250,7 @@ const Agent = {
                     unknownWindow
                 };
                 if (typeof window !== 'undefined' && typeof window.updateSessionStatsBar === 'function') {
-                    try { window.updateSessionStatsBar(); } catch (_) {}
+                    try { window.updateSessionStatsBar(agent.contextBudget && agent.contextBudget.percent != null ? agent.contextBudget.percent : null); } catch (_) {}
                 }
                 break;
             }

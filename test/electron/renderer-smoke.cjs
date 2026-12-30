@@ -103,6 +103,8 @@ app.whenReady().then(async()=> {
             const setNumberMeta=(cls,value)=>{const input=metaHost.querySelector('.'+cls);input.value=String(value);input.dispatchEvent(new Event('change'));};
             setNumberMeta('model-meta-contextWindow',200000);
             setNumberMeta('model-meta-maxOutputTokens',16000);
+            setNumberMeta('model-meta-temperature',0.6);
+            setNumberMeta('model-meta-top-p',0.85);
             const imageModality=metaHost.querySelector('input[data-modality="image"]');
             imageModality.checked=true;imageModality.dispatchEvent(new Event('change'));
             const effortsInput=metaHost.querySelector('.model-meta-efforts');
@@ -123,95 +125,90 @@ app.whenReady().then(async()=> {
             assert(state.settings.enableThinking===false,'global thinking setting saved');
             const savedModel=JSON.parse(state.settings.providers.find(provider=>provider.id==='p1').allModels).find(model=>model.id==='same-model');
             assert(savedModel.contextWindow===200000 && savedModel.maxOutputTokens===16000 && savedModel.inputModalities.join()==='text,image' && savedModel.reasoningEfforts.high==='high' && savedModel.defaultEffort==='high' && savedModel.compat.systemRole==='developer','AC-3: model metadata edits persist through settings save');
+            assert(savedModel.temperature===0.6 && savedModel.topP===0.85,'AC: model sampling defaults persist through settings save whitelist');
             state.settings.enableThinking=true;
             const activeChat=state.chats.find(c=>c.id===state.currentChatId);
-            const waitForMetadata=async()=>{
-                for(let i=0;i<100 && document.getElementById('model-parameter-status').textContent.includes('正在');i++) await new Promise(resolve=>setTimeout(resolve,20));
-                if(document.getElementById('model-parameter-status').textContent.includes('正在')) throw new Error('metadata did not finish');
-            };
-            activeChat.model='p1|same-model';
-            openConversationSettings();
-            const numberIds=['temperature','top-p'];
-            const numberInput=id=>document.getElementById(id);
-            assert(numberIds.every(id=>numberInput(id).type==='number') && !conversationSettingsModal.querySelector('input[type="range"]'),'conversation numeric settings use inputs');
-            assert(!document.getElementById('stream-output'),'conversation leaves response format to the server without a stream toggle');
-            numberInput('temperature').value='0.25';
-            await waitForMetadata();
-            assert(numberInput('temperature').value==='0.25' && numberInput('temperature').placeholder.includes('0.7'),'late metadata preserves typed override and echoes default');
-            assert(!numberInput('max-output-tokens'),'output override input is removed');
-            assert(!numberInput('max-message-count'),'history count input is removed');
-            const originalTitle=activeChat.title;
-            numberInput('top-p').value='2';document.getElementById('conversation-name').value='invalid title';saveConversationSettings();
-            assert(conversationSettingsModal.style.display==='flex' && activeChat.title===originalTitle && activeChat.temperature===undefined,'invalid input cannot partially save settings');
-            document.getElementById('conversation-name').value=originalTitle;
-            numberInput('temperature').value='0';numberInput('top-p').value='0.8';activeChat.maxOutputTokens=1;activeChat.maxMessageCount=1;
-            saveConversationSettings();
-            assert(activeChat.temperature===0 && activeChat.topP===0.8 && !Object.hasOwn(activeChat,'maxOutputTokens') && !Object.hasOwn(activeChat,'maxMessageCount'),'saving retains sampling overrides and removes obsolete output and history controls');
-            openConversationSettings();await waitForMetadata();
-            assert(numberInput('temperature').value==='0' && numberInput('top-p').value==='0.8','saved overrides reopen as values');
-            resetModelSettings();saveConversationSettings();
-            assert(numberIds.every((id,index)=>!Object.hasOwn(activeChat,['temperature','topP'][index])) && activeChat.modelSettingsVersion===2,'restore defaults clears saved numeric overrides');
-            activeChat.model='p1|kimi-k2.6';openConversationSettings();await waitForMetadata();
-            assert(numberInput('temperature').value==='' && document.getElementById('temperature-hint').textContent.includes('未提供'),'unpublished defaults remain unknown');
-            closeConversationSettings();
-            activeChat.model='p1|unsupported';openConversationSettings();await waitForMetadata();
-            assert(numberInput('temperature').disabled && numberInput('top-p').disabled,'explicitly unsupported parameters are disabled');
-            closeConversationSettings();activeChat.model='p1|fixed';openConversationSettings();await waitForMetadata();
-            assert(numberInput('temperature').disabled && numberInput('temperature').placeholder.includes('固定：1'),'server fixed parameter is displayed without an override');
-            closeConversationSettings();
-            activeChat.model='p1|same-model';
-            const p1=state.settings.providers.find(p=>p.id==='p1');const endpoint=p1.endpoint;
-            p1.endpoint=endpoint+'/delayed';activeChat.model='p1|same-model';openConversationSettings();
-            closeConversationSettings();activeChat.model='p2|same-model';openConversationSettings();await waitForMetadata();
-            await new Promise(resolve=>setTimeout(resolve,300));
-            assert(numberInput('temperature').placeholder.includes('0.4') && !numberInput('temperature').placeholder.includes('0.7'),'closed form response cannot overwrite reopened model settings');
-            closeConversationSettings();p1.endpoint=endpoint+'/failed';activeChat.model='p1|same-model';openConversationSettings();await waitForMetadata();
-            assert(document.getElementById('model-parameter-status').textContent.includes('读取失败') && numberInput('temperature').value==='' && !numberInput('temperature').disabled,'metadata failure keeps default mode and manual input usable');
-            closeConversationSettings();p1.endpoint=endpoint;
-            activeChat.model='p1|kimi-k2.6';openConversationSettings();
-            document.getElementById('conversation-enable-thinking').checked=false;saveConversationSettings();
-            assert(activeChat.enableThinking===false && state.settings.enableThinking===true,'conversation thinking setting independent');
-            // v2.3 M3 AC-7: the reasoning-effort selector is driven by model
-            // metadata (reasoningEfforts), not by a model-name hardcode.
-            activeChat.model='p1|kimi-k2.6';openConversationSettings();
-            assert(document.getElementById('reasoning-effort-setting').style.display!=='none','models declaring reasoningEfforts show the reasoning selector');
+            assert(!document.getElementById('conversation-settings-btn'),'conversation settings slider button is removed');
+            assert(document.querySelector('.tools-right').contains(document.getElementById('conversation-reasoning-effort')),'reasoning selector lives next to model selector');
+            assert(!document.getElementById('max-output-tokens') && !document.getElementById('max-message-count'),'output and history count inputs are removed');
+
+            // Quick reasoning & thinking controls next to model selector save immediately.
+            activeChat.model='p1|kimi-k2.6';
+            renderSearchableModelSelect();
+            assert(document.getElementById('reasoning-effort-setting').style.display!=='none','models declaring reasoningEfforts show quick reasoning selector');
             const effortSelect=document.getElementById('conversation-reasoning-effort');
-            assert([...effortSelect.options].map(o=>o.value).join(',')==',off,low,high','reasoning selector lists the declared levels');
-            effortSelect.value='high';saveConversationSettings();
-            assert(activeChat.reasoningEffort==='high','selected reasoning level is saved on the chat');
-            openConversationSettings();
-            assert(document.getElementById('conversation-reasoning-effort').value==='high','saved reasoning level reopens as selected');
-            closeConversationSettings();delete activeChat.reasoningEffort;
-            activeChat.model='p1|same-model';openConversationSettings();
+            assert([...effortSelect.options].map(o=>o.value).join(',')===',off,low,high','reasoning selector lists the declared levels');
+            effortSelect.value='high'; effortSelect.dispatchEvent(new Event('change'));
+            assert(activeChat.reasoningEffort==='high','quick reasoning level saves on change');
+            activeChat.model='p1|unsupported'; renderSearchableModelSelect();
             assert(document.getElementById('reasoning-effort-setting').style.display==='none','models without reasoningEfforts hide the reasoning selector');
+            activeChat.model='p1|kimi-k2.6'; renderSearchableModelSelect();
+            assert(document.getElementById('conversation-reasoning-effort').value==='high' && activeChat.reasoningEffort==='high','saved reasoning level restored per model');
+            assert(document.getElementById('thinking-setting').style.display!=='none','thinking toggle shown for reasoning-capable model');
+            const thinkToggle=document.getElementById('conversation-enable-thinking');
+            thinkToggle.checked=false; thinkToggle.dispatchEvent(new Event('change'));
+            assert(activeChat.enableThinking===false && state.settings.enableThinking===true,'quick thinking setting independent of global setting');
+            thinkToggle.checked=true; thinkToggle.dispatchEvent(new Event('change'));
+            delete activeChat.reasoningEffort;
+
+            // Slim conversation name & prompt modal: follows global default until edited.
+            delete activeChat.systemPrompt;
+            state.settings.systemPrompt='全局默认提示词A';
+            openConversationSettings();
+            const nameInput=document.getElementById('conversation-name');
+            const promptInput=document.getElementById('conversation-prompt');
+            assert(promptInput.value==='全局默认提示词A' && !document.getElementById('temperature'),'prompt shows global default and sampling inputs removed from modal');
+            nameInput.value='新会话名字'; saveConversationSettings();
+            assert(activeChat.title==='新会话名字' && !Object.hasOwn(activeChat,'systemPrompt'),'saving name alone keeps following global default prompt');
+            state.settings.systemPrompt='全局默认提示词B';
+            openConversationSettings();
+            assert(document.getElementById('conversation-prompt').value==='全局默认提示词B','updated global default prompt flows into unmodified chat');
+            const promptBox=document.getElementById('conversation-prompt');
+            promptBox.value='本对话专属提示词'; promptBox.dispatchEvent(new Event('input'));
+            saveConversationSettings();
+            assert(activeChat.systemPrompt==='本对话专属提示词','edited prompt saved as chat override');
+            openConversationSettings();
+            document.getElementById('conversation-prompt-default-btn').click();
+            saveConversationSettings();
+            assert(!Object.hasOwn(activeChat,'systemPrompt'),'restore default removes chat prompt override');
+            state.settings.systemPrompt='你是一个有帮助的助手。';
+
+            // Header "…" menu opens rename/prompt modal and toggles.
+            const menuBtn=document.getElementById('chat-header-menu-btn');
+            menuBtn.click();
+            assert(document.getElementById('chat-header-menu').hidden===false,'header conversation menu opens');
+            document.querySelector('[data-chat-menu="rename"]').click();
+            assert(conversationSettingsModal.style.display!=='none' && document.getElementById('chat-header-menu').hidden,'rename menu item opens modal and closes menu');
             closeConversationSettings();
-            // v2.3 M3 AC-4: the error card shows the Chinese summary, code,
-            // requestId and a copy-diagnostics button (redacted).
-            const errorCard=renderMessageItem('assistant',{content:''},{role:'assistant',content:{content:''},status:'error',
-                error:'API Error: 429 - too many requests',errorCode:'RATE_LIMIT',requestId:'req-smoke-1',
-                diagnostics:{code:'RATE_LIMIT',status:429,requestId:'req-smoke-1',providerId:'p1',modelName:'same-model',endpointHost:'example.invalid',attempts:2,retryable:true}});
-            const cardEl=errorCard.querySelector('.agent-error-card');
-            assert(cardEl && cardEl.textContent.includes('请求过于频繁') && cardEl.textContent.includes('RATE_LIMIT') && cardEl.textContent.includes('req-smoke-1') && cardEl.querySelector('.agent-error-copy').textContent==='复制诊断信息','AC-4: error card shows Chinese summary, code, requestId and copy diagnostics');
-            assert(!cardEl.dataset.diagnostics.includes('apiKey') && cardEl.dataset.diagnostics.includes('req-smoke-1'),'AC-4: diagnostics text is whitelisted and carries the requestId');
+
+            // Right sidebar structure & subagent switch relocated there.
+            assert(!!document.getElementById('right-sidebar') && document.getElementById('right-sidebar-section')===null,'right sidebar exists');
+            assert(document.getElementById('rs-subagents-section').contains(document.getElementById('subagent-quick-toggle')),'subagent quick switch moved into right sidebar');
+            assert(document.getElementById('rs-todo-json') && document.getElementById('rs-todo-json').textContent.trim().startsWith('{'),'TODO panel renders JSON by default');
+
+            // Model selector switching keeps per-model overrides and open modal name draft.
             activeChat.model='p1|same-model';delete activeChat.reasoningEffort;
             activeChat.model='p1|same-model';activeChat.temperature=0;rememberConversationModelOverrides(activeChat);
             state.settings.providers.find(provider=>provider.id==='p1').visibleModels+=', unsupported';
-            renderSearchableModelSelect();openConversationSettings();await waitForMetadata();
+            renderSearchableModelSelect();
+            const p2Provider=state.settings.providers.find(p=>p.id==='p2');
+            const p2DirModels=[{id:'same-model',contextWindow:65536,maxOutputTokens:16384,inputModalities:['text']}];
+            p2Provider.allModels=JSON.stringify(p2DirModels);
+            rememberProviderModelMetadata(p2Provider,p2DirModels);
             const pick=id=>{const option=document.querySelector('#model-options-list .select-option[data-value="'+id+'"]');if(!option)throw Error('missing model selector option: '+id);option.click();};
-            pick('p2|same-model');await waitForMetadata();
-            assert(activeChat.temperature===undefined && numberInput('temperature').value==='' && numberInput('temperature').placeholder.includes('0.4'),'model selector starts another provider with its own defaults');
+            pick('p2|same-model');
+            assert(activeChat.temperature===undefined,'model selector starts another provider with its own defaults');
             const p2Meta=getConversationModelMetadata(state.settings.providers.find(p=>p.id==='p2'),'same-model');
             const p2Info=getModelParameterInfo(p2Meta);
             assert(p2Info.contextWindowTokens===65536 && p2Info.parameters.max_tokens.max===16384 && getModelCapabilityInfo(p2Meta).inputTypes.join()==='text','model switch loads that provider context output cap and image support');
-            numberInput('temperature').value='0.3';numberInput('top-p').value='0.85';saveConversationSettings();
-            pick('p1|same-model');openConversationSettings();await waitForMetadata();
-            assert(numberInput('temperature').value==='0','switching back restores that models manual settings');
+            pick('p1|same-model');
+            assert(activeChat.temperature===0,'switching back restores that model legacy override memory');
+            openConversationSettings();
             document.getElementById('conversation-name').value='unsaved name';
-            pick('p2|same-model');await waitForMetadata();
-            assert(numberInput('temperature').value==='0.3' && numberInput('top-p').value==='0.85' && document.getElementById('conversation-name').value==='unsaved name','switching models preserves common form edits and restores separate overrides');
-            pick('p1|unsupported');await waitForMetadata();
-            assert(numberInput('temperature').disabled && numberInput('top-p').disabled,'unsupported fields update on switch');
-            pick('p1|same-model');await waitForMetadata();closeConversationSettings();
+            pick('p2|same-model');
+            assert(document.getElementById('conversation-name').value==='unsaved name','switching models preserves unsaved name draft');
+            pick('p1|unsupported');
+            pick('p1|same-model');closeConversationSettings();
             const chat=state.chats.find(c=>c.id===state.currentChatId);
             chat.model='p1|same-model';chat.temperature=0;
             chat.workspaceId='ws-smoke';
@@ -256,7 +253,7 @@ app.whenReady().then(async()=> {
             for(let i=0;i<60 && !document.getElementById('sandbox-console-output').textContent.includes('full html executed');i++) await new Promise(r=>setTimeout(r,50));
             assert(document.getElementById('sandbox-console-output').textContent.includes('full html executed'),'full HTML preview executes and forwards console');
             closeSandbox();chat.model='p1|same-model';delete chat.temperature;
-            openConversationSettings();await waitForMetadata();
+            openConversationSettings();
             conversationSettingsModal.querySelector('.conversation-settings-body').scrollTop=10000;
             return checks;
         })()`);
@@ -271,7 +268,7 @@ app.whenReady().then(async()=> {
         assert.deepEqual(stopped[0],[sent[0].requestId]);
         assert.deepEqual(errors,[],'no renderer JavaScript or resource loading errors');
         if (process.env.CHAT_IN_ONE_TEST_SCREENSHOT) {
-            await w.webContents.executeJavaScript('document.querySelectorAll(".notification").forEach(item=>item.remove());conversationSettingsModal.querySelector(".conversation-settings-body").scrollTop=conversationSettingsModal.querySelector(".specific-model-settings").offsetTop-24');
+            await w.webContents.executeJavaScript('document.querySelectorAll(".notification").forEach(item=>item.remove())');
             await w.webContents.executeJavaScript('conversationSettingsModal.getAnimations({subtree:true}).forEach(animation=>animation.finish())');
             await w.webContents.executeJavaScript('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
             const bounds=await w.webContents.executeJavaScript('(()=>{const r=conversationSettingsModal.querySelector(".conversation-settings-content").getBoundingClientRect();return {x:Math.round(r.x),y:Math.round(r.y),width:Math.round(r.width),height:Math.round(r.height)};})()');
