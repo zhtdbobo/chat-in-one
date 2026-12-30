@@ -27,6 +27,7 @@ app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 app.on('window-all-closed', () => {});
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const targetChatIdCheck = manager => manager.data.targetChatId;
 
 async function waitFor(cond, timeoutMs = 15000, label = 'condition') {
     const start = Date.now();
@@ -55,8 +56,41 @@ const loopServer = http.createServer((req, res) => {
         msgs.forEach((m, i) => { if (m && m.role === 'user') lastUserIdx = i; });
         const turnMsgs = lastUserIdx >= 0 ? msgs.slice(lastUserIdx) : msgs;
         const wantsImageTask = JSON.stringify(turnMsgs).includes('看图分析');
+        const wantsEscalationTask = JSON.stringify(turnMsgs).includes('申请提权运行');
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
         const turnHasToolResult = turnMsgs.some(m => m && m.role === 'tool');
+        if (wantsEscalationTask) {
+            if (!turnHasToolResult) {
+                res.end(JSON.stringify({
+                    choices: [{
+                        message: {
+                            role: 'assistant', content: '',
+                            tool_calls: [{
+                                id: 'call_wx_esc_1', type: 'function',
+                                function: {
+                                    name: 'run_command',
+                                    arguments: JSON.stringify({
+                                        command: 'echo WX-E2E-ESC-RAN',
+                                        sandbox_permissions: 'danger-full-access',
+                                        justification: '微信端验证单次无沙箱提权审批'
+                                    })
+                                }
+                            }]
+                        },
+                        finish_reason: 'tool_calls'
+                    }],
+                    usage: { prompt_tokens: 20, completion_tokens: 12, total_tokens: 32 },
+                    model: 'wx-agent-model'
+                }));
+            } else {
+                res.end(JSON.stringify({
+                    choices: [{ message: { role: 'assistant', content: 'WX-ESC-FINAL-OK：提权命令已按你的批准执行完成。' }, finish_reason: 'stop' }],
+                    usage: { prompt_tokens: 30, completion_tokens: 10, total_tokens: 40 },
+                    model: 'wx-agent-model'
+                }));
+            }
+            return;
+        }
         if (!turnHasToolResult) {
             res.end(JSON.stringify({
                 choices: [{
@@ -337,28 +371,12 @@ app.whenReady().then(async () => {
         const defaultWsCopy = path.join(workspaceDir, 'wx-from-phone.txt');
         assert(!fs.existsSync(fileBefore), 'no file written from stranger or before approval');
 
-        // 2. Owner prompt -> real Agent loop -> write_file approval -> WeChat prompt
+        // 2. WeChat workspace defaults to full-auto -> write_file auto-approved inside sandbox, file sent back to WeChat.
         incomingBatches.push({
             msgs: [{
                 from_user_id: OWNER, to_user_id: 'bot-e2e-123', message_type: 1,
                 client_id: 'owner-msg-1', context_token: 'CTX-OWNER-1', create_time: 1700000000000,
                 item_list: [{ type: 1, text_item: { text: '请帮我在工作区写入一个文件' } }]
-            }]
-        });
-
-        const approvalMsg = await waitFor(async () => {
-            const found = outbox.find(o => o.text.includes('Agent 请求你的批准'));
-            return found || null;
-        }, 20000, 'approval prompt pushed to WeChat');
-        assert(approvalMsg.text.includes('wx-from-phone.txt'), 'approval prompt contains target path: ' + approvalMsg.text);
-        assert.equal(fs.existsSync(fileBefore), false, 'file must NOT be written before WeChat approval');
-
-        // Owner approves with 'y'
-        incomingBatches.push({
-            msgs: [{
-                from_user_id: OWNER, to_user_id: 'bot-e2e-123', message_type: 1,
-                client_id: 'owner-msg-2', context_token: 'CTX-OWNER-2', create_time: 1700000001000,
-                item_list: [{ type: 1, text_item: { text: 'y' } }]
             }]
         });
 
@@ -376,12 +394,15 @@ app.whenReady().then(async () => {
             fs.writeFileSync(path.join(os.tmpdir(), 'wechat-e2e-diag.json'), JSON.stringify(snap, null, 2));
             throw timeoutErr;
         }
-        assert(fs.existsSync(fileBefore), 'file written inside fixed WeChat workspace after approval');
+        assert(fs.existsSync(fileBefore), 'file auto-written inside fixed WeChat workspace under default full-auto');
         assert(!fs.existsSync(defaultWsCopy), 'file must NOT be written into default workspace when fixed workspace is configured');
         assert.equal(fs.readFileSync(fileBefore, 'utf8'), 'from wechat phone');
-        assert(outbox.some(o => o.text.includes('已允许执行')), 'approval confirmation sent to WeChat');
+        assert(!outbox.some(o => o.text.includes('Agent 请求你的批准') && o.text.includes('wx-from-phone.txt')), 'full-auto auto-approves builtin write_file (no WeChat y needed)');
         // Model-produced file wx-from-phone.txt must also arrive as a real WeChat file item
         assert((global.__deliveredMedia || []).some(m => m.fileName === 'wx-from-phone.txt' && m.plain && m.plain.toString('utf8') === 'from wechat phone'), 'produced file auto-sent to WeChat as decrypted-verified attachment');
+        // Full-auto grant is bound to the WeChat dedicated workspace and session memory (not persisted in chat).
+        const psMod = require(path.join(repo, 'src/js/main/agent/permissionState'));
+        assert.equal(psMod.getEffectiveAuthoritativeState(targetChatIdCheck(manager), manager._wechatWorkspaceId()).mode, 'full-auto', 'WeChat default grant is effective full-auto bound to workspace');
 
         // Conversation persisted in store chats
         const chatsOnDisk = store.get('chats');
@@ -416,6 +437,19 @@ app.whenReady().then(async () => {
         await waitFor(async () => outbox.find(o => o.text.includes('只能发送微信专用工作区内的文件')) || null, 8000, '/send rejects path escape');
         outbox.length = 0;
 
+        // 3c. Even in default full-auto, per-command danger-full-access escalation ALWAYS asks in WeChat and runs only after 'y'.
+        incomingBatches.push({
+            msgs: [{ from_user_id: OWNER, message_type: 1, client_id: 'owner-esc-1', context_token: '{{SECRET_2k2b5c7d}}', create_time: 1700000001500, item_list: [{ type: 1, text_item: { text: '请帮我申请提权运行这条命令' } }] }]
+        });
+        const escPrompt = await waitFor(async () => outbox.find(o => o.text.includes('Agent 请求你的批准') && o.text.includes('无沙箱提权')) || null, 20000, 'danger-full-access escalation approval prompt in WeChat');
+        assert(escPrompt.text.includes('无沙箱提权'));
+        incomingBatches.push({
+            msgs: [{ from_user_id: OWNER, message_type: 1, client_id: 'owner-esc-y', context_token: '{{SECRET_2w2z6y8x}}', create_time: 1700000001600, item_list: [{ type: 1, text_item: { text: 'y' } }] }]
+        });
+        await waitFor(async () => outbox.find(o => o.text.includes('WX-ESC-FINAL-OK')) || null, 20000, 'escalation command approved via y completes');
+        assert(outbox.some(o => o.text.includes('已允许执行')), 'WeChat y approval confirmation sent');
+        outbox.length = 0;
+
         // 4. Encrypted non-text input: real C2C download + AES decrypt -> vision image_url into Agent loop
         const pngPlain = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
         const aesKey = crypto.randomBytes(16);
@@ -431,11 +465,9 @@ app.whenReady().then(async () => {
                 ]
             }]
         });
-        await waitFor(async () => outbox.find(o => o.text.includes('Agent 请求你的批准') && o.text.includes('wx-from-image.txt')) || null, 20000, 'image task approval prompt');
-        incomingBatches.push({
-            msgs: [{ from_user_id: OWNER, message_type: 1, client_id: 'owner-img-y', context_token: '{{SECRET_2v2ahub2}}', create_time: 1700000003000, item_list: [{ type: 1, text_item: { text: 'y' } }] }]
-        });
+        // Default full-auto auto-approves image task write_file too.
         await waitFor(async () => outbox.find(o => o.text.includes('WX-E2E-FINAL-OK') && o.text.includes('上下文占用')) || null, 20000, 'image task final reply with context footer');
+        assert(fs.existsSync(path.join(customWechatDir, 'wx-from-image.txt')), 'image task wrote wx-from-image.txt automatically under full-auto');
         const inboxFiles = fs.readdirSync(path.join(customWechatDir, 'wechat-inbox')).filter(f => f.endsWith('.png'));
         assert.equal(inboxFiles.length, 1, 'decrypted image saved into wechat-inbox');
         assert(fs.readFileSync(path.join(customWechatDir, 'wechat-inbox', inboxFiles[0])).equals(pngPlain), 'saved image decrypted to original bytes');

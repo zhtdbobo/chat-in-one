@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 
 const { createIlinkClient, chunkText, trustedIlinkBase, trustedCdnUrl, decodeAesKey, decryptMediaBuffer } = require('../../src/js/main/wechat/ilinkClient');
 const { WechatBotManager, DEFAULT_WECHAT_WORKSPACE_PATH } = require('../../src/js/main/wechat/wechatBot');
+const permissionState = require('../../src/js/main/agent/permissionState');
 
 function makeFakeStore(seed = {}) {
     const data = {
@@ -785,6 +786,42 @@ describe('WechatBotManager runtime', () => {
         const disk = fs.readFileSync(manager.statePath, 'utf8');
         expect(disk.includes('BOT-TOKEN-XYZ')).toBe(false);
         expect(JSON.parse(disk).ownerUserId).toBe('');
+    });
+
+    test('WeChat dedicated workspace defaults to full-auto permission (workspace-bound), respects explicit user downgrade and never persists to chat', async () => {
+        await pairDirectly('owner-1');
+        const root = manager._wechatWorkspaceRoot();
+        const wsId = manager._wechatWorkspaceId();
+
+        await manager.handleOwnerText('默认权限跑一次', 'CTX-P1');
+        expect(runs.length).toBe(1);
+        const chatId = runs[0].req.chatId;
+        expect(runs[0].req.permissionMode).toBe('full-auto');
+        expect(runs[0].req.workspaceId).toBe(wsId);
+        const grantState = permissionState.getEffectiveAuthoritativeState(chatId, wsId);
+        expect(grantState.mode).toBe('full-auto');
+        expect(grantState.grantId).toBeTruthy();
+        expect(permissionState.getPermissionState(chatId).confirmedBy).toBe('wechat-default');
+        expect(permissionState.getEffectiveAuthoritativeState(chatId, 'some-other-workspace').mode).toBe('standard'); // workspace-scoped
+
+        // /status reflects effective full-auto for WeChat workspace
+        client.sent.length = 0;
+        await manager.handleOwnerText('/status', 'CTX-PS');
+        expect(client.sent.map(s => s.text).join('\n')).toContain('权限档位：full-auto');
+
+        // Explicit user downgrade in session is respected and NOT re-granted automatically
+        permissionState.setPermissionState(chatId, 'standard');
+        await manager.handleOwnerText('用户降级后再跑', 'CTX-P2');
+        expect(runs[1].req.permissionMode).toBe('standard');
+        permissionState.setPermissionState(chatId, 'readonly');
+        await manager.handleOwnerText('只读再跑', 'CTX-P3');
+        expect(runs[2].req.permissionMode).toBe('readonly');
+
+        // Never persisted in chats store
+        const saved = store.get('chats').find(c => c.id === chatId);
+        expect('permissionMode' in saved).toBe(false);
+        permissionState.clearPermissionState(chatId);
+        expect(root).toBe(manager._wechatWorkspaceRoot());
     });
 
     test('model-produced files auto-send to WeChat; /send supports path, index, last and blocks escapes/secrets', async () => {

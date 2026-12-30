@@ -791,3 +791,22 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
 - `src/js/rightSidebar.js`：`normalizeTodo` 同时兼容 `item.text` 与 `item.content`（修复主进程 `text` 字段导致右侧栏 TODO 为空的问题）。
 - `src/assets/css/input.css`：`.input-wrapper` `max-width` 由 800px 调整为 960px；`agency.css` 会话统计弹层锚定 `.input-wrapper` 居中并完整浮在卡片上方。
 - 测试调整：`test/unit/agent-v2.2-m3-acceptance.test.js` 中 AC-24 历史外层 `.agent-process` 断言改为「默认 open=true，点击收起全部后 open=false」；新增 `test/unit/dsh-widgets-and-activity.test.js` 覆盖步骤摘要文案、历史布局顺序、todo 统计与相对时间。
+
+
+## 14. v2.6.13 变更（DSH 对齐的上下文裁剪/压缩持久化、微信默认完全权限、沙箱逐次提权审批）
+
+| 原用例 | 处理 | 替代断言 / 原因 |
+|---|---|---|
+| `agent-output-policy.test.js` 旧「只剪旧消息、最新一步受保护 / 中文含原长标记 / UTF-16 下标不切代理对」 | 改写 | DSH `dsh-compaction-tool-result-pruner` 语义：对传入当前 surface 全部 >8192 码点 tool 文本裁剪为头 4096 + 官方英文 marker + 尾 1024 码点、一次收敛 ≤threshold、整串无孤立代理对（码点切片非 UTF-16 下标） |
+| `agent-v2.5-acceptance.test.js` AC-9 纯函数与 AC-9 loop「旧 12k 下一步前剪枝」 | 改写 | AC-9 纯函数验证全 surface 2 条均剪、tool_call_id/配对/原数组不变；AC-9 loop 改为「未溢出日常步骤不静默剪枝」，断言请求与 JSONL 均保留未剪原文 |
+| `agent-output-loop.test.js`「旧 12k 下一步前剪枝」 | 改写 | 同上，日常步骤无 `pruned`/`context-pruned` 记录 |
+| `agent-context-budget.test.js` 85%/98% 警告要求 `actions.length > 0`、`prunedCount=1` 断言 | 改写 | loop 改用 `fitBudget({measureOnly:true})` 只测不折，断言 `actions` 为空、日常步骤 `prunedCount` 全 0 且无剪枝记录 |
+| `sandbox-label-fallback.test.js` 两条「勾选回退后 full-auto 直跑 `fallback-direct`」 | 删除直跑断言并替换 | 静默回退已移除：断言即使旧 store 开关为 true 也永不直跑、ACL 失败返回 `escalationHint`；新增 `sandbox_permissions:'danger-full-access'` 参数校验、无审批 token 拒跑 fail-closed、有审批 token 单次无沙箱执行验证 |
+| `test/electron/wechat-bot.cjs` `write_file` 微信 `y` 审批步骤 | 改写 + 扩充 | 微信默认 `full-auto` 下 `write_file` 自动批准（仍 workspace-write 沙箱）并回传附件卡片；新增「默认 full-auto 下模型申请 `sandbox_permissions:'danger-full-access'` 仍推送微信审批且回 `y` 后才执行」端到端链路 |
+
+| `agent-loop.cjs` 的 `m3:context-budget-trimming`（Electron E2E） | 改写 | 验证非溢出步骤 `measureOnly` 不静默丢弃旧对话/工具结果、无 `context_trimmed` 通知、预算压力警告与 `context-budget`（`actions:[]`）正常、工具配对不破 |
+
+新增测试套件：
+- `test/unit/context-dsh-parity.test.js`（跨轮持久化压缩检查点回放、溢出先剪工具结果后重试并跨轮 `buildTranscript` 回放剪后内容且原 JSONL 原文不变、纯 `buildTranscript` 本地 `context-compacted` splice + `context-pruned` 顺序回放）；
+- `test/unit/sandbox-escalation-loop.test.js`（真实 `handleAgentRequest` + ApprovalBroker 验证 `full-auto` 和会话 `approvalMemory` 均不能跳过提权审批、`allow_once` 单次无沙箱执行且 `remember:true` 不写会话授权、二次申请仍弹窗且 `deny` 不执行）；
+- `wechat-bot.test.js` 新增微信专用工作区默认 `full-auto`、工作区绑定、尊重用户会话内降级为 standard/readonly、不落盘用例。

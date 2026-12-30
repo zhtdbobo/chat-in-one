@@ -259,6 +259,22 @@ async function prepareCommand(rawArgs, ctx) {
     if (input.cwd !== undefined && typeof input.cwd !== 'string') {
         return { ok: false, error: { code: 'invalid_arguments', message: 'cwd 必须是字符串' } };
     }
+    // DSH-style per-command sandbox escalation: sandbox_permissions:'danger-full-access'
+    // requires justification and explicit per-call user approval before running unconfined.
+    let sandboxEscalation = null;
+    let justification = '';
+    if (input.sandbox_permissions !== undefined && input.sandbox_permissions !== null && input.sandbox_permissions !== '') {
+        if (input.sandbox_permissions !== 'danger-full-access') {
+            return { ok: false, error: { code: 'invalid_arguments', message: 'sandbox_permissions 仅支持 "danger-full-access"' } };
+        }
+        if (typeof input.justification !== 'string' || !input.justification.trim()) {
+            return { ok: false, error: { code: 'invalid_arguments', message: '申请 sandbox_permissions: "danger-full-access" 时必须提供 justification 说明理由' } };
+        }
+        justification = input.justification.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 500);
+        sandboxEscalation = 'danger-full-access';
+    } else if (input.justification !== undefined && input.justification !== '' && typeof input.justification !== 'string') {
+        return { ok: false, error: { code: 'invalid_arguments', message: 'justification 必须是字符串' } };
+    }
     const settings = ctx.settings || {};
     const configuredTimeout = Number(settings.commandTimeoutMs) > 0 ? Number(settings.commandTimeoutMs) : DEFAULT_TIMEOUT_MS;
     let timeoutMs;
@@ -293,7 +309,9 @@ async function prepareCommand(rawArgs, ctx) {
     // unrestricted and it is never described as a complete sandbox.
     const sandboxMode = ctx && ctx.sandboxPolicy && ctx.sandboxPolicy.mode;
     let impact;
-    if (sandboxMode === 'read-only') {
+    if (sandboxEscalation === 'danger-full-access') {
+        impact = '【单次无沙箱提权申请】批准后本条命令将不经过沙箱隔离，直接以当前用户权限运行（danger-full-access，可访问/修改工作区外文件与网络）。仅本次命令有效。申请理由：' + justification;
+    } else if (sandboxMode === 'read-only') {
         impact = '将在只读沙箱中执行上述命令（工作区写入被拒绝，enforcement=partial；读取与网络不受限制，不是完整沙箱）。';
     } else if (sandboxMode === 'workspace-write') {
         impact = '将在沙箱中执行上述命令（仅限制工作区写入，enforcement=partial；读取与网络不受限制，不是完整沙箱）。命令可能修改工作区文件，或在本机产生其他影响。';
@@ -308,11 +326,16 @@ async function prepareCommand(rawArgs, ctx) {
         : '';
     const displayArgs = {
         command: input.command, cwd: resolved.relative, timeout_ms: timeoutMs,
-        riskTags: risk.tags, riskLevel: risk.level
+        riskTags: risk.tags, riskLevel: risk.level,
+        ...(sandboxEscalation ? { sandbox_permissions: sandboxEscalation, justification } : {})
     };
     return {
         ok: true,
-        args: { command: input.command, cwd: resolved.relative, timeout_ms: timeoutMs },
+        args: {
+            command: input.command, cwd: resolved.relative, timeout_ms: timeoutMs,
+            ...(sandboxEscalation ? { sandbox_permissions: sandboxEscalation, justification } : {})
+        },
+        sandboxEscalation,
         displayArgs,
         target,
         operation: 'command',
@@ -326,7 +349,9 @@ async function prepareCommand(rawArgs, ctx) {
     };
 }
 
-async function executeCommand(args, ctx, prepared) {
+const DANGER_ESCALATION_HINT = '[sandbox: 沙箱受限或不可用无法完成该命令时，可将同一命令重试一次并附带参数 sandbox_permissions: "danger-full-access" 与 justification（向用户说明理由）；这会弹出审批框询问用户，只有用户批准后本次命令才在无沙箱环境执行，拒绝则不会执行。]';
+
+async function executeCommand(args, ctx, prepared, execOptions = {}) {
     const signal = ctx.signal;
     if (!ctx?.workspace?.path) {
         return { ok: false, error: { code: 'workspace_required', message: '未选择工作区，命令工具不可用。请先在对话顶部选择工作区。' } };
@@ -360,44 +385,44 @@ async function executeCommand(args, ctx, prepared) {
             };
         }
     }
-    // Pre-check standing workspace ACL grant/label on Windows so an ACL label
-    // permission denial never crashes the whole run as a fatal runner_error.
-    let directFallback = false;
-    let fallbackReason = '';
-    if (process.platform === 'win32' && sandboxPolicy.mode === 'workspace-write') {
-        const prep = await sandbox.prepareWorkspaceAccess(sandboxPolicy, { signal }).catch(() => null);
-        const fallbackEnabled = (() => {
-            try { return require('../../store').getStore()?.get('sandboxLabelFallbackFullAuto') === true; } catch (_) { return false; }
-        })();
-        const allowFallback = fallbackEnabled && (ctx.permissionMode || '') === 'full-auto';
-        if (prep && prep.ok && !prep.daclOk) {
-            if (allowFallback) { directFallback = true; fallbackReason = 'dacl_permission_denied'; }
-            else {
-                return {
-                    ok: false, exitCode: null, stdout: '', stderr: '', timedOut: false, cancelled: false,
-                    truncated: false, durationMs: Date.now() - startedAt,
-                    sandbox: { mode: sandboxPolicy.mode, enforcement: 'partial', backend: 'windows-acl', labelApplied: false },
-                    error: {
-                        code: 'sandbox_acl_denied',
-                        message: '沙箱无法写入该工作区目录的访问权限 ACL（命令未执行）。原因通常是目录位于 D:\\Program 等由管理员创建的目录、当前用户只有“修改”而没有“完全控制”权限。可选择：① 右键以管理员身份运行 LightPilot；② 给当前用户该文件夹“完全控制”权限；③ 换到用户目录下的工作区；④ 在设置→常规设置开启「完全权限沙箱回退」后再试。'
-                    }
-                };
+    const escalationRequested = args && args.sandbox_permissions === 'danger-full-access';
+    const escalationApproved = escalationRequested && execOptions.userApprovedSandboxEscalation === true;
+    if (escalationRequested && !escalationApproved) {
+        return {
+            ok: false, error: {
+                code: 'permission_denied',
+                message: '单次无沙箱提权（danger-full-access）未获用户逐次批准，命令未执行。'
             }
-        } else if (prep && prep.ok && prep.labelApplied === false && allowFallback) {
-            directFallback = true;
-            fallbackReason = 'label_permission_denied';
+        };
+    }
+    // Pre-check standing workspace ACL grant on Windows so an ACL permission denial
+    // surfaces a clear non-fatal error + DSH-style escalation hint. Never silently
+    // bypass the sandbox on ACL or label failures.
+    if (!escalationApproved && process.platform === 'win32' && sandboxPolicy.mode === 'workspace-write') {
+        const prep = await sandbox.prepareWorkspaceAccess(sandboxPolicy, { signal }).catch(() => null);
+        if (prep && prep.ok && !prep.daclOk) {
+            return {
+                ok: false, exitCode: null, stdout: '', stderr: '', timedOut: false, cancelled: false,
+                truncated: false, durationMs: Date.now() - startedAt,
+                sandbox: { mode: sandboxPolicy.mode, enforcement: 'partial', backend: 'windows-acl', labelApplied: false },
+                escalationHint: DANGER_ESCALATION_HINT,
+                error: {
+                    code: 'sandbox_acl_denied',
+                    message: '沙箱无法写入该工作区目录的访问权限 ACL（命令未执行）。原因通常是目录位于 D:\\Program 等由管理员创建的目录、当前用户只有“修改”而没有“完全控制”权限。可选择：① 右键以管理员身份运行 LightPilot；② 给当前用户该文件夹“完全控制”权限（或使用诊断脚本修复 ACL）；③ 换到用户目录下的工作区；④ 如确有必要，以 sandbox_permissions: "danger-full-access" + justification 申请单次无沙箱提权（需用户审批）。',
+                    escalationHint: DANGER_ESCALATION_HINT
+                }
+            };
         }
-        // When labelApplied === false and fallback is not enabled, still run via
-        // normal confined path: the helper tolerates label absence (non-fatal),
-        // restricted token stays in effect, reads/network work normally.
+        // When labelApplied === false, still run via normal confined path (helper
+        // tolerates label absence, restricted token stays in effect). Never direct-run.
     }
 
     let confined;
     try {
-        if (directFallback) {
+        if (escalationApproved) {
             confined = {
                 argv: [shell.executable, ...shell.buildArgs(args.command)],
-                enforcement: 'none', backend: 'fallback-direct',
+                enforcement: 'none', backend: 'danger-full-access',
                 denialSignatures: [], runnerFailureRules: [],
                 unenforced: ['network', 'read', 'write']
             };
@@ -411,15 +436,20 @@ async function executeCommand(args, ctx, prepared) {
         return {
             ok: false, exitCode: null, stdout: '', stderr: '', timedOut: false, cancelled: false,
             truncated: false, durationMs: Date.now() - startedAt,
-            error: { code: error?.code || 'SANDBOX_UNAVAILABLE', message: error?.message || '沙箱不可用，命令未执行' }
+            escalationHint: DANGER_ESCALATION_HINT,
+            error: { code: error?.code || 'SANDBOX_UNAVAILABLE', message: error?.message || '沙箱不可用，命令未执行', escalationHint: DANGER_ESCALATION_HINT }
         };
     }
-    const sandboxInfo = {
+    const sandboxInfo = escalationApproved ? {
+        mode: 'danger-full-access',
+        enforcement: 'none',
+        backend: 'danger-full-access-escalation',
+        unenforced: ['network', 'read', 'write']
+    } : {
         mode: sandboxPolicy.mode,
         enforcement: confined.enforcement,
         backend: confined.backend,
-        unenforced: Array.isArray(confined.unenforced) ? confined.unenforced.slice() : [],
-        ...(directFallback ? { unconfinedFallback: true, fallbackReason } : {})
+        unenforced: Array.isArray(confined.unenforced) ? confined.unenforced.slice() : []
     };
     const spawnExecutable = confined.argv[0];
     const spawnArgs = confined.argv.slice(1);
@@ -488,7 +518,7 @@ async function executeCommand(args, ctx, prepared) {
             truncated,
             durationMs,
             sandbox: sandboxInfo,
-            ...(directFallback ? { sandboxFallback: true, sandboxFallbackNotice: '本次命令因目录安全权限/标签受限且已开启完全权限沙箱回退，直接在本机当前用户环境执行（未走命令沙箱隔离）。' } : {})
+            ...(escalationApproved ? { sandboxEscalation: 'approved_once', sandboxFallbackNotice: '本条命令已获用户单次审批，在无沙箱（danger-full-access）环境下执行。' } : {})
         };
         if (cancelled || signal?.aborted) {
             return { ...base, ok: false, cancelled: true, error: { code: 'cancelled', message: '命令已取消，进程树已终止' } };
@@ -504,17 +534,19 @@ async function executeCommand(args, ctx, prepared) {
             latin1Stderr: stderr.latin1()
         }, confined);
         if (sandboxOutcome && sandboxOutcome.kind === 'runner_error') {
-            return { ...base, ok: false, error: { code: sandboxOutcome.code, message: sandboxOutcome.message } };
+            return { ...base, ok: false, escalationHint: DANGER_ESCALATION_HINT, error: { code: sandboxOutcome.code, message: sandboxOutcome.message, escalationHint: DANGER_ESCALATION_HINT } };
         }
         if (sandboxOutcome && sandboxOutcome.kind === 'sandbox_denied') {
             return {
                 ...base,
                 ok: false,
                 sandboxDenied: true,
+                escalationHint: DANGER_ESCALATION_HINT,
                 error: {
                     code: sandboxOutcome.code,
                     message: sandboxOutcome.message,
-                    denialCode: sandboxOutcome.denialCode
+                    denialCode: sandboxOutcome.denialCode,
+                    escalationHint: DANGER_ESCALATION_HINT
                 }
             };
         }
@@ -564,13 +596,15 @@ function createCommandTool() {
     return {
         name: 'run_command',
         title: '执行命令',
-        description: '在工作区内执行一条 shell 命令（必须经用户审批）。cwd 为相对工作区的目录（默认 "."）；timeout_ms 默认 60000，范围 1000–300000；超时会终止整个进程树；输出超过 256KB 会被截断。命令以当前用户权限运行，可访问工作区外文件与网络，审批前会展示完整命令。',
+        description: '在工作区沙箱中执行一条 shell 命令。cwd 为相对工作区的目录（默认 "."）；timeout_ms 默认 60000，范围 1000–300000；超时会终止整个进程树；输出超过 256KB 会被截断。沙箱默认严格生效；仅当沙箱受限/不可用导致任务无法完成时，可带 sandbox_permissions: "danger-full-access" 与 justification 申请单次无沙箱提权——每次都会弹审批框由用户决定，批准仅对那一条命令生效。',
         parameters: {
             type: 'object',
             properties: {
                 command: { type: 'string', description: '要执行的完整命令字符串' },
                 cwd: { type: 'string', description: '相对工作区的工作目录，默认 "."' },
-                timeout_ms: { type: 'integer', description: '超时毫秒数，默认 60000，范围 1000–300000' }
+                timeout_ms: { type: 'integer', description: '超时毫秒数，默认 60000，范围 1000–300000' },
+                sandbox_permissions: { type: 'string', enum: ['danger-full-access'], description: '可选：单次无沙箱提权申请，必须同时提供 justification；需用户审批通过后才执行，拒绝不执行' },
+                justification: { type: 'string', description: '申请 danger-full-access 提权时必填：向用户说明为何必须脱离沙箱执行（≤500 字）' }
             },
             required: ['command']
         },
@@ -652,6 +686,7 @@ module.exports = {
     COMMAND_RISK_RULES,
     classifyCommandRisk,
     isReadonlySafeCommand,
+    DANGER_ESCALATION_HINT,
     prepareCommand,
     executeCommand,
     createCommandTool

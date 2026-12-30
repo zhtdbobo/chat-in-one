@@ -290,6 +290,9 @@ function buildPausedSummary(pauseInfo, step) {
 function canSkipAskWithSessionOrReadonlyPolicy(entry, chatId, effectiveMode, prepared) {
     const name = entry.call.name;
     const args = prepared && prepared.args && typeof prepared.args === 'object' ? prepared.args : {};
+    // Sandbox escalation requests ALWAYS open a user approval prompt; never
+    // auto-skipped by readonly shell policy or per-chat session tool grants.
+    if (prepared?.sandboxEscalation || args.sandbox_permissions) return false;
     if (name === 'run_command' && effectiveMode !== 'readonly') {
         try {
             if (require('./tools/shell').isReadonlySafeCommand(args.command)) {
@@ -399,7 +402,7 @@ async function runAgentLoop(ctx) {
         enableThinking, temperature, top_p, max_tokens, maxTokenParameter,
         resolvedModelInfo, modelEchoReasoning, reasoningEffort,
         validContextWindow, explicitMaxTokens, maxResultChars,
-        toolSchemas, toolSchemaTokens, currentRunStartIndex,
+        toolSchemas, toolSchemaTokens, currentRunStartIndex, contextSurface,
         modelSupportStore, endpoint, resolvedApiKey, resolvedApiKeyForRedaction, startedAt,
         state,
         // v2.4 B: child-run identity + parent-to-child steer queue.
@@ -616,7 +619,16 @@ async function runAgentLoop(ctx) {
             }
         };
 
-        // v2.6.8 DSH-style automatic context compaction (step-boundary pressure + provider overflow recovery).
+        // DSH-aligned context management (see dsh-compaction-basic + tool-result-pruner):
+        // - Normal steps never silently prune or fold history (KV cache friendly).
+        // - Step-boundary pressure triggers summary compaction only.
+        // - Context-overflow recovery first prunes oversized tool results on the
+        //   current surface, then summarizes a balanced range and retries once.
+        // - Compactions and pruned replacements are persisted and replayed for
+        //   subsequent turns (original records stay in the append-only run JSONL).
+        const surfaceCtx = contextSurface && typeof contextSurface.getStart === 'function'
+            ? contextSurface
+            : { segments: [], getStart: () => currentRunStartIndex, setStart: () => {} };
         const autoCompactPolicy = autoCompaction.resolveAutoCompactionPolicy(validContextWindow);
         const autoCompactState = { pressureFailures: 0, overflowRetries: 0, count: 0, disabledNotified: false };
         const computeFit = () => context.fitBudget([{ role: 'system', content: systemContent }, ...history], {
@@ -624,27 +636,148 @@ async function runAgentLoop(ctx) {
             outputReserve: explicitMaxTokens || context.AGENT_OUTPUT_RESERVE_TOKENS,
             safetyRatio: 0.1,
             toolSchemaTokens: effectiveToolSchemaTokens,
-            currentRunStart: 1 + currentRunStartIndex,
-            maxToolResultChars: maxResultChars
+            currentRunStart: 1 + surfaceCtx.getStart(),
+            maxToolResultChars: maxResultChars,
+            measureOnly: true
         });
-        const tryAutoCompact = async (reason = 'pressure') => {
+        const tailBudgetOpt = isOverflowTail => (isOverflowTail ? Math.max(256, Math.floor(autoCompactPolicy.tailBudgetTokens * 0.5)) : undefined);
+
+        const buildCompactionPlanCandidate = isOverflow => {
+            // Path A: compact prior assembled context (before current run start) using
+            // whole-segment boundaries so durable chat summaries cover whole items/runs.
+            const startOffset = surfaceCtx.getStart();
+            if (startOffset >= 6 || isOverflow) {
+                const priorSlice = history.slice(0, startOffset);
+                const priorPlan = autoCompaction.planCompactionSpan(priorSlice, autoCompactPolicy, {
+                    force: isOverflow, tailBudgetTokens: tailBudgetOpt(isOverflow)
+                });
+                if (priorPlan.ok && Array.isArray(surfaceCtx.segments) && surfaceCtx.segments.length) {
+                    let S = priorPlan.headEnd, E = priorPlan.tailStart;
+                    const segs = surfaceCtx.segments.filter(s => s && s.end > s.start && !s.noSnap);
+                    for (const s of segs) if (priorPlan.headEnd >= s.start && priorPlan.headEnd < s.end) S = s.start;
+                    for (const s of segs) if (priorPlan.tailStart >= s.start && priorPlan.tailStart < s.end) E = s.end;
+                    S = Math.max(0, Math.min(S, startOffset));
+                    E = Math.max(0, Math.min(E, startOffset));
+                    if (E - S >= 2 && priorPlan.tailStart <= startOffset) {
+                        const span = history.slice(S, E);
+                        return { ok: true, mode: 'prior', startOffset, S, E, coveredSegs: segs.filter(s => s.start < E && s.end > S), plan: { ok: true, headEnd: S, tailStart: E, span } };
+                    }
+                }
+            }
+            // Path B: compact current run's own tool/assistant transcript (replayable
+            // local surface splice in this run's JSONL via buildTranscript).
+            const localOffset = surfaceCtx.getStart();
+            const runTail = history.slice(localOffset);
+            const localPlan = autoCompaction.planCompactionSpan(runTail, autoCompactPolicy, {
+                force: isOverflow, tailBudgetTokens: tailBudgetOpt(isOverflow)
+            });
+            if (localPlan.ok) {
+                return {
+                    ok: true, mode: 'local', startOffset: localOffset,
+                    localHead: localPlan.headEnd, localCount: localPlan.tailStart - localPlan.headEnd,
+                    plan: { ok: true, headEnd: localOffset + localPlan.headEnd, tailStart: localOffset + localPlan.tailStart, span: history.slice(localOffset + localPlan.headEnd, localOffset + localPlan.tailStart) }
+                };
+            }
+            return { ok: false };
+        };
+
+        const persistCompactionResult = (candidate, checkpointContent, stepNum, reasonText) => {
+            if (candidate.mode === 'prior') {
+                const chatIdxSet = new Set(), runIdSet = new Set();
+                let anchor = null;
+                for (const s of candidate.coveredSegs) {
+                    if (Number.isInteger(s.chatIndex) && s.chatIndex >= 0) {
+                        chatIdxSet.add(s.chatIndex);
+                        if (anchor === null || s.chatIndex < anchor) anchor = s.chatIndex;
+                    }
+                    if (typeof s.runId === 'string' && s.runId) runIdSet.add(s.runId);
+                }
+                if (anchor === null) anchor = 0;
+                if (typeof runStore.addContextCompaction === 'function') {
+                    runStore.addContextCompaction(chatId, {
+                        content: checkpointContent, anchorChatIndex: anchor,
+                        coveredChatIndices: Array.from(chatIdxSet), coveredRunIds: Array.from(runIdSet)
+                    });
+                }
+                // Audit record only (no local start/count -> not replayed by buildTranscript).
+                runStore.appendRecord(run.runId, {
+                    type: 'context-compacted', scope: 'prior-context', step: stepNum, reason: reasonText,
+                    content: checkpointContent
+                });
+                const delta = 1 - (candidate.E - candidate.S);
+                const segs = surfaceCtx.segments;
+                const firstIdx = segs.indexOf(candidate.coveredSegs[0]);
+                const lastIdx = segs.indexOf(candidate.coveredSegs[candidate.coveredSegs.length - 1]);
+                if (firstIdx >= 0 && lastIdx >= firstIdx) {
+                    segs.splice(firstIdx, lastIdx - firstIdx + 1, { start: candidate.S, end: candidate.S + 1, chatIndex: anchor, runId: null, synthetic: true });
+                    for (let i = firstIdx + 1; i < segs.length; i++) { segs[i].start += delta; segs[i].end += delta; }
+                }
+                surfaceCtx.setStart(candidate.startOffset + delta);
+            } else {
+                runStore.appendRecord(run.runId, {
+                    type: 'context-compacted', scope: 'run', step: stepNum, reason: reasonText,
+                    start: candidate.localHead, count: candidate.localCount, content: checkpointContent
+                });
+            }
+        };
+
+        const tryAutoCompact = async (reason = 'pressure', stepNum = 1) => {
             if ((Number(depth) || 0) !== 0) return false;
             const policy = autoCompactPolicy;
-            if (reason === 'pressure') {
+            const isOverflow = reason === 'overflow';
+            let prunedFreedTokens = 0;
+            if (!isOverflow) {
                 if (!policy.triggerTokens || autoCompactState.pressureFailures >= policy.maxPressureFailures) return false;
                 const inputTokens = textBudget.estimateAgentMessages(history) + (Number(effectiveToolSchemaTokens) || 0);
                 if (inputTokens < policy.triggerTokens) return false;
-            } else if (reason === 'overflow') {
+            } else {
                 if (autoCompactState.overflowRetries >= policy.maxOverflowRetries
                     || autoCompactState.pressureFailures >= policy.maxPressureFailures) return false;
+                autoCompactState.overflowRetries += 1;
+                // DSH step 1 on overflow: prune every over-budget tool result on the
+                // current surface BEFORE measuring/selecting summary range.
+                const beforeTokens = textBudget.estimateAgentMessages(history);
+                const pruned = outputPolicy.pruneToolResultsSurface(history, { thresholdChars: 8192, headChars: 4096, tailChars: 1024 });
+                if (pruned.count > 0) {
+                    const startRun = surfaceCtx.getStart();
+                    const byOwner = new Map();
+                    for (let i = 0; i < pruned.messages.length; i++) {
+                        if (pruned.messages[i] === history[i]) continue;
+                        const callId = history[i] && history[i].tool_call_id;
+                        if (typeof callId !== 'string' || !callId) continue;
+                        let ownerRunId = i >= startRun ? run.runId : null;
+                        if (!ownerRunId && Array.isArray(surfaceCtx.segments)) {
+                            const seg = surfaceCtx.segments.find(s => s && s.start <= i && i < s.end && s.runId);
+                            ownerRunId = seg ? seg.runId : null;
+                        }
+                        if (ownerRunId) {
+                            if (!byOwner.has(ownerRunId)) byOwner.set(ownerRunId, []);
+                            byOwner.get(ownerRunId).push({ callId, content: pruned.messages[i].content });
+                        }
+                    }
+                    history.length = 0;
+                    for (const m of pruned.messages) history.push(m);
+                    for (const [ownerId, items] of byOwner.entries()) {
+                        for (let off = 0; off < items.length; off += 150) {
+                            try { runStore.appendRecord(ownerId, { type: 'context-pruned', step: stepNum, reason: 'overflow', items: items.slice(off, off + 150) }); } catch (_) {}
+                        }
+                    }
+                    contextBudgetState.prunedCount += pruned.count;
+                    contextBudgetState.lastEmitted = null;
+                    runStore.appendRecord(run.runId, { type: 'pruned', step: stepNum, count: pruned.count, freedChars: pruned.freedChars, scope: 'overflow' });
+                    prunedFreedTokens = Math.max(0, beforeTokens - textBudget.estimateAgentMessages(history));
+                }
             }
-            const plan = autoCompaction.planCompactionSpan(history, policy, {
-                force: reason === 'overflow',
-                tailBudgetTokens: reason === 'overflow' ? Math.max(256, Math.floor(policy.tailBudgetTokens * 0.5)) : undefined
-            });
-            if (!plan.ok) return false;
-            if (reason === 'overflow') autoCompactState.overflowRetries += 1;
-            const summaryPrompt = autoCompaction.buildSummaryPromptMessages(plan.span, {
+
+            const candidate = buildCompactionPlanCandidate(isOverflow);
+            if (!candidate.ok) {
+                if (isOverflow && prunedFreedTokens > 0) {
+                    emitter.emit('agent-notice', { level: 'info', code: 'context_overflow_pruned', message: '上下文超限：已先裁剪超长工具结果并直接重试当前步骤（无需生成摘要）。' });
+                    return true;
+                }
+                return false;
+            }
+            const summaryPrompt = autoCompaction.buildSummaryPromptMessages(candidate.plan.span, {
                 maxTranscriptChars: Math.min(160000, Math.max(24000, (policy.windowTokens || 32000) * 2))
             });
             const summaryMaxTokens = Math.min(4096, Math.max(1024, Math.floor(policy.headroomTokens / 8)));
@@ -667,25 +800,32 @@ async function runAgentLoop(ctx) {
                 const sres = await consumeResponse(response, () => {}, sc, false, modelName, Date.now(), { agent: true });
                 if (controller.signal.aborted) throw abortError();
                 const summaryText = String((sres && sres.content) || '').trim();
-                const applied = autoCompaction.applyCompactionToHistory(history, plan, summaryText);
+                const applied = autoCompaction.applyCompactionToHistory(history, candidate.plan, summaryText);
                 if (!applied.ok) throw new Error('compaction_not_applied: ' + applied.reason);
                 if (sres && sres.usage) { try { addUsage(usageTotal, sres.usage); } catch (_) {} }
                 autoCompactState.count += 1;
                 autoCompactState.pressureFailures = 0;
                 contextBudgetState.lastEmitted = null; // force refreshed post-compaction budget event
-                const isOverflow = reason === 'overflow';
+                const checkpointMsg = history[candidate.plan.headEnd];
+                const checkpointContent = checkpointMsg && typeof checkpointMsg.content === 'string' ? checkpointMsg.content : '';
+                try { persistCompactionResult(candidate, checkpointContent, stepNum, reason); } catch (_) {}
                 const notice = {
                     level: 'info',
                     code: isOverflow ? 'context_overflow_compacted' : 'context_auto_compacted',
                     message: isOverflow
-                        ? '检测到上下文超限，已自动压缩早期执行过程并重试当前步骤（保留初始任务与最近进度摘要）。'
-                        : '上下文接近模型窗口上限，已自动压缩早期执行过程（保留初始任务与最近进度摘要；完整原文仍保留在运行记录中）。'
+                        ? '检测到上下文超限，已先裁剪超长工具结果并压缩早期执行过程后重试（摘要与裁剪已持久保留到后续对话）。'
+                        : '上下文接近模型窗口上限，已自动压缩早期执行过程（保留最近进度；摘要已持久保留到后续对话，完整原文仍保留在运行记录中）。'
                 };
                 emitter.emit('agent-notice', notice);
                 runStore.appendRecord(run.runId, { type: 'notice', ...notice });
                 return true;
             } catch (err) {
                 if (controller.signal.aborted) throw abortError();
+                if (isOverflow && prunedFreedTokens > 0) {
+                    // Pruning alone already shrank the surface: still allow one retry.
+                    contextBudgetState.lastEmitted = null;
+                    return true;
+                }
                 autoCompactState.pressureFailures += 1;
                 runStore.appendRecord(run.runId, {
                     type: 'notice', level: 'warn', code: 'context_auto_compact_failed',
@@ -737,24 +877,12 @@ async function runAgentLoop(ctx) {
             const stepStartedAt = Date.now();
             runStore.appendRecord(run.runId, { type: 'step-start', step });
 
-            // v2.5 B: deterministic pruning of old (>8KB) tool results before
-            // the context budget is fitted. The latest step is protected; the
-            // message count / tool_call pairing / tool_call_id stay unchanged.
-            const pruned = outputPolicy.pruneOldToolResults(history);
-            if (pruned.count > 0) {
-                contextBudgetState.prunedCount += pruned.count;
-                history.length = 0;
-                for (const message of pruned.messages) history.push(message);
-                runStore.appendRecord(run.runId, {
-                    type: 'pruned', step, count: pruned.count, freedChars: pruned.freedChars,
-                    ...(Array.isArray(pruned.prunedCallIds) && pruned.prunedCallIds.length
-                        ? { callIds: pruned.prunedCallIds.slice(0, 50) } : {})
-                });
-            }
+            // DSH-aligned: no per-step tool-result pruning or silent budget folding
+            // on normal steps (keeps prompt prefix stable for KV cache reuse).
 
             let fitted = computeFit();
             if ((Number(depth) || 0) === 0 && autoCompactPolicy.triggerTokens) {
-                const pressureCompacted = await tryAutoCompact('pressure');
+                const pressureCompacted = await tryAutoCompact('pressure', step);
                 if (pressureCompacted) fitted = computeFit();
             }
             emitContextNotices(fitted.notices);
@@ -793,7 +921,7 @@ async function runAgentLoop(ctx) {
                 if (contextPayload.percent >= contextBudget.CONTEXT_WARN_PERCENT) {
                     emitContextNotices([{
                         level: 'warn', code: 'context_pressure_high', percent: contextPayload.percent,
-                        message: '上下文占用约 ' + contextPayload.percent + '%，接近上限（85%）：后续步骤会优先裁剪旧工具结果。'
+                        message: '上下文占用约 ' + contextPayload.percent + '%，接近上限（85%）：达到压力阈值或遇到模型上下文超限时将自动压缩早期过程。'
                     }]);
                 }
                 if (contextPayload.percent >= contextBudget.CONTEXT_CRITICAL_PERCENT) {
@@ -878,7 +1006,7 @@ async function runAgentLoop(ctx) {
                     // before degradation/failure. Only when no visible output was streamed.
                     if (!sawOutput && (Number(depth) || 0) === 0 && autoCompaction.isContextOverflowError(llmError)
                         && autoCompactState.overflowRetries < autoCompactPolicy.maxOverflowRetries) {
-                        const compactedAfterOverflow = await tryAutoCompact('overflow');
+                        const compactedAfterOverflow = await tryAutoCompact('overflow', step);
                         if (compactedAfterOverflow) {
                             fitted = computeFit();
                             requestMessages = fitted.messages;
@@ -1248,6 +1376,9 @@ async function runAgentLoop(ctx) {
                     } else {
                         entry.prepared = prepared;
                         entry.permissionInfo = permissions.checkPermission({ definition: entry.definition, prepared, workspace });
+                        entry.sandboxEscalation = prepared.sandboxEscalation === 'danger-full-access' ? 'danger-full-access' : null;
+                        entry.userApprovedSandboxEscalation = false;
+                        if (entry.sandboxEscalation) entry.permissionInfo.requiresApproval = true;
                         entry.permission = entry.permissionInfo.permission;
                         entry.target = entry.permissionInfo.target;
                         entry.operation = entry.permissionInfo.operation;
@@ -1255,12 +1386,16 @@ async function runAgentLoop(ctx) {
                         entry.purpose = purposeFor(entry.definition, prepared, entry.parsed);
                         entry.commandActions = commandActionsFor(entry.definition, entry.parsed.args);
                         entry.reason = entry.modelPurpose || (entry.purpose + '（根据工具与目标推断）');
+                        if (entry.sandboxEscalation) {
+                            entry.reason = '【申请单次无沙箱提权（danger-full-access）】' + (prepared.args.justification || '') + ' — 批准后仅本条命令在无沙箱环境运行';
+                        }
 
                         if (entry.permissionInfo.requiresApproval) {
                             // PA-A1/PA-B2: the grade applied to THIS ask, re-read
                             // from authoritative state (a downgrade takes effect
                             // immediately), with the builtin whitelist for full-auto.
-                            const modeDecision = permissions.evaluatePermissionMode(effectiveMode, entry.permissionInfo, entry.definition);
+                            // Sandbox escalation is never auto-approved by full-auto policy.
+                            const modeDecision = entry.sandboxEscalation ? null : permissions.evaluatePermissionMode(effectiveMode, entry.permissionInfo, entry.definition);
                             if (modeDecision && modeDecision.decision === 'deny') {
                                 entry.appliedPermissionMode = effectiveMode;
                                 entry.decision = 'denied';
@@ -1274,7 +1409,7 @@ async function runAgentLoop(ctx) {
                                     type: 'approval-decision', step, callId: entry.call.id,
                                     decision: 'auto_full', by: 'policy', permissionMode: 'full-auto'
                                 });
-                            } else if (canSkipAskWithSessionOrReadonlyPolicy(entry, chatId, effectiveMode, prepared)) {
+                            } else if (!entry.sandboxEscalation && canSkipAskWithSessionOrReadonlyPolicy(entry, chatId, effectiveMode, prepared)) {
                                 // v2.6.3: pure read-only shell commands in standard, or
                                 // explicit per-chat session tool grants (never reached when
                                 // readonly policy above returned deny). Audit each skipped ask.
@@ -1343,10 +1478,11 @@ async function runAgentLoop(ctx) {
                                         const rememberTool = typeof opened.getRemember === 'function' && opened.getRemember() === true;
                                         try {
                                             const approvalMemory = require('./approvalMemory');
-                                            if (rememberTool) approvalMemory.grantToolForSession(chatId, entry.call.name);
+                                            if (rememberTool && !entry.sandboxEscalation) approvalMemory.grantToolForSession(chatId, entry.call.name);
                                         } catch (_) { /* best-effort session memory */ }
                                     }
                                     entry.decision = decision === 'deny' ? 'deny' : decision === 'cancelled' ? 'cancelled' : 'allow_once';
+                                    if (entry.sandboxEscalation && entry.decision === 'allow_once') entry.userApprovedSandboxEscalation = true;
                                     const by = entry.decision === 'cancelled' ? 'run' : 'user';
                                     runStore.appendRecord(run.runId, {
                                         type: 'approval-decision', step, approvalId: entry.approvalId,
@@ -1380,7 +1516,11 @@ async function runAgentLoop(ctx) {
                                 const toolStartedAt = Date.now();
                                 let toolResult;
                                 try {
-                                    const value = await entry.definition.execute(entry.prepared.args, toolCtx, entry.prepared);
+                                    const value = await entry.definition.execute(entry.prepared.args, toolCtx, entry.prepared, {
+                                        userApprovedSandboxEscalation: entry.sandboxEscalation === 'danger-full-access'
+                                            && entry.decision === 'allow_once'
+                                            && entry.userApprovedSandboxEscalation === true
+                                    });
                                     toolResult = normalizeToolResult(value);
                                 } catch (error) {
                                     if (error?.name === 'AbortError' || controller.signal.aborted) {
@@ -1397,7 +1537,11 @@ async function runAgentLoop(ctx) {
                                 finalizeEntry(entry, toolResult, status, durationMs, { decision: entry.decision || 'auto' });
                                 // v2.3 M4: runner/backend failures are fatal for the
                                 // run (never fed back as a retryable command error).
-                                if (toolResult.ok !== true && sandbox.isSandboxFatalErrorCode(toolResult.error?.code)) {
+                                // DSH-aligned: SANDBOX_UNAVAILABLE / SANDBOX_PREPARATION_FAILED return
+                                // to the model with escalationHint so it can request one approved
+                                // danger-full-access retry instead of aborting the whole run.
+                                const escapableSandboxCode = toolResult.error?.code === 'SANDBOX_UNAVAILABLE' || toolResult.error?.code === 'SANDBOX_PREPARATION_FAILED';
+                                if (toolResult.ok !== true && sandbox.isSandboxFatalErrorCode(toolResult.error?.code) && !escapableSandboxCode) {
                                     sandboxFatal = { code: toolResult.error.code, message: toolResult.error.message || '沙箱执行器故障' };
                                 }
                                 if (controller.signal.aborted) runCancelled = true;
@@ -2255,17 +2399,25 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             }
         }
 
+        let savedContextCompaction = null;
+        try { if (typeof runStore.getContextCompaction === 'function') savedContextCompaction = runStore.getContextCompaction(chatId); } catch (_) {}
         const historyResult = context.buildAgentHistory({
             messages, agentRunRefs, chatId, runStore,
             continueFromRunId, continuationTranscript,
-            maxResultChars, echoReasoning: modelEchoReasoning
+            maxResultChars, echoReasoning: modelEchoReasoning,
+            contextCompaction: savedContextCompaction
         });
         for (const notice of historyResult.notices || []) {
             emitter.emit('agent-notice', notice);
             runStore.appendRecord(run.runId, { type: 'notice', ...notice });
         }
         const history = historyResult.messages;
-        const currentRunStartIndex = history.length;
+        let currentRunStartIndex = history.length;
+        const contextSurface = {
+            segments: Array.isArray(historyResult.segments) ? historyResult.segments.map(s => ({ ...s })) : [],
+            getStart: () => currentRunStartIndex,
+            setStart: v => { currentRunStartIndex = v; }
+        };
         const toolSchemaTokens = textBudget.estimateToolSchemas(toolSchemas);
         // v2.4 A: the inner loop is a reentrant driver shared with subagent
         // runs. Mutable counters live in one state object so the outer catch /
@@ -2285,7 +2437,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             enableThinking, temperature, top_p, max_tokens, maxTokenParameter,
             resolvedModelInfo, modelEchoReasoning, reasoningEffort,
             validContextWindow, explicitMaxTokens, maxResultChars,
-            toolSchemas, toolSchemaTokens, currentRunStartIndex,
+            toolSchemas, toolSchemaTokens, currentRunStartIndex, contextSurface,
             modelSupportStore, endpoint, resolvedApiKey, resolvedApiKeyForRedaction, startedAt,
             depth: 0, subagentId: null, parentRunId: null,
             budget: loopCtxBudget,

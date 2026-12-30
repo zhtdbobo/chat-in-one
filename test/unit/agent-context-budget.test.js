@@ -333,7 +333,8 @@ describe('v2.5 C loop: agent-context-budget event, record and warnings', () => {
         expect(records.filter(record => record.type === 'notice' && record.code === 'context_pressure_critical')).toHaveLength(1);
         const budgetRecords = records.filter(record => record.type === 'context-budget');
         expect(budgetRecords[0].percent).toBe(100);
-        expect(budgetRecords.some(record => record.actions.length > 0)).toBe(true);
+        // DSH-aligned: loop measures budget without silently folding history.
+        expect(budgetRecords.every(record => record.actions.length === 0)).toBe(true);
     });
 
     test('unknown context window: emits unknownWindow payload with null percent/remaining/limit and no pressure warning', async () => {
@@ -354,7 +355,7 @@ describe('v2.5 C loop: agent-context-budget event, record and warnings', () => {
         expect(records.some(record => record.type === 'context-budget' && record.unknownWindow === true && record.percent === null)).toBe(true);
     });
 
-    test('old results pruned by the output policy show up in the context-budget payload (prunedCount + prune_old action)', async () => {
+    test('DSH-aligned: oversized old results are NOT pruned on normal non-overflow steps (prunedCount stays 0)', async () => {
         let index = 0;
         consumeResponse.mockImplementation(async () => {
             if (index === 0) { index++; return modelStep({ toolCalls: [{ id: 'call_medium', name: 'read_file', args: JSON.stringify({ path: 'medium.txt' }) }], finishReason: 'tool_calls' }); }
@@ -367,15 +368,9 @@ describe('v2.5 C loop: agent-context-budget event, record and warnings', () => {
         const terminal = events.find(item => item.channel === 'stream-end');
         expect(terminal.data.finalText).toBe('CTX-PRUNE-DONE');
         const budgetEvents = agent.filter(data => data.type === 'agent-context-budget');
-        const pruneEvent = budgetEvents.find(data => data.prunedCount === 1);
-        expect(pruneEvent).toBeTruthy();
-        expect(pruneEvent.step).toBe(3);
-        expect(pruneEvent.actions).toEqual(expect.arrayContaining([{ kind: 'prune_old', count: 1 }]));
+        expect(budgetEvents.every(data => data.prunedCount === 0)).toBe(true);
         const records = readRunRecords(terminal.data.agentRunId);
-        expect(records.some(record => record.type === 'pruned' && record.step === 3 && record.count === 1)).toBe(true);
-        const record = records.filter(item => item.type === 'context-budget' && item.prunedCount === 1).at(-1);
-        expect(record).toBeTruthy();
-        expect(record.actions).toEqual(expect.arrayContaining([{ kind: 'prune_old', count: 1 }]));
+        expect(records.some(record => record.type === 'pruned' || record.type === 'context-pruned')).toBe(false);
     });
 
     test('a spilled result increments spilledCount on later context-budget payloads', async () => {

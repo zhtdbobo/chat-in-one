@@ -7,8 +7,8 @@ function msg(role, content, extra = {}) {
     return { role, content, ...extra };
 }
 
-describe('v2.5 B pruneOldToolResults', () => {
-    test('prunes only old oversized role:tool messages; the latest step is protected', () => {
+describe('DSH-aligned pruneToolResultsSurface (pruneOldToolResults alias)', () => {
+    test('prunes ALL oversized tool messages on the supplied surface (DSH overflow semantics, no latest-step exemption)', () => {
         const old = 'A'.repeat(9000);
         const fresh = 'B'.repeat(9000);
         const messages = [
@@ -18,64 +18,62 @@ describe('v2.5 B pruneOldToolResults', () => {
             msg('assistant', '', { tool_calls: [{ id: 'call_2', type: 'function', function: { name: 'read_file', arguments: '{}' } }] }),
             msg('tool', fresh, { tool_call_id: 'call_2' })
         ];
-        const out = policy.pruneOldToolResults(messages);
-        expect(out.count).toBe(1);
+        const out = policy.pruneToolResultsSurface(messages);
+        expect(out.count).toBe(2);
         expect(out.freedChars).toBeGreaterThan(0);
         expect(out.messages).toHaveLength(5);
         expect(out.messages[2].tool_call_id).toBe('call_1');
         expect(out.messages[2].content.startsWith('A'.repeat(4096))).toBe(true);
-        expect(out.messages[2].content).toContain('已裁剪：旧工具结果原文 9000 字符');
+        expect(out.messages[2].content).toContain(policy.PRUNE_MARKER);
         expect(out.messages[2].content.endsWith('A'.repeat(1024))).toBe(true);
-        expect(out.messages[4].content).toBe(fresh); // latest step untouched
+        expect(out.messages[4].content).toContain(policy.PRUNE_MARKER);
+        expect(policy.PRUNE_MARKER).toBe('\n\n[... tool result middle pruned ...]\n\n');
         expect(messages[2].content).toBe(old); // input is not mutated
+        expect(messages[4].content).toBe(fresh);
     });
 
-    test('below threshold / short messages / non-string content are unchanged', () => {
+    test('code-point threshold: exactly 8192 unchanged; non-string content unchanged', () => {
         const messages = [
-            msg('assistant', '', { tool_calls: [{}] }),
             msg('tool', 'x'.repeat(8192), { tool_call_id: 'a' }),
             msg('tool', 'x'.repeat(8191), { tool_call_id: 'b' }),
             msg('tool', [{ type: 'text', text: 'x'.repeat(9000) }], { tool_call_id: 'c' }),
-            msg('assistant', '', { tool_calls: [{}] }),
-            msg('tool', 'x'.repeat(9000), { tool_call_id: 'd' })
+            msg('tool', 'x'.repeat(8193), { tool_call_id: 'd' })
         ];
-        const out = policy.pruneOldToolResults(messages);
-        expect(out.count).toBe(0);
-        expect(out.messages).toEqual(messages);
-    });
-
-    test('marker uses actual original length and keeps unpaired tool_call_id untouched', () => {
-        const text = 'z'.repeat(12000);
-        const messages = [
-            msg('assistant', '', { tool_calls: [{}] }), msg('tool', text, { tool_call_id: 'keep-me' }),
-            msg('assistant', '', { tool_calls: [{}] }), msg('tool', 'latest', { tool_call_id: 'latest' })
-        ];
-        const out = policy.pruneOldToolResults(messages, { minChars: 8192, headChars: 4096, tailChars: 1024 });
+        const out = policy.pruneToolResultsSurface(messages);
         expect(out.count).toBe(1);
-        expect(out.messages[1].tool_call_id).toBe('keep-me');
-        expect(out.messages[1].content).toContain('旧工具结果原文 12000 字符');
-        expect(out.messages[1].content.startsWith('z'.repeat(4096))).toBe(true);
-        expect(out.messages[1].content.endsWith('z'.repeat(1024))).toBe(true);
-        expect(out.messages[1].content.includes('\uFFFD')).toBe(false);
+        expect(out.messages.slice(0, 3)).toEqual(messages.slice(0, 3));
+        expect(out.messages[3].content).toContain(policy.PRUNE_MARKER);
     });
 
-    test('surrogate pairs are never split at head or tail boundaries', () => {
-        // Put a surrogate pair exactly across the 4096 cut.
-        const head = 'a'.repeat(4095) + '😀' + 'b'.repeat(5000);
-        const messages = [
-            msg('assistant', '', { tool_calls: [{}] }), msg('tool', head, { tool_call_id: 'x' }),
-            msg('assistant', '', { tool_calls: [{}] }), msg('tool', 'latest', { tool_call_id: 'y' })
-        ];
-        const out = policy.pruneOldToolResults(messages);
-        const content = out.messages[1].content;
-        expect(content.charCodeAt(4094)).toBeLessThan(0xDC00); // no lone low right at the cut
-        expect(content.slice(0, 4096)).not.toMatch(/[\uD800-\uDBFF]$/);
-        expect(content).not.toContain('\uFFFD');
+    test('pruned output always fits within threshold and is strictly smaller (one-pass convergence)', () => {
+        const text = 'z'.repeat(12000);
+        const next = policy.pruneToolResultContent(text, { thresholdChars: 8192, headChars: 4096, tailChars: 1024 });
+        expect(policy.codePointLength(next)).toBeLessThanOrEqual(8192);
+        expect(policy.codePointLength(next)).toBeLessThan(policy.codePointLength(text));
+        // Second pass is a no-op.
+        expect(policy.pruneToolResultContent(next)).toBeNull();
+        const re = policy.pruneToolResultsSurface([
+            msg('tool', text, { tool_call_id: 'keep-me' }), msg('tool', 'small', { tool_call_id: 'keep-small' })
+        ]);
+        expect(re.messages[0].tool_call_id).toBe('keep-me');
+        expect(re.messages[0].content.startsWith('z'.repeat(4096))).toBe(true);
+        expect(re.messages[0].content.endsWith('z'.repeat(1024))).toBe(true);
+        expect(re.messages[1].content).toBe('small');
     });
 
-    test('custom options and no assistant tool_calls means all old', () => {
+    test('Unicode code-point slicing never splits surrogate pairs', () => {
+        const big = 'a'.repeat(4095) + '😀' + 'b'.repeat(5000);
+        const next = policy.pruneToolResultContent(big);
+        const headPart = next.split(policy.PRUNE_MARKER)[0];
+        expect(Array.from(headPart).length).toBe(4096);
+        expect(headPart.endsWith('😀')).toBe(true);
+        expect(next).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+        expect(next).not.toContain('\uFFFD');
+    });
+
+    test('custom options', () => {
         const messages = [msg('tool', 'x'.repeat(100), { tool_call_id: 'a' })];
-        const out = policy.pruneOldToolResults(messages, { minChars: 50, headChars: 10, tailChars: 5 });
+        const out = policy.pruneToolResultsSurface(messages, { thresholdChars: 50, headChars: 10, tailChars: 5 });
         expect(out.count).toBe(1);
         expect(out.messages[0].content.startsWith('x'.repeat(10))).toBe(true);
         expect(out.messages[0].content.endsWith('x'.repeat(5))).toBe(true);

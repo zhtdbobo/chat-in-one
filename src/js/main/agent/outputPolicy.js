@@ -7,7 +7,8 @@ const crypto = require('node:crypto');
 const PRUNE_MIN_CHARS = 8192;
 const PRUNE_HEAD_CHARS = 4096;
 const PRUNE_TAIL_CHARS = 1024;
-const PRUNE_MARKER = '\n…[已裁剪：旧工具结果原文 %N% 字符，保留头 4,096 + 尾 1,024；完整内容保存在运行记录中]…\n';
+// Aligned with @deepseek-ai/dsh-compaction-tool-result-pruner defaults.
+const PRUNE_MARKER = '\n\n[... tool result middle pruned ...]\n\n';
 
 const REPEAT_THRESHOLDS = Object.freeze([3, 5, 8]);
 const REPEAT_MAX_KEYS = 500;
@@ -16,64 +17,56 @@ const REPEAT_REMINDER_EXCLUDED = Object.freeze(new Set([
     'todo_write', 'list_agents', 'send_message', 'interrupt_agent', 'skill'
 ]));
 
-function sliceHeadSafe(text, n) {
-    const value = String(text == null ? '' : text);
-    let cut = Math.max(0, Math.min(value.length, Number(n) || 0));
-    if (cut > 0 && cut < value.length) {
-        const code = value.charCodeAt(cut - 1);
-        if (code >= 0xD800 && code <= 0xDBFF) cut -= 1;
-    }
-    return value.slice(0, cut);
+function codePointLength(text) {
+    return Array.from(String(text == null ? '' : text)).length;
 }
 
-function sliceTailSafe(text, n) {
-    const value = String(text == null ? '' : text);
-    let cut = Math.max(0, Math.min(value.length, Number(n) || 0));
-    let start = value.length - cut;
-    if (start > 0 && start < value.length) {
-        const code = value.charCodeAt(start);
-        if (code >= 0xDC00 && code <= 0xDFFF) start += 1;
-    }
-    return value.slice(start);
+// DSH ToolResultPruner.pruneContent equivalent for plain string tool content:
+// Unicode code-point slicing, never splitting surrogate pairs; head + marker +
+// tail <= thresholdChars guarantees one-pass convergence without rewrites.
+function pruneToolResultContent(content, limits = {}) {
+    const text = String(content == null ? '' : content);
+    const thresholdChars = Number(limits.thresholdChars) > 0 ? Math.floor(Number(limits.thresholdChars)) : PRUNE_MIN_CHARS;
+    const headChars = Number.isFinite(Number(limits.headChars)) && Number(limits.headChars) >= 0 ? Math.floor(Number(limits.headChars)) : PRUNE_HEAD_CHARS;
+    const tailChars = Number.isFinite(Number(limits.tailChars)) && Number(limits.tailChars) >= 0 ? Math.floor(Number(limits.tailChars)) : PRUNE_TAIL_CHARS;
+    const totalPoints = Array.from(text);
+    if (totalPoints.length <= thresholdChars) return null;
+    const headEnd = Math.min(headChars, totalPoints.length);
+    const tailStart = Math.max(0, totalPoints.length - tailChars);
+    const next = totalPoints.slice(0, headEnd).join('') + PRUNE_MARKER + (tailStart > headEnd ? totalPoints.slice(tailStart).join('') : '');
+    if (codePointLength(next) >= totalPoints.length) return null;
+    return next;
 }
 
-// Prunes only old role:'tool' messages: the messages after the last assistant
-// message that carries tool_calls are the current (protected) step. Returns a
-// new messages array (original objects untouched except the rewritten copies).
-function pruneOldToolResults(messages, options = {}) {
+// DSH-aligned surface pruning: every role:'tool' string message on the supplied
+// current surface whose text exceeds thresholdChars is replaced (no latest-step
+// exemption — invoked during context-overflow recovery before summary). Pure,
+// non-mutating; original objects stay untouched.
+function pruneToolResultsSurface(messages, options = {}) {
     const list = Array.isArray(messages) ? messages : [];
-    const minChars = Number(options.minChars) > 0 ? Math.floor(Number(options.minChars)) : PRUNE_MIN_CHARS;
+    const thresholdChars = Number(options.thresholdChars || options.minChars) > 0
+        ? Math.floor(Number(options.thresholdChars || options.minChars)) : PRUNE_MIN_CHARS;
     const headChars = Number(options.headChars) > 0 ? Math.floor(Number(options.headChars)) : PRUNE_HEAD_CHARS;
-    const tailChars = Number(options.tailChars) > 0 ? Math.floor(Number(options.tailChars)) : PRUNE_TAIL_CHARS;
-    let lastAssistantToolCall = -1;
-    for (let i = list.length - 1; i >= 0; i -= 1) {
-        const message = list[i];
-        if (message && message.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
-            lastAssistantToolCall = i;
-            break;
-        }
-    }
+    const tailChars = Number(options.tailChars) >= 0 ? Math.floor(Number(options.tailChars)) : PRUNE_TAIL_CHARS;
     let count = 0;
     let freedChars = 0;
     const prunedCallIds = [];
     const out = list.map((message, index) => {
-        if (lastAssistantToolCall === -1 || index < lastAssistantToolCall) {
-            // old message (before the latest step): a candidate
-            if (message && message.role === 'tool' && typeof message.content === 'string' && message.content.length > minChars) {
-                const original = message.content;
-                const marker = PRUNE_MARKER.replace('%N%', String(original.length));
-                const nextContent = sliceHeadSafe(original, headChars) + marker + sliceTailSafe(original, tailChars);
+        if (message && message.role === 'tool' && typeof message.content === 'string') {
+            const nextContent = pruneToolResultContent(message.content, { thresholdChars, headChars, tailChars });
+            if (nextContent !== null) {
                 count += 1;
-                freedChars += Math.max(0, original.length - nextContent.length);
+                freedChars += Math.max(0, message.content.length - nextContent.length);
                 if (typeof message.tool_call_id === 'string' && message.tool_call_id) prunedCallIds.push(message.tool_call_id.slice(0, 80));
                 return { ...message, content: nextContent };
             }
-            return message;
         }
         return message;
     });
     return { messages: out, count, freedChars, prunedCallIds };
 }
+
+const pruneOldToolResults = pruneToolResultsSurface;
 
 function stableStringify(value, depth = 0) {
     if (value === null || typeof value !== 'object') return JSON.stringify(value === undefined ? null : value);
@@ -140,6 +133,9 @@ module.exports = {
     PRUNE_HEAD_CHARS,
     PRUNE_TAIL_CHARS,
     PRUNE_MARKER,
+    codePointLength,
+    pruneToolResultContent,
+    pruneToolResultsSurface,
     REPEAT_THRESHOLDS,
     REPEAT_MAX_KEYS,
     REPEAT_ARGS_MAX_BYTES,
@@ -147,7 +143,5 @@ module.exports = {
     pruneOldToolResults,
     stableStringify,
     buildRepeatKey,
-    RepeatCallTracker,
-    sliceHeadSafe,
-    sliceTailSafe
+    RepeatCallTracker
 };

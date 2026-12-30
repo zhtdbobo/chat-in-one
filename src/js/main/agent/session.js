@@ -26,7 +26,10 @@ const RECORD_TYPES = new Set([
     // v2.5 B: tool output management records.
     'spill', 'pruned',
     // v2.5 C: context-pressure projection record (bounded; no message text).
-    'context-budget'
+    'context-budget',
+    // DSH-aligned durable compaction surface replacement (replayable).
+    'context-compacted',
+    'context-pruned'
 ]);
 const RECOVERABLE_TERMINAL_STATUSES = new Set([
     'completed', 'max_steps', 'cancelled', 'error', 'degraded', 'needs_user', 'interrupted'
@@ -591,6 +594,104 @@ class RunStore {
         }
     }
 
+    // ---------------- Durable chat context compaction checkpoints ----------------
+    // Stored outside `chats` (renderer saveChats never overwrites them) and outside
+    // individual run files (compaction spans multiple prior runs). Summaries cover
+    // whole chat items / whole runIds so replay never splits tool-call pairs.
+
+    _contextCheckpointsFile() {
+        return path.join(this.baseDir, 'context-checkpoints.json');
+    }
+
+    _readContextCheckpointsFile() {
+        try {
+            const f = this._contextCheckpointsFile();
+            if (!fs.existsSync(f)) return { version: 1, chats: {} };
+            const parsed = JSON.parse(fs.readFileSync(f, 'utf8'));
+            if (!parsed || typeof parsed !== 'object' || !parsed.chats || typeof parsed.chats !== 'object') return { version: 1, chats: {} };
+            return { version: 1, chats: parsed.chats };
+        } catch (_) {
+            return { version: 1, chats: {} };
+        }
+    }
+
+    _writeContextCheckpointsFile(data) {
+        this._ensureDir();
+        const file = this._contextCheckpointsFile();
+        const temp = path.join(this.baseDir, 'context-checkpoints.' + process.pid + '.' + crypto.randomBytes(4).toString('hex') + '.tmp');
+        try {
+            fs.writeFileSync(temp, JSON.stringify(data), 'utf8');
+            fs.renameSync(temp, file);
+        } catch (error) {
+            try { if (fs.existsSync(temp)) fs.unlinkSync(temp); } catch (_) {}
+            throw error;
+        }
+    }
+
+    _normalizeContextSummary(entry) {
+        if (!entry || typeof entry !== 'object' || typeof entry.content !== 'string' || !entry.content.trim()) return null;
+        const chatIndices = Array.from(new Set((Array.isArray(entry.coveredChatIndices) ? entry.coveredChatIndices : [])
+            .map(Number).filter(v => Number.isInteger(v) && v >= 0))).slice(0, 2000);
+        const runIds = Array.from(new Set((Array.isArray(entry.coveredRunIds) ? entry.coveredRunIds : [])
+            .filter(r => typeof r === 'string' && r))).slice(0, 1000);
+        const anchorRaw = Number(entry.anchorChatIndex);
+        const anchorChatIndex = Number.isInteger(anchorRaw) && anchorRaw >= 0
+            ? anchorRaw
+            : (chatIndices.length ? Math.min(...chatIndices) : 0);
+        return {
+            content: entry.content.slice(0, 32000),
+            anchorChatIndex,
+            coveredChatIndices: chatIndices,
+            coveredRunIds: runIds,
+            createdAt: Number(entry.createdAt) || Date.now()
+        };
+    }
+
+    getContextCompaction(chatId) {
+        const key = typeof chatId === 'string' ? chatId : '';
+        if (!key) return { summaries: [] };
+        const data = this._readContextCheckpointsFile();
+        const list = Array.isArray(data.chats[key]) ? data.chats[key] : [];
+        const summaries = list.map(item => this._normalizeContextSummary(item)).filter(Boolean);
+        return { summaries };
+    }
+
+    addContextCompaction(chatId, entry) {
+        const key = typeof chatId === 'string' ? chatId : '';
+        const normalized = this._normalizeContextSummary(entry);
+        if (!key || !normalized) return { ok: false, summaries: [] };
+        const data = this._readContextCheckpointsFile();
+        const summaries = (Array.isArray(data.chats[key]) ? data.chats[key] : [])
+            .map(item => this._normalizeContextSummary(item)).filter(Boolean);
+        summaries.push(normalized);
+        // Bound retained summaries per chat by merging oldest adjacent entries
+        // (union of covered identities, concatenated summary text) — never loses
+        // coverage of already-compacted context.
+        while (summaries.length > 24) {
+            const a = summaries[0], b = summaries[1];
+            const merged = this._normalizeContextSummary({
+                content: (a.content + '\n' + b.content).slice(0, 32000),
+                anchorChatIndex: Math.min(a.anchorChatIndex, b.anchorChatIndex),
+                coveredChatIndices: [...a.coveredChatIndices, ...b.coveredChatIndices],
+                coveredRunIds: [...a.coveredRunIds, ...b.coveredRunIds],
+                createdAt: a.createdAt
+            });
+            summaries.splice(0, 2, merged);
+        }
+        data.chats[key] = summaries;
+        try { this._writeContextCheckpointsFile(data); } catch (_) {}
+        return { ok: true, summaries };
+    }
+
+    deleteContextCompaction(chatId) {
+        if (typeof chatId !== 'string' || !chatId) return false;
+        const data = this._readContextCheckpointsFile();
+        if (!Object.prototype.hasOwnProperty.call(data.chats, chatId)) return false;
+        delete data.chats[chatId];
+        try { this._writeContextCheckpointsFile(data); } catch (_) {}
+        return true;
+    }
+
     _parseRunFile(runId) {
         const file = this._runFile(runId);
         if (!fs.existsSync(file)) return { exists: false, header: null, records: [], badLines: 0 };
@@ -818,6 +919,9 @@ class RunStore {
             entry.content = entry.content.slice(0, MAX_STORED_RESULT_CHARS);
             entry.storedTruncated = true;
         }
+        if (entry.type === 'context-compacted' && typeof entry.content === 'string' && entry.content.length > 64000) {
+            entry.content = entry.content.slice(0, 64000) + '…';
+        }
         this._appendLine(runId, entry);
         // Keep the index summary current for step/tool progress.
         let index = null;
@@ -927,6 +1031,7 @@ class RunStore {
         if (removed) {
             try { this._writeIndex(index); } catch (error) { console.error('Failed to update agent run index:', error.message); }
         }
+        this.deleteContextCompaction(chatId);
         return removed;
     }
 
@@ -1171,6 +1276,26 @@ class RunStore {
                     }
                     messages.push({ role: 'tool', tool_call_id: call.id, content });
                 }
+            }
+            else if (record.type === 'context-pruned' && Array.isArray(record.items)) {
+                // Replay durable overflow pruning (surface replacement; original
+                // tool-result records above stay intact in the append-only log).
+                for (const item of record.items.slice(0, 200)) {
+                    if (!item || typeof item.callId !== 'string' || typeof item.content !== 'string') continue;
+                    for (let i = messages.length - 1; i >= 0; i--) {
+                        if (messages[i].role === 'tool' && messages[i].tool_call_id === item.callId) {
+                            messages[i] = { ...messages[i], content: item.content.slice(0, MAX_STORED_RESULT_CHARS) };
+                            break;
+                        }
+                    }
+                }
+            } else if (record.type === 'context-compacted'
+                && Number.isInteger(record.start) && record.start >= 0
+                && Number.isInteger(record.count) && record.count > 0) {
+                const start = Math.min(record.start, messages.length);
+                const count = Math.min(record.count, messages.length - start);
+                const content = String(record.content || '').slice(0, MAX_STORED_RESULT_CHARS);
+                messages.splice(start, count, { role: 'user', content });
             }
         }
         return messages;

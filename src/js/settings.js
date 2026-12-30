@@ -519,20 +519,6 @@ function openSettings() {
     if (systemPromptEl) systemPromptEl.value = state.settings.systemPrompt || '';
     if (enableThinkingEl) enableThinkingEl.checked = state.settings.enableThinking !== false;
 
-    const sandboxFallbackEl = document.getElementById('sandbox-fallback-full-auto');
-    if (sandboxFallbackEl && window.api && typeof window.api.getSandboxLabelFallback === 'function') {
-        window.api.getSandboxLabelFallback().then(r => { sandboxFallbackEl.checked = !!(r && r.enabled); }).catch(() => {});
-        if (!sandboxFallbackEl.dataset.bound) {
-            sandboxFallbackEl.dataset.bound = '1';
-            sandboxFallbackEl.addEventListener('change', async () => {
-                if (typeof window.api.setSandboxLabelFallback !== 'function') return;
-                const res = await window.api.setSandboxLabelFallback(sandboxFallbackEl.checked).catch(() => null);
-                if (res && res.ok && typeof showNotification === 'function') {
-                    showNotification(res.enabled ? '已开启完全权限沙箱回退（立即生效）' : '已关闭沙箱回退，严格使用命令沙箱（立即生效）', 'info', 3000);
-                }
-            });
-        }
-    }
         const agentMaxStepsEl = document.getElementById('agent-max-steps');
         if (agentMaxStepsEl) {
             const savedSteps = state.settings.agent && state.settings.agent.maxSteps;

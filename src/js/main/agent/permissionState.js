@@ -72,7 +72,7 @@ function grantFullAuto(chatId, meta = {}) {
     return setPermissionState(chatId, 'full-auto', {
         grantId: meta.grantId || ('pm-grant-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)),
         confirmedAt: Number(meta.confirmedAt) || Date.now(),
-        confirmedBy: 'user',
+        confirmedBy: meta.confirmedBy || 'user',
         workspaceId: meta.workspaceId == null ? null : String(meta.workspaceId)
     });
 }

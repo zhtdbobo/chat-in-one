@@ -168,6 +168,10 @@ function formatApprovalSummary(payload = {}) {
     if (summary) lines.push(`内容：${summary}`);
     if (purpose) lines.push(purpose);
     if (risk) lines.push(risk);
+    if (args.sandbox_permissions === 'danger-full-access' || payload.sandbox_permissions === 'danger-full-access') {
+        const why = cleanOneLine(args.justification || payload.justification || payload.reason || '', 160);
+        lines.push(`⚠️ 单次无沙箱提权（danger-full-access）：批准后本条命令不经沙箱隔离直接运行${why ? '。理由：' + why : ''}`);
+    }
     return lines.join('\n');
 }
 
@@ -894,7 +898,7 @@ class WechatBotManager {
             `专用工作区：${this._wechatWorkspaceRoot()}`,
             `当前会话：${chat ? (chat.title || '未命名') : '（首次发任务时自动创建「微信遥控」会话）'}`,
             `当前模型：${chat && chat.model ? chat.model : '（默认模型）'}`,
-            `权限档位：${chat ? this.deps.permissionMode(chat.id) : 'standard'}`,
+            `权限档位：${chat ? this._ensureWechatDefaultPermission(chat) : 'full-auto'}`,
             `正在运行：${this.activeRun ? '是（已运行 ' + Math.round((Date.now() - this.activeRun.startedAt) / 1000) + ' 秒，回复 /stop 停止）' : '否'}`,
             `待处理审批：${this.pendingApprovals.size}`
         ];
@@ -912,6 +916,38 @@ class WechatBotManager {
     _getWorkspacesModule() { return this.deps.workspaces || require('../agent/workspaces'); }
     _getLocalTerminalSafe() { return this.deps.localTerminal || require('../localTerminal'); }
     _getWorkspaceFiles() { return this.deps.workspaceFiles || require('../workspaceFiles'); }
+    _getPermissionStateModule() {
+        return this.deps.permissionStateModule || (this.deps.permissionStateModule = require('../agent/permissionState'));
+    }
+
+    // WeChat remote-control workspace defaults to full-auto for convenience on
+    // mobile, still bound to the fixed WeChat workspace (sandbox workspace-write)
+    // and never overrides an explicit user downgrade to standard/readonly made
+    // during the current app session. Not persisted to chats/disk.
+    _ensureWechatDefaultPermission(chat) {
+        if (!chat || !chat.id) return;
+        try {
+            const ps = this._getPermissionStateModule();
+            const state = ps.getPermissionState(chat.id);
+            if (state.source === 'default') {
+                ps.grantFullAuto(chat.id, {
+                    workspaceId: this._wechatWorkspaceId(),
+                    confirmedBy: 'wechat-default'
+                });
+            }
+        } catch (_) {}
+        return this._wechatPermissionModeFor(chat);
+    }
+
+    _wechatPermissionModeFor(chat) {
+        if (!chat || !chat.id) return 'standard';
+        try {
+            const ps = this._getPermissionStateModule();
+            return ps.getEffectiveAuthoritativeState(chat.id, this._wechatWorkspaceId()).mode;
+        } catch (_) {
+            return this.deps.permissionMode(chat.id) || 'standard';
+        }
+    }
 
     // Fixed dedicated workspace root for ALL WeChat-initiated tasks and /term, /ls, /cat.
     _wechatWorkspaceRoot() {
@@ -1688,7 +1724,8 @@ class WechatBotManager {
 
         const requestId = 'wx-' + crypto.randomBytes(12).toString('hex');
         const wechatWorkspaceId = this._wechatWorkspaceId();
-        const permissionMode = this.deps.permissionMode(chat.id) || 'standard';
+        this._ensureWechatDefaultPermission(chat);
+        const permissionMode = this._wechatPermissionModeFor(chat) || 'standard';
         const mcpServerIds = Array.isArray(settings.mcpServers)
             ? settings.mcpServers.filter(s => s && s.enabled).map(s => s.id).filter(Boolean).slice(0, 32) : [];
         const messages = freshChat.messages || [];

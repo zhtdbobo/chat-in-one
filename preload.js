@@ -100,8 +100,7 @@ contextBridge.exposeInMainWorld('api', {
     testExternalEngine: (payload) => ipcRenderer.invoke('test-external-engine', payload || {}),
 
     // WeChat official iLink Bot remote control (local desktop settings only)
-    getSandboxLabelFallback: () => ipcRenderer.invoke('sandbox-label-fallback-get'),
-    setSandboxLabelFallback: (enabled) => ipcRenderer.invoke('sandbox-label-fallback-set', { enabled: enabled === true }),
+
     wechatBotGetState: () => ipcRenderer.invoke('wechat-bot-get-state'),
     wechatBotStartLogin: () => ipcRenderer.invoke('wechat-bot-start-login'),
     wechatBotCancelLogin: () => ipcRenderer.invoke('wechat-bot-cancel-login'),

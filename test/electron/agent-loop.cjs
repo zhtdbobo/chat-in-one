@@ -2553,7 +2553,7 @@ async function runMainPhase() {
             assert.ok(cMessages.some(message => message.role === 'user' && contentText(message.content).includes(SCENARIO_TAG('m3-history-ui-c'))), '当前用户请求应保留');
         });
 
-        // ---------- M3：上下文预算裁剪（旧结果/旧 run→旧对话，当前用户保留，配对不破）----------
+        // ---------- M3：上下文预算观测（DSH 对齐：非溢出步骤只测不静默折叠，配对不破）----------
         await runM2('m3:context-budget-trimming', true, '', async () => {
             stage.current = 'm3:context-budget';
             const runsDir = path.join(process.env.AGENT_E2E_USERDATA, 'agent-runs');
@@ -2591,9 +2591,8 @@ async function runMainPhase() {
             fs.writeFileSync(indexFile, JSON.stringify(budgetIndex, null, 2));
 
             const budgetReq = 'req-m3-budget';
-            // v2.3 M1: the main-process model metadata is authoritative, so the
-            // scenario's 1024-token window is declared in the store instead of
-            // relying on the renderer's contextWindowTokens hint alone.
+            // Use 64000-token window with tiny pressure budget? Keep window 1024 to
+            // assert percent/pressure notices still work without silent fitBudget folding.
             const budgetSettingsBefore = JSON.parse(JSON.stringify(store.get('settings')));
             const budgetSettings = JSON.parse(JSON.stringify(budgetSettingsBefore));
             for (const provider of budgetSettings.providers || []) {
@@ -2621,19 +2620,20 @@ async function runMainPhase() {
             const raw = await waitTerminal(budgetReq, 20000);
             store.set('settings', budgetSettingsBefore);
             const terminal = terminalOf(raw);
-            assert.ok(terminal && terminal.channel === 'stream-end' && terminal.data.agentStatus === 'completed', '预算裁剪后 run 应完成');
+            assert.ok(terminal && terminal.channel === 'stream-end' && terminal.data.agentStatus === 'completed', '预算观测 run 应完成');
             assert.equal(terminal.data.finalText, 'M3-BUDGET-DONE', '预算裁剪场景最终回答不符');
             const bodies = bodiesByScenario.get('m3-budget') || [];
-            assert.equal(bodies.length, 1, '预算裁剪场景应为 1 次模型请求');
+            assert.equal(bodies.length, 1, '预算观测场景应为 1 次模型请求');
             const body = bodies[0];
             const messages = body.messages || [];
-            assert.ok(messages.some(message => message.role === 'system'), '预算裁剪后仍应保留 system 消息');
+            assert.ok(messages.some(message => message.role === 'system'), '预算观测仍应保留 system 消息');
             const lastNonSystem = [...messages].reverse().find(message => message.role !== 'system');
             assert.ok(lastNonSystem && lastNonSystem.role === 'user' && contentText(lastNonSystem.content).includes('CURRENT-USER-REQUEST-MARKER'), '当前用户请求必须保留');
             const flat = JSON.stringify(messages);
-            assert.ok(!flat.includes('OLD-BUDGET-CONVERSATION-MARKER'), '旧对话内容应被裁剪');
-            assert.ok(!flat.includes('BUDGET-OLD-RESULT-MARKER'), '旧 run 的工具结果内容应被裁剪/折叠');
-            assert.ok(!messages.some(message => message.role === 'tool'), '旧 run 折叠后不应留下孤立 role:tool 消息');
+            // DSH-aligned: normal non-overflow steps never silently drop/fold old conversation.
+            assert.ok(flat.includes('OLD-BUDGET-CONVERSATION-MARKER'), '非溢出步骤旧对话不应被 fitBudget 静默丢弃');
+            assert.ok(flat.includes('BUDGET-OLD-RESULT-MARKER'), '非溢出步骤旧工具结果不应被静默丢弃');
+            assert.ok(messages.some(message => message.role === 'tool'), '旧 run 工具结果正常重建');
             for (const message of messages) {
                 if (message.role === 'assistant' && Array.isArray(message.tool_calls)) {
                     for (const call of message.tool_calls) {
@@ -2642,7 +2642,10 @@ async function runMainPhase() {
                 }
             }
             const events = agentEventsOf(raw);
-            assert.ok(events.some(event => eventTypeOf(event) === 'agent-notice' && payloadOf(event).code === 'context_trimmed'), '预算裁剪应发出 context_trimmed 通知');
+            assert.ok(!events.some(event => eventTypeOf(event) === 'agent-notice' && payloadOf(event).code === 'context_trimmed'), '非溢出步骤不应发出静默折叠 context_trimmed 通知');
+            assert.ok(events.some(event => eventTypeOf(event) === 'agent-notice' && (payloadOf(event).code === 'context_pressure_high' || payloadOf(event).code === 'context_pressure_critical')), '预算压力警告仍应发出');
+            const budgetEvts = events.filter(event => eventTypeOf(event) === 'agent-context-budget');
+            assert.ok(budgetEvts.length >= 1 && budgetEvts.every(event => payloadOf(event).actions && payloadOf(event).actions.length === 0), 'context-budget 事件正常且 actions 为空（无静默折叠）');
             assertTranscriptPaired(terminal.data.agentRunId, 'context-budget');
         });
 

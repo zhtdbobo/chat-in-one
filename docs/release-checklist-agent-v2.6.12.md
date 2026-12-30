@@ -1,4 +1,4 @@
-﻿# LightPilot v2.6.12 发布清单
+# LightPilot v2.6.12 发布清单
 
 - 目标版本：`2.6.12`（前序线上版本 `2.6.11`）
 - 产物：`LightPilot-Setup-2.6.12.exe`、`LightPilot-Setup-2.6.12.exe.blockmap`、`latest.yml`。

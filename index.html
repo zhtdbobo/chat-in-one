@@ -654,12 +654,10 @@
                                 <label for="system-prompt">全局系统角色设定 (System Prompt)</label>
                                 <textarea id="system-prompt" rows="5" placeholder="你是一个智能、高效且有帮助的助理。"></textarea>
                             </div>
-                            <div class="form-group" style="display: flex; align-items: flex-start; gap: 10px;">
-                                <input type="checkbox" id="sandbox-fallback-full-auto" style="width: 16px; height: 16px; flex-shrink: 0; margin-top: 2px;">
-                                <label for="sandbox-fallback-full-auto" style="margin-bottom: 0; cursor: pointer;">
-                                    完全权限下沙箱目录受限时允许直接执行命令
-                                    <span style="color: var(--text-muted); font-size: 12px; display: block; margin-top: 3px; line-height: 1.5;">解决 D:\Program 等管理员创建的目录中普通用户无权限设置沙箱安全标签的问题。勾选后立即生效：仅限当前已开启「完全权限」的会话，在沙箱无法写入目录权限或安全标签时直接按本机身份执行命令（只读/标准档永不回退）。不勾选时仍严格走沙箱。</span>
-                                </label>
+                            <div class="form-group">
+                                <div class="external-engine-note" style="line-height: 1.65;">
+                                    命令沙箱策略：命令默认在工作区沙箱内执行，不会因「完全权限」或目录权限受限而静默绕过沙箱。当目录 ACL/沙箱受限导致命令无法运行时，模型可申请单次无沙箱提权（danger-full-access）——每次都会弹出审批框说明理由，只有经你逐次批准后才对那一条命令解除沙箱；你也可以先用管理员权限修复目录 ACL。
+                                </div>
                             </div>
                             <div class="form-group" style="display: flex; align-items: center; gap: 10px;">
                                 <input type="checkbox" id="enable-thinking" checked

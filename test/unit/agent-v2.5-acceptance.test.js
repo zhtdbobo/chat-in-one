@@ -568,7 +568,7 @@ describe('v2.5 独立验收 B：工具输出管理', () => {
         }
     });
 
-    test('AC-9 剪枝：头 4,096 + 尾 1,024 + 标记、最新一步不剪、配对/tool_call_id 不变、代理对安全、原数组不被修改', () => {
+    test('AC-9 剪枝（DSH 对齐）：全 surface 头 4,096 + 尾 1,024 + 官方标记、配对/tool_call_id 不变、码点安全、原数组不被修改', () => {
         const big = '头'.repeat(8000) + '😀'.repeat(100) + '尾'.repeat(2000);
         const messages = [
             { role: 'system', content: 'sys' },
@@ -580,23 +580,19 @@ describe('v2.5 独立验收 B：工具输出管理', () => {
         ];
         const before = JSON.stringify(messages);
         const result = outputPolicy.pruneOldToolResults(messages);
-        expect(result.count).toBe(1);
+        expect(result.count).toBe(2);
         expect(result.freedChars).toBeGreaterThan(0);
         const pruned = result.messages.find(message => message.tool_call_id === 't1');
         expect(pruned.content.startsWith('头'.repeat(4096))).toBe(true);
-        expect(pruned.content).toContain('已裁剪：旧工具结果原文 ' + big.length + ' 字符');
-        expect(pruned.content).toContain('保留头 4,096 + 尾 1,024');
+        expect(pruned.content).toContain(outputPolicy.PRUNE_MARKER);
         expect(pruned.content.endsWith('尾'.repeat(1024))).toBe(true);
-        // Latest step protected.
-        expect(result.messages.find(message => message.tool_call_id === 't2').content).toBe('N'.repeat(9000));
-        // Pairing, array length and tool_call_id unchanged.
+        // DSH overflow surface pruning also prunes oversized latest tool output.
+        expect(result.messages.find(message => message.tool_call_id === 't2').content).toContain(outputPolicy.PRUNE_MARKER);
         expect(result.messages).toHaveLength(messages.length);
         expect(result.messages.filter(message => message.role === 'tool').map(message => message.tool_call_id)).toEqual(['t1', 't2']);
-        expect(result.prunedCallIds).toEqual(['t1']);
-        // Input not mutated.
+        expect(result.prunedCallIds).toEqual(['t1', 't2']);
         expect(JSON.stringify(messages)).toBe(before);
 
-        // Surrogate-pair boundary: cut at 4096 lands inside an emoji -> backed off, no lone surrogate.
         const emojiBig = 'a'.repeat(4095) + '😀' + 'b'.repeat(5000);
         const emojiResult = outputPolicy.pruneOldToolResults([
             { role: 'assistant', content: 'x', tool_calls: [{ id: 'e1', type: 'function', function: { name: 'read_file', arguments: '{}' } }] },
@@ -605,12 +601,13 @@ describe('v2.5 独立验收 B：工具输出管理', () => {
             { role: 'tool', tool_call_id: 'e2', content: 'small' }
         ]);
         const emojiPruned = emojiResult.messages.find(message => message.tool_call_id === 'e1').content;
-        const head = emojiPruned.split('\n')[0];
-        expect(head).toBe('a'.repeat(4095));
+        const headPart = emojiPruned.split(outputPolicy.PRUNE_MARKER)[0];
+        expect(Array.from(headPart).length).toBe(4096);
+        expect(headPart.endsWith('😀')).toBe(true);
         expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(emojiPruned)).toBe(false);
     });
 
-    test('AC-9 loop：旧 12k 结果在下一步请求前被剪枝，run 记录仍保留完整原文，工具配对不变', async () => {
+    test('AC-9 loop（DSH 对齐）：日常步骤不静默剪枝，12k 旧结果原样进入下一步且 JSONL 保留完整原文', async () => {
         let index = 0;
         consumeResponse.mockImplementation(async () => {
             if (index === 0) { index += 1; return modelStep({ toolCalls: [{ id: 'p1', name: 'read_file', args: JSON.stringify({ path: 'medium.txt' }) }], finishReason: 'tool_calls' }); }
@@ -623,22 +620,18 @@ describe('v2.5 独立验收 B：工具输出管理', () => {
         const terminal = events.find(item => item.channel === 'stream-end');
         expect(terminal.data.agentStatus).toBe('completed');
 
-        // Step 2 request still has the unpruned (latest-step) result.
-        expect(JSON.stringify(lastRequestBody(1))).not.toContain('已裁剪：旧工具结果原文');
+        expect(JSON.stringify(lastRequestBody(1))).not.toContain('tool result middle pruned');
         const step3 = lastRequestBody(2);
         const toolMessages = step3.messages.filter(message => message.role === 'tool');
         expect(toolMessages).toHaveLength(2);
         expect(toolMessages[0].tool_call_id).toBe('p1');
-        expect(toolMessages[0].content).toContain('已裁剪：旧工具结果原文');
-        expect(toolMessages[1].tool_call_id).toBe('p2');
-        expect(toolMessages[1].content).not.toContain('已裁剪：旧工具结果原文');
+        expect(toolMessages[0].content).not.toContain('tool result middle pruned');
         expect(step3.messages.filter(message => message.role === 'assistant' && Array.isArray(message.tool_calls)).length).toBeGreaterThanOrEqual(2);
 
         const records = readRunRecords(terminal.data.agentRunId);
         const stored = records.find(record => record.type === 'tool-result' && record.callId === 'p1');
         expect(stored.content.length).toBeGreaterThan(8192);
-        expect(stored.content).not.toContain('已裁剪：旧工具结果原文');
-        expect(records.some(record => record.type === 'pruned' && record.count === 1 && record.freedChars > 0)).toBe(true);
+        expect(records.some(record => record.type === 'pruned' || record.type === 'context-pruned')).toBe(false);
     });
 
     test('AC-10 重复提醒：3/5/8 每档一次、排除项不提醒；loop 中只提醒不拦截且不改状态/审批/存盘原文', async () => {

@@ -1636,12 +1636,8 @@ function setupIpcHandlers() {
     require('./workspaceFiles').registerWorkspaceFilesIpc(
         handleTrusted, resolveRegisteredWorkspaceRoot, require('electron').shell || null
     );
-    handleTrusted('sandbox-label-fallback-get', () => ({ enabled: getStore()?.get('sandboxLabelFallbackFullAuto') === true }));
-    handleTrusted('sandbox-label-fallback-set', (_event, payload = {}) => {
-        const enabled = !!(payload && payload.enabled === true);
-        getStore()?.set('sandboxLabelFallbackFullAuto', enabled);
-        return { ok: true, enabled };
-    });
+    // Legacy silent sandbox fallback removed (DSH-style per-command approval instead).
+    try { getStore()?.delete?.('sandboxLabelFallbackFullAuto'); } catch (_) {}
     const wechatModule = require('./wechat');
     wechatModule.registerWechatBotIpc(handleTrusted, wechatModule.getWechatBotManager());
 }

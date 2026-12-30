@@ -291,7 +291,7 @@ function isRenderableChatMessage(message) {
 function buildAgentHistory({
     messages, agentRunRefs, chatId, runStore,
     continueFromRunId = null, continuationTranscript = null, maxResultChars = null,
-    echoReasoning = false
+    echoReasoning = false, contextCompaction = null
 } = {}) {
     const rawMessages = Array.isArray(messages) ? messages : [];
     const notices = [];
@@ -363,13 +363,53 @@ function buildAgentHistory({
 
     const expandedRuns = new Set();
     const out = [];
+    const outMeta = [];
+    let blockSeq = 0;
+    const pushBlock = (items, chatIndex, runId, extra = {}) => {
+        if (!items || !items.length) return;
+        const blockId = ++blockSeq;
+        for (const item of items) {
+            out.push(item);
+            outMeta.push({ blockId, chatIndex, runId, ...extra });
+        }
+    };
+
+    // Durable chat-context summaries (surface replacements): whole chat items /
+    // whole run transcripts are covered atomically so tool pairs never split.
+    const summaries = contextCompaction && Array.isArray(contextCompaction.summaries)
+        ? contextCompaction.summaries.filter(s => s && typeof s.content === 'string' && s.content) : [];
+    const coveredChatIdx = new Set();
+    const coveredRunIds = new Set();
+    const summariesByAnchor = new Map();
+    for (const s of summaries) {
+        for (const v of (Array.isArray(s.coveredChatIndices) ? s.coveredChatIndices : [])) {
+            if (Number.isInteger(Number(v))) coveredChatIdx.add(Number(v));
+        }
+        for (const r of (Array.isArray(s.coveredRunIds) ? s.coveredRunIds : [])) {
+            if (typeof r === 'string' && r) coveredRunIds.add(r);
+        }
+        const anchor = Number.isInteger(s.anchorChatIndex) ? s.anchorChatIndex : -1;
+        if (!summariesByAnchor.has(anchor)) summariesByAnchor.set(anchor, []);
+        summariesByAnchor.get(anchor).push(s);
+    }
+    const emittedSummaries = new Set();
+    const emitSummariesAt = anchor => {
+        for (const s of (summariesByAnchor.get(anchor) || [])) {
+            if (emittedSummaries.has(s)) continue;
+            emittedSummaries.add(s);
+            pushBlock([{ role: 'user', content: s.content }], anchor, null, { synthetic: true });
+        }
+    };
     let continuationInserted = false;
     for (const entry of entries) {
+        emitSummariesAt(entry.index);
+        if (coveredChatIdx.has(entry.index)) continue;
         const runId = refs.get(entry.index);
         if (runId) {
+            if (coveredRunIds.has(runId)) continue;
             if (continuationAllowed && runId === continuationRunId) {
                 if (!continuationInserted) {
-                    out.push(...transcript);
+                    pushBlock(transcript, entry.index, null, { noSnap: true });
                     continuationInserted = true;
                 }
                 continue;
@@ -377,17 +417,17 @@ function buildAgentHistory({
             const info = getRunInfo(runId);
             if (!info || !info.header) {
                 notices.push({ level: 'warn', code: 'run_ref_missing', message: '历史运行记录已不存在，已退化为仅使用最终回答文本' });
-                out.push(entry.message);
+                pushBlock([entry.message], entry.index, null);
                 continue;
             }
             if (info.header.chatId !== chatId) {
                 notices.push({ level: 'warn', code: 'run_ref_chat_mismatch', message: '已忽略属于其它对话的 Agent 运行引用' });
-                out.push(entry.message);
+                pushBlock([entry.message], entry.index, null);
                 continue;
             }
             if (info.status === 'running') {
                 notices.push({ level: 'warn', code: 'run_ref_active', message: '已忽略仍在执行中的 Agent 运行引用' });
-                out.push(entry.message);
+                pushBlock([entry.message], entry.index, null);
                 continue;
             }
             if (expandedRuns.has(runId)) {
@@ -397,40 +437,68 @@ function buildAgentHistory({
             expandedRuns.add(runId);
             const messagesForRun = buildTranscript(runId);
             if (messagesForRun.length) {
-                out.push(...messagesForRun);
+                pushBlock(messagesForRun, entry.index, runId);
             } else {
-                out.push(entry.message);
+                pushBlock([entry.message], entry.index, null);
             }
             continue;
         }
-        out.push(entry.message);
+        pushBlock([entry.message], entry.index, null);
     }
 
     if (continuationAllowed && !continuationInserted) {
-        out.push(...transcript);
+        pushBlock(transcript, null, null, { noSnap: true });
         continuationInserted = transcript.length > 0;
     }
     if (continuationAllowed && !continuationInserted) {
         // No transcript and no assistant record: degrade to retrying the last
         // user request (or a plain "continue" user message when there is none).
         const last = out[out.length - 1];
-        if (!last || last.role !== 'user') out.push({ role: 'user', content: '继续完成刚才的任务。' });
+        if (!last || last.role !== 'user') pushBlock([{ role: 'user', content: '继续完成刚才的任务。' }], null, null, { noSnap: true });
     }
+
+    // Fallback anchor for summaries whose anchor chat item disappeared (e.g. status changed).
+    const unanchored = [];
+    const unanchoredMeta = [];
+    for (const s of summaries) {
+        if (emittedSummaries.has(s)) continue;
+        emittedSummaries.add(s);
+        const blockId = ++blockSeq;
+        unanchored.push({ role: 'user', content: s.content });
+        unanchoredMeta.push({ blockId, chatIndex: null, runId: null, synthetic: true });
+    }
+    if (unanchored.length) { out.unshift(...unanchored); outMeta.unshift(...unanchoredMeta); }
 
     // Empty assistant shells (e.g. a recovered interrupted run with no text)
     // carry no information for the model; empty user messages are never emitted.
-    const cleaned = out.filter(message => {
+    const keepIndices = [];
+    const cleaned = out.filter((message, idx) => {
         if (!message || typeof message !== 'object') return false;
-        if (message.role === 'user') return message.content != null && message.content !== '';
-        if (message.role === 'assistant') {
+        let keep = false;
+        if (message.role === 'user') keep = message.content != null && message.content !== '';
+        else if (message.role === 'assistant') {
             const text = contentToText(message.content);
-            return text.length > 0 || (Array.isArray(message.tool_calls) && message.tool_calls.length > 0);
-        }
-        return message.role === 'tool' || message.role === 'system';
+            keep = text.length > 0 || (Array.isArray(message.tool_calls) && message.tool_calls.length > 0);
+        } else keep = message.role === 'tool' || message.role === 'system';
+        if (keep) keepIndices.push(idx);
+        return keep;
     });
+    const cleanedMeta = keepIndices.map(idx => outMeta[idx]);
+    const segments = [];
+    for (let i = 0; i < cleaned.length;) {
+        const meta = cleanedMeta[i] || { blockId: -i - 1 };
+        let j = i + 1;
+        while (j < cleaned.length && (cleanedMeta[j] && cleanedMeta[j].blockId) === meta.blockId) j++;
+        segments.push({
+            start: i, end: j, chatIndex: meta.chatIndex != null ? meta.chatIndex : null,
+            runId: meta.runId || null, synthetic: meta.synthetic === true, noSnap: meta.noSnap === true
+        });
+        i = j;
+    }
 
     return {
         messages: cleaned,
+        segments,
         notices,
         continuation: continuationInfo
     };
@@ -628,6 +696,14 @@ function fitBudget(messages, options = {}) {
     const outputReserve = Number(options.outputReserve) > 0 ? Math.floor(Number(options.outputReserve)) : AGENT_OUTPUT_RESERVE_TOKENS;
     const safetyRatio = Number.isFinite(Number(options.safetyRatio)) ? Math.min(0.5, Math.max(0, Number(options.safetyRatio))) : AGENT_SAFETY_RATIO;
     const limitTokens = Math.max(0, Math.floor(contextWindowTokens * (1 - safetyRatio)) - outputReserve - toolSchemaTokens);
+    // DSH-aligned loop measurement: report budget without silently folding or
+    // dropping old context on normal steps (compaction owns history reduction).
+    if (options.measureOnly === true) {
+        return {
+            messages: source, trimmed: false, skipped: false, measureOnly: true,
+            estimatedTokens, limitTokens, notices: [], actions: [], oldResultsTrimmed: 0
+        };
+    }
     if (estimatedTokens <= limitTokens) {
         return {
             messages: source,

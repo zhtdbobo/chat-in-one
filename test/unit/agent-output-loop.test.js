@@ -145,8 +145,8 @@ describe('v2.5 B loop: spill -> model sees spillId -> read_spill retrieves conte
     });
 });
 
-describe('v2.5 B loop: old result pruning', () => {
-    test('an old 12k tool result is pruned before the next step; latest step is not', async () => {
+describe('DSH-aligned loop: no per-step old result pruning', () => {
+    test('an old 12k tool result stays unpruned on normal steps and is not pruned in run records', async () => {
         let index = 0;
         consumeResponse.mockImplementation(async () => {
             if (index === 0) { index++; return modelStep({ toolCalls: [{ id: 'call_m1', name: 'read_file', args: JSON.stringify({ path: 'medium.txt' }) }], finishReason: 'tool_calls' }); }
@@ -158,14 +158,9 @@ describe('v2.5 B loop: old result pruning', () => {
         const terminal = events.find(item => item.channel === 'stream-end');
         expect(terminal.data.finalText).toBe('PRUNE-DONE');
 
-        const step3Body = fetchRoundWithFallback.mock.calls[2][2];
-        const toolMsgs = step3Body.messages.filter(m => m.role === 'tool');
-        expect(toolMsgs.some(m => typeof m.content === 'string' && m.content.includes('已裁剪：旧工具结果原文'))).toBe(true);
-        // At step2 the old result had not been pruned yet (still the latest step).
-        expect(JSON.stringify(fetchRoundWithFallback.mock.calls[1][2])).not.toContain('已裁剪：旧工具结果原文');
-
+        expect(JSON.stringify(fetchRoundWithFallback.mock.calls[2][2])).not.toContain('tool result middle pruned');
         const records = readRunRecords(terminal.data.agentRunId);
-        expect(records.some(r => r.type === 'pruned' && r.count === 1 && r.freedChars > 0)).toBe(true);
+        expect(records.some(r => r.type === 'pruned' || r.type === 'context-pruned')).toBe(false);
     });
 });
 

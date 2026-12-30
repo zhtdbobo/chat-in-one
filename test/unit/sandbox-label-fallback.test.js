@@ -47,21 +47,24 @@ describe('workspace ACL label failure handling (non-fatal)', () => {
         expect(calls[0]).toContain('--prepare-only');
     });
 
-    test('daclOk=false without fallback returns non-fatal sandbox_acl_denied and never calls confine', async () => {
+    test('daclOk=false never silently bypasses sandbox (legacy setting ignored) and returns escalationHint', async () => {
         const ws = makeTempWorkspace(); tmpDirs.push(ws);
         const policy = sandbox.resolveSandboxPolicy({ mode: 'workspace-write', workspaceRoot: ws });
         jest.spyOn(sandbox, 'prepareWorkspaceAccess').mockResolvedValue({ ok: true, daclOk: false, labelApplied: false });
         const confineSpy = jest.spyOn(sandbox, 'confine');
-        jest.spyOn(storeMod, 'getStore').mockReturnValue({ get: k => k === 'sandboxLabelFallbackFullAuto' ? false : undefined });
+        jest.spyOn(storeMod, 'getStore').mockReturnValue({ get: k => k === 'sandboxLabelFallbackFullAuto' ? true : undefined });
 
         const res = await shellMod.executeCommand({ command: 'echo hi' }, { workspace: { id: 'w1', path: ws }, permissionMode: 'full-auto', sandboxPolicy: policy }, { timeoutMs: 5000 });
         expect(res.ok).toBe(false);
         expect(res.error.code).toBe('sandbox_acl_denied');
         expect(sandbox.isSandboxFatalErrorCode(res.error.code)).toBe(false);
         expect(confineSpy).not.toHaveBeenCalled();
+        expect(res.escalationHint).toContain('sandbox_permissions');
+        expect(res.escalationHint).toContain('danger-full-access');
+        expect(res.error.message).not.toContain('开启「完全权限沙箱回退」');
     });
 
-    test('labelApplied=false: sandbox kept by default; standard never falls back even with setting on; full-auto+setting runs direct', async () => {
+    test('labelApplied=false or legacy setting ON never runs direct fallback; all go through sandbox.confine', async () => {
         const ws = makeTempWorkspace(); tmpDirs.push(ws);
         const policy = sandbox.resolveSandboxPolicy({ mode: 'workspace-write', workspaceRoot: ws });
         jest.spyOn(sandbox, 'prepareWorkspaceAccess').mockResolvedValue({ ok: true, daclOk: true, labelApplied: false });
@@ -71,26 +74,47 @@ describe('workspace ACL label failure handling (non-fatal)', () => {
             enforcement: 'partial', backend: 'windows-acl', denialSignatures: [], unenforced: []
         });
 
-        let fallbackStore = false;
-        jest.spyOn(storeMod, 'getStore').mockReturnValue({ get: k => k === 'sandboxLabelFallbackFullAuto' ? fallbackStore : undefined });
+        jest.spyOn(storeMod, 'getStore').mockReturnValue({ get: k => k === 'sandboxLabelFallbackFullAuto' ? true : undefined });
+        for (const mode of ['full-auto', 'standard', 'readonly']) {
+            await shellMod.executeCommand({ command: 'echo a' }, { workspace: { id: 'w2', path: ws }, permissionMode: mode, sandboxPolicy: policy }, { timeoutMs: 5000 });
+            expect(confineSpy).toHaveBeenCalledTimes(1);
+            confineSpy.mockClear();
+        }
+    });
 
-        // Fallback OFF -> still calls confine (confined path), not direct
-        fallbackStore = false;
-        await shellMod.executeCommand({ command: 'echo a' }, { workspace: { id: 'w2', path: ws }, permissionMode: 'full-auto', sandboxPolicy: policy }, { timeoutMs: 5000 });
-        expect(confineSpy).toHaveBeenCalledTimes(1);
-        confineSpy.mockClear();
+    test('per-command sandbox_permissions: danger-full-access requires justification and explicit approval token to run unconfined', async () => {
+        const ws = makeTempWorkspace(); tmpDirs.push(ws);
+        const policy = sandbox.resolveSandboxPolicy({ mode: 'workspace-write', workspaceRoot: ws });
+        const ctx = { workspace: { id: 'w3', path: ws }, permissionMode: 'full-auto', sandboxPolicy: policy };
+        const def = shellMod.createCommandTool();
 
-        // Fallback ON but standard -> still calls confine (never bypasses in standard)
-        fallbackStore = true;
-        await shellMod.executeCommand({ command: 'echo b' }, { workspace: { id: 'w2', path: ws }, permissionMode: 'standard', sandboxPolicy: policy }, { timeoutMs: 5000 });
-        expect(confineSpy).toHaveBeenCalledTimes(1);
-        confineSpy.mockClear();
+        // Schema exposes escalation fields
+        expect(def.parameters.properties.sandbox_permissions.enum).toEqual(['danger-full-access']);
+        expect(def.parameters.properties.justification).toBeTruthy();
 
-        // Fallback ON + full-auto -> direct fallback (confine NOT called)
-        const r3 = await shellMod.executeCommand({ command: 'echo c' }, { workspace: { id: 'w2', path: ws }, permissionMode: 'full-auto', sandboxPolicy: policy }, { timeoutMs: 5000 });
+        // Invalid values rejected in prepare
+        expect((await def.prepare({ command: 'echo x', sandbox_permissions: 'bogus' }, ctx)).ok).toBe(false);
+        expect((await def.prepare({ command: 'echo x', sandbox_permissions: 'danger-full-access' }, ctx)).error.code).toBe('invalid_arguments');
+
+        const prep = await def.prepare({ command: 'echo esc-ok', sandbox_permissions: 'danger-full-access', justification: '需要验证目录 ACL 受限时的提权链路' }, ctx);
+        expect(prep.ok).toBe(true);
+        expect(prep.sandboxEscalation).toBe('danger-full-access');
+        expect(prep.impact).toContain('单次无沙箱提权');
+
+        const confineSpy = jest.spyOn(sandbox, 'confine');
+        // Without main-loop approval flag -> fails closed and never runs unconfined
+        const unapproved = await def.execute(prep.args, ctx, prep, { userApprovedSandboxEscalation: false });
+        expect(unapproved.ok).toBe(false);
+        expect(unapproved.error.code).toBe('permission_denied');
         expect(confineSpy).not.toHaveBeenCalled();
-        expect(r3.sandbox.backend).toBe('fallback-direct');
-        expect(r3.sandboxFallback).toBe(true);
+
+        // With explicit user-approved token -> runs unconfined command (confine not called)
+        const approved = await def.execute(prep.args, ctx, prep, { userApprovedSandboxEscalation: true });
+        expect(approved.ok).toBe(true);
+        expect(approved.stdout).toContain('esc-ok');
+        expect(approved.sandbox.mode).toBe('danger-full-access');
+        expect(approved.sandboxEscalation).toBe('approved_once');
+        expect(confineSpy).not.toHaveBeenCalled();
     });
 
     test('subagent dynamic limits guidance tells model actual caps and batching rule; disabled keeps no guidance', () => {
