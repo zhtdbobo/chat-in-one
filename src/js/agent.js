@@ -2178,32 +2178,7 @@ function handleAgentEvent(data) {
 // into the main process in the background. A refusal rolls the view back.
 (function wrapAgentUiPermissionActions() {
     if (typeof AgentUi === 'undefined' || !AgentUi || AgentUi.__permissionMirrorWrapped) return;
+    // AgentUi 的权限变更方法内部已经各自镜像一次到主进程（confirmFullAuto 也只发一次），
+    // 此处不再重复调用 mirrorPermissionGrade，避免一次点击弹出多次确认窗口。
     AgentUi.__permissionMirrorWrapped = true;
-    const chatOf = ui => (ui && typeof ui.currentChat === 'function' ? ui.currentChat() : null);
-    const originalConfirmFullAuto = AgentUi.confirmFullAuto;
-    if (typeof originalConfirmFullAuto === 'function') {
-        AgentUi.confirmFullAuto = function confirmFullAuto() {
-            const result = originalConfirmFullAuto.apply(this, arguments);
-            try { Agent.mirrorPermissionGrade('full-auto', chatOf(this)); } catch (_) {}
-            return result;
-        };
-    }
-    const originalSelectChange = AgentUi.onPermissionSelectChange;
-    if (typeof originalSelectChange === 'function') {
-        AgentUi.onPermissionSelectChange = function onPermissionSelectChange(value) {
-            const result = originalSelectChange.apply(this, arguments);
-            if (value === 'readonly' || value === 'standard') {
-                try { Agent.mirrorPermissionGrade(value, chatOf(this)); } catch (_) {}
-            }
-            return result;
-        };
-    }
-    const originalRevertFullAuto = AgentUi.revertFullAuto;
-    if (typeof originalRevertFullAuto === 'function') {
-        AgentUi.revertFullAuto = function revertFullAuto() {
-            const result = originalRevertFullAuto.apply(this, arguments);
-            try { Agent.mirrorPermissionGrade('standard', chatOf(this)); } catch (_) {}
-            return result;
-        };
-    }
 })();

@@ -430,6 +430,9 @@ async function main() {
         dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [workspaceDir] });
         // 模拟用户在原生确认框点「确认开启」（不验证原生弹窗外观；打包版原生确认由 PB-A1 单测覆盖）。
         dialog.showMessageBox = async () => ({ response: 0 });
+        // 权限确认走主进程专用确认窗口模块，E2E 中默认模拟点击确认；MCP 仍走 dialog.showMessageBox
+        global.__permConfirmCalls = 0;
+        require('../../src/js/main/permissionConfirmDialog').showStyledPermissionConfirm = async () => { global.__permConfirmCalls += 1; return { response: 0 }; };
         setupIpcHandlers();
         ipcMain.on('send-message-stream', (event, requestData) => {
             try { rendererSendPayloads.push(JSON.parse(JSON.stringify(requestData))); } catch (_) { /* ignore */ }
@@ -881,6 +884,7 @@ async function main() {
             }
             assert.ok(workspace2Id && workspace2Id !== workspaceId, '第二个工作区注册失败: ' + JSON.stringify(workspace2Id));
             await exec('(async () => { if (typeof Agent !== "undefined" && typeof Agent.refreshWorkspaces === "function") await Agent.refreshWorkspaces(); return true; })()');
+            const confirmCallsBefore = global.__permConfirmCalls || 0;
             const prep = await exec(`(async () => {
                 state.chats = []; createNewChat();
                 const chat = state.chats[0];
@@ -893,15 +897,14 @@ async function main() {
                 if (!select) return { error: '缺少 #agent-permission-mode' };
                 select.value = 'full-auto';
                 select.dispatchEvent(new Event('change', { bubbles: true }));
-                const modal = document.getElementById('agent-full-auto-modal');
-                if (!modal || modal.hidden) return { error: 'full-auto 确认弹窗未出现' };
-                document.getElementById('agent-full-auto-confirm').click();
-                return { chatId: chat.id };
+                return { chatId: chat.id, inPageModalHidden: document.getElementById('agent-full-auto-modal').hidden };
             })()`);
             assert.ok(prep && !prep.error, '准备 full-auto 授权失败: ' + JSON.stringify(prep));
+            assert.equal(prep.inPageModalHidden, true, '不再额外弹页内确认弹窗');
             const grantDeadline = Date.now() + 5000;
             while (Date.now() < grantDeadline && permissionState.getPermissionMode(prep.chatId) !== 'full-auto') await delay(50);
-            assert.equal(permissionState.getPermissionMode(prep.chatId), 'full-auto', 'UI 确认后主进程应授予 full-auto');
+            assert.equal(permissionState.getPermissionMode(prep.chatId), 'full-auto', '一次确认后主进程应授予 full-auto');
+            assert.equal((global.__permConfirmCalls || 0) - confirmCallsBefore, 1, '完全权限应只触发一次确认弹窗');
             assert.equal(permissionState.getPermissionState(prep.chatId).workspaceId, workspaceId, 'full-auto 授权应绑定确认时的工作区');
 
             // 同一 chatId 换成 workspace2 请求 full-auto → 必须收紧为 standard 并弹写文件审批

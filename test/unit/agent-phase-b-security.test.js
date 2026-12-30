@@ -26,6 +26,11 @@ jest.mock('electron', () => {
     };
 });
 
+jest.mock('../../src/js/main/permissionConfirmDialog', () => ({
+    showStyledPermissionConfirm: jest.fn(async () => ({ response: 0 }))
+}));
+const permissionConfirmMock = require('../../src/js/main/permissionConfirmDialog').showStyledPermissionConfirm;
+
 jest.mock('../../src/js/main/store', () => ({
     getStore: jest.fn(() => ({
         get: key => key === 'settings' ? mockState.settings
@@ -106,6 +111,8 @@ beforeEach(() => {
     delete process.env.AGENT_E2E_USERDATA;
     electron.dialog.showMessageBox.mockReset();
     electron.dialog.showMessageBox.mockResolvedValue({ response: 0 });
+    permissionConfirmMock.mockReset();
+    permissionConfirmMock.mockResolvedValue({ response: 0 });
     electron.dialog.showSaveDialog.mockReset();
     mockState.settings = {
         providers: [{ id: 'p1', name: 'P1', endpoint: 'https://x.invalid/v1', apiKey: 'k' }],
@@ -142,23 +149,23 @@ test('PB-A1: confirmation can be skipped only in a non-packaged test harness', a
     electron.app.isPackaged = false;
     const dev = await requestFullAuto('chat-a', 'ws-1');
     expect(dev.ok).toBe(true);
-    expect(electron.dialog.showMessageBox).not.toHaveBeenCalled();
+    expect(permissionConfirmMock).not.toHaveBeenCalled();
 
-    electron.dialog.showMessageBox.mockClear();
+    permissionConfirmMock.mockClear();
     electron.app.isPackaged = true;
     const packaged = await requestFullAuto('chat-a', 'ws-1');
     expect(packaged.ok).toBe(true);
-    expect(electron.dialog.showMessageBox).toHaveBeenCalledTimes(1);
+    expect(permissionConfirmMock).toHaveBeenCalledTimes(1);
     delete process.env.CHAT_IN_ONE_AGENT_TEST;
 });
 
 test('PB-A2: a reload/navigation while the native dialog is open discards the stale confirmation', async () => {
     mockState.chats = [{ id: 'chat-a', title: 'A', workspaceId: 'ws-1' }];
     let resolveDialog;
-    electron.dialog.showMessageBox.mockImplementation(() => new Promise(resolve => { resolveDialog = resolve; }));
+    permissionConfirmMock.mockImplementation(() => new Promise(resolve => { resolveDialog = resolve; }));
     const pending = requestFullAuto('chat-a', 'ws-1');
     await Promise.resolve();
-    expect(electron.dialog.showMessageBox).toHaveBeenCalledTimes(1);
+    expect(permissionConfirmMock).toHaveBeenCalledTimes(1);
     // Simulate a main-frame reload while the dialog is still open.
     contentsEvents['did-start-navigation']({}, 'file:///reloaded', false, true);
     resolveDialog({ response: 0 });
@@ -166,6 +173,19 @@ test('PB-A2: a reload/navigation while the native dialog is open discards the st
     expect(result.ok).toBe(false);
     expect(result.code).toBe('confirm_stale');
     expect(permissionState.getPermissionMode('chat-a')).toBe('standard');
+});
+
+test('concurrent full-auto requests share a single confirmation dialog (confirm only once)', async () => {
+    mockState.chats = [{ id: 'chat-a', title: 'A', workspaceId: 'ws-1' }];
+    const [r1, r2, r3] = await Promise.all([
+        requestFullAuto('chat-a', 'ws-1'),
+        requestFullAuto('chat-a', 'ws-1'),
+        requestFullAuto('chat-a', 'ws-1')
+    ]);
+    expect(permissionConfirmMock).toHaveBeenCalledTimes(1);
+    expect(r1.ok && r2.ok && r3.ok).toBe(true);
+    expect(r1.confirmationToken).toBe(r2.confirmationToken);
+    expect(r2.confirmationToken).toBe(r3.confirmationToken);
 });
 
 test('PB-A2: grant is written only when the one-time token is consumed', async () => {
@@ -295,8 +315,8 @@ test('PB-A3: confirmation facts are shared by IPC/native dialog and cover inject
         expect(text).toContain(keyword);
     }
     await requestFullAuto('chat-a', 'ws-1');
-    expect(electron.dialog.showMessageBox).toHaveBeenCalledTimes(1);
-    const options = electron.dialog.showMessageBox.mock.calls[0][1];
+    expect(permissionConfirmMock).toHaveBeenCalledTimes(1);
+    const options = permissionConfirmMock.mock.calls[0][0].options;
     expect(options.defaultId).toBe(1);
     expect(options.cancelId).toBe(1);
     for (const keyword of ['提示注入', '不是沙箱', '无回滚', '切换对话']) {

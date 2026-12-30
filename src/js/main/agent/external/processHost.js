@@ -250,6 +250,7 @@ function runCapture(executablePath, args = [], options = {}) {
         let stdout = '';
         let stderr = '';
         let settled = false;
+        let timedOut = false;
         let child;
         const finish = result => {
             if (settled) return;
@@ -271,13 +272,18 @@ function runCapture(executablePath, args = [], options = {}) {
         child.stderr.setEncoding('utf8');
         child.stdout.on('data', chunk => { if (stdout.length < 65536) stdout += chunk; });
         child.stderr.on('data', chunk => { if (stderr.length < 65536) stderr += chunk; });
-        child.on('error', error => finish({ ok: false, code: 'spawn_failed', error: String(error && error.message || error), stdout, stderr }));
-        child.on('exit', (code, signal) => finish({ ok: code === 0, code: code === 0 ? 'ok' : 'exit', exitCode: code, signal: signal || null, stdout, stderr }));
+        child.on('error', error => { if (!timedOut) finish({ ok: false, code: 'spawn_failed', error: String(error && error.message || error), stdout, stderr }); });
+        child.on('exit', (code, signal) => { if (!timedOut) finish({ ok: code === 0, code: code === 0 ? 'ok' : 'exit', exitCode: code, signal: signal || null, stdout, stderr }); });
         timer = setTimeout(() => {
             // R8: kill the whole tree (a .cmd child is cmd.exe with node/codex
-            // underneath), then settle even if taskkill is slow.
-            try { void killProcessTree(child); } catch (_) { /* ignore */ }
-            finish({ ok: false, code: 'timeout', error: 'timeout after ' + timeoutMs + 'ms', stdout, stderr });
+            // underneath), then settle once tree kill completes (bounded by
+            // TASKKILL_TIMEOUT_MS inside killProcessTree). Awaiting killProcessTree
+            // guarantees the process tree is gone when timeout is reported.
+            timedOut = true;
+            Promise.resolve()
+                .then(() => killProcessTree(child))
+                .catch(() => {})
+                .then(() => finish({ ok: false, code: 'timeout', error: 'timeout after ' + timeoutMs + 'ms', stdout, stderr }));
         }, timeoutMs);
     });
 }

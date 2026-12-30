@@ -45,6 +45,10 @@ jest.mock('electron-store', () => ({
         constructor() { throw new Error('electron-store disabled in acceptance test; forcing SimpleStore'); }
     }
 }));
+jest.mock('../../src/js/main/permissionConfirmDialog', () => ({
+    showStyledPermissionConfirm: jest.fn(async () => ({ response: 0 }))
+}));
+const permissionConfirmMock = require('../../src/js/main/permissionConfirmDialog').showStyledPermissionConfirm;
 jest.mock('../../src/js/main/window', () => ({
     updateTitlebarTheme: jest.fn(),
     setIsQuitting: jest.fn(),
@@ -169,11 +173,12 @@ async function grantFullAuto(chatId, workspaceId, confirmResponse = 0) {
     if (!chats.some(chat => chat && chat.id === chatId)) {
         store.set('chats', [...chats, { id: chatId, title: chatId, workspaceId, messages: [] }]);
     }
-    electron.dialog.showMessageBox.mockResolvedValue({ response: confirmResponse });
+    permissionConfirmMock.mockReset();
+    permissionConfirmMock.mockResolvedValue({ response: confirmResponse });
     const requested = await handleMap.get('request-agent-permission-mode')(trustedEvent(), { chatId, mode: 'full-auto', workspaceId });
     expect(requested && requested.ok).toBe(true);
     expect(requested.confirmationToken).toBeTruthy();
-    expect(electron.dialog.showMessageBox).toHaveBeenCalled();
+    expect(permissionConfirmMock).toHaveBeenCalled();
     const applied = await handleMap.get('set-agent-permission-mode')(trustedEvent(), { chatId, mode: 'full-auto', confirmationToken: requested.confirmationToken });
     expect(applied && applied.ok).toBe(true);
     expect(applied.mode).toBe('full-auto');
@@ -547,8 +552,9 @@ describe('A2 三档权限', () => {
         getStore().set('agentWorkspaces', [{ id: 'ws-v2-fa-cancel', name: 'ws-v2-fa-cancel', path: fs.realpathSync(wsDir), addedAt: 1 }]);
         getStore().set('chats', [{ id: 'chat-v2-fa-cancel', title: 'cancel', workspaceId: 'ws-v2-fa-cancel', messages: [] }]);
         try {
-            // 用户在原生弹窗点“取消”。
-            electron.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 });
+            // 用户在主进程确认弹窗点“取消”。
+            permissionConfirmMock.mockReset();
+            permissionConfirmMock.mockResolvedValueOnce({ response: 1 });
             const cancelled = await handleMap.get('request-agent-permission-mode')(trustedEvent(), { chatId: 'chat-v2-fa-cancel', mode: 'full-auto', workspaceId: 'ws-v2-fa-cancel' });
             expect(cancelled.ok).toBe(false);
             expect(cancelled.code).toBe('confirm_cancelled');

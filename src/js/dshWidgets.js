@@ -205,7 +205,7 @@
                 const head = el('button', 'ctb-head');
                 head.type = 'button';
                 head.id = 'ctb-head';
-                head.append(iconEl('ph-list-bullets', 'ctb-icon'), el('span', 'ctb-title', '任务'),
+                head.append(el('span', 'ctb-title', '任务'),
                     el('span', 'ctb-stats', ''), iconEl('ph-caret-down', 'ctb-caret'));
                 head.addEventListener('click', () => {
                     this._taskOpen = !this._taskOpen;
@@ -504,13 +504,19 @@
         renderEnvCard() {
             const card = document.getElementById('env-tasks-card');
             if (!card) return;
+            const chatArea = card.closest ? (card.closest('.chat-area') || document.querySelector('.chat-area')) : document.querySelector('.chat-area');
             const chat = this.currentChat();
             const aside = document.getElementById('right-sidebar');
             const rightPanelOpen = !!((typeof window !== 'undefined' && window.RightSidebarPanel && window.RightSidebarPanel.open)
                 || (aside && !aside.hidden));
             // 右侧工作面板展开时环境卡片自动让位隐藏；面板收起时再显示
-            if ((chat && chat.legacyComparison) || rightPanelOpen) { card.hidden = true; return; }
+            if ((chat && chat.legacyComparison) || rightPanelOpen) {
+                card.hidden = true;
+                if (chatArea && chatArea.classList) chatArea.classList.remove('has-env-card');
+                return;
+            }
             card.hidden = false;
+            if (chatArea && chatArea.classList) chatArea.classList.add('has-env-card');
             card.dataset.open = this._envOpen ? 'true' : 'false';
             const caret = card.querySelector('.etc-caret');
             if (caret) caret.style.transform = this._envOpen ? '' : 'rotate(-90deg)';

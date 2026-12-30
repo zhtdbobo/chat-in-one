@@ -52,12 +52,46 @@ function renderSearchableModelSelect() {
             <span class="selected-value">选择模型...</span>
             <i class="ph ph-caret-down"></i>
         </div>
-        <div class="select-dropdown">
-            <div class="select-search">
-                <i class="ph ph-magnifying-glass"></i>
-                <input type="text" placeholder="搜索模型..." id="model-search-input">
+        <div class="select-dropdown model-menu-l1">
+            <button type="button" class="mm-l1-item mm-current-item" data-submenu="models" title="切换模型">
+                <i class="ph ph-cpu"></i>
+                <span class="mm-l1-label" id="mm-current-model-label">选择模型...</span>
+                <i class="ph ph-caret-right mm-arrow"></i>
+            </button>
+            <div class="mm-sep"></div>
+            <button type="button" class="mm-l1-item" data-submenu="effort" title="配置思考强度">
+                <i class="ph ph-brain"></i>
+                <span class="mm-l1-label">思考强度</span>
+                <span class="mm-sub-val" id="mm-effort-value">默认</span>
+                <i class="ph ph-caret-right mm-arrow"></i>
+            </button>
+            <div class="mm-l1-item mm-sub-row-static">
+                <i class="ph ph-git-fork"></i>
+                <span class="mm-label-stack">
+                    <span class="mm-title">子智能体</span>
+                    <span class="mm-meta" id="model-dd-subagent-meta">每次创建需确认</span>
+                </span>
+                <label class="mdc-switch-wrap">
+                    <span class="mdc-state" id="model-dd-subagent-state">关</span>
+                    <input type="checkbox" id="model-dd-subagent-check">
+                    <span class="mdc-switch"></span>
+                </label>
             </div>
-            <div class="select-options" id="model-options-list"></div>
+
+            <!-- Level-2 submenu: model list -->
+            <div class="model-submenu mm-models-sub" id="mm-sub-models">
+                <div class="select-search">
+                    <i class="ph ph-magnifying-glass"></i>
+                    <input type="text" placeholder="搜索模型..." id="model-search-input">
+                </div>
+                <div class="select-options mm-options-scroll" id="model-options-list"></div>
+            </div>
+            <!-- Level-2 submenu: reasoning effort -->
+            <div class="model-submenu mm-effort-sub" id="mm-sub-effort">
+                <div class="mm-sub-head">思考强度</div>
+                <div class="mm-effort-list" id="model-dd-effort-list"></div>
+                <div class="mm-sub-foot" id="model-dd-effort-hint">按模型能力配置思考强度</div>
+            </div>
         </div>
     `;
 
@@ -69,6 +103,37 @@ function renderSearchableModelSelect() {
 
     const activeChat = state.chats.find(c => c.id === state.currentChatId);
     let currentVal = activeChat ? activeChat.model : '';
+    let activeSub = null;
+    let subHideTimer = null;
+
+    const showSubmenu = which => {
+        if (subHideTimer) { clearTimeout(subHideTimer); subHideTimer = null; }
+        activeSub = which || null;
+        const subModels = dropdown.querySelector('#mm-sub-models');
+        const subEffort = dropdown.querySelector('#mm-sub-effort');
+        if (subModels) subModels.classList.toggle('show', activeSub === 'models');
+        if (subEffort) subEffort.classList.toggle('show', activeSub === 'effort');
+        dropdown.querySelectorAll('.mm-l1-item[data-submenu]').forEach(item => {
+            item.classList.toggle('active', item.dataset.submenu === activeSub);
+        });
+        if (activeSub === 'models') {
+            const item = dropdown.querySelector('[data-submenu="models"]');
+            if (subModels && item) subModels.style.top = item.offsetTop + 'px';
+            if (searchInput) { modelSearchQuery = ''; searchInput.value = ''; }
+            refreshOptions();
+        } else if (activeSub === 'effort') {
+            const item = dropdown.querySelector('[data-submenu="effort"]');
+            if (subEffort && item) subEffort.style.top = item.offsetTop + 'px';
+        }
+    };
+    const scheduleHideSub = () => {
+        if (subHideTimer) clearTimeout(subHideTimer);
+        subHideTimer = setTimeout(() => { activeSub = null; showSubmenu(null); }, 220);
+    };
+    searchableSelect.closeMenu = () => {
+        dropdown.classList.remove('show');
+        showSubmenu(null);
+    };
 
     const refreshOptions = () => {
         optionsList.innerHTML = '';
@@ -99,12 +164,14 @@ function renderSearchableModelSelect() {
 
                     if (val === currentVal) {
                         selectedText.textContent = label;
+                        const mmLabel = dropdown.querySelector('#mm-current-model-label');
+                        if (mmLabel) mmLabel.textContent = label;
                     }
 
                     opt.addEventListener('click', (e) => {
                         if (isChatBusy()) return;
                         e.stopPropagation();
-                        dropdown.classList.remove('show');
+                        searchableSelect.closeMenu();
 
                         if (!state.currentChatId) return;
                         const chat = state.chats.find(c => c.id === state.currentChatId);
@@ -121,6 +188,8 @@ function renderSearchableModelSelect() {
                             if (prevSelected) prevSelected.classList.remove('selected');
                             opt.classList.add('selected');
                             selectedText.textContent = label;
+                            const mmLabel2 = dropdown.querySelector('#mm-current-model-label');
+                            if (mmLabel2) mmLabel2.textContent = label;
                         }
                     });
                     optionsList.appendChild(opt);
@@ -141,11 +210,41 @@ function renderSearchableModelSelect() {
 
         if (!isOpen) {
             dropdown.classList.add('show');
-            setTimeout(() => searchInput.focus(), 10);
             modelSearchQuery = '';
             searchInput.value = '';
             refreshOptions();
+            // 一级菜单初始只显示紧凑几项，二级子菜单默认收起
+            showSubmenu(null);
+            const curLabel = dropdown.querySelector('#mm-current-model-label');
+            if (curLabel) curLabel.textContent = selectedText.textContent;
+            if (typeof syncModelDropdownConfig === 'function') {
+                try { syncModelDropdownConfig(state.chats.find(c => c.id === state.currentChatId)); } catch (_) {}
+            }
+        } else {
+            showSubmenu(null);
         }
+    });
+
+    // Hover/click on level-1 items opens the corresponding level-2 flyout; only one open at a time.
+    dropdown.querySelectorAll('.mm-l1-item[data-submenu]').forEach(item => {
+        const id = item.dataset.submenu;
+        item.addEventListener('mouseenter', () => showSubmenu(id));
+        item.addEventListener('focus', () => showSubmenu(id));
+        item.addEventListener('click', e => {
+            e.preventDefault();
+            e.stopPropagation();
+            showSubmenu(activeSub === id ? null : id);
+        });
+    });
+    dropdown.addEventListener('mouseleave', scheduleHideSub);
+    dropdown.addEventListener('mouseenter', () => {
+        if (subHideTimer) { clearTimeout(subHideTimer); subHideTimer = null; }
+    });
+    dropdown.querySelectorAll('.model-submenu').forEach(sub => {
+        sub.addEventListener('mouseenter', () => {
+            if (subHideTimer) { clearTimeout(subHideTimer); subHideTimer = null; }
+        });
+        sub.addEventListener('mouseleave', scheduleHideSub);
     });
 
     searchInput.addEventListener('input', (e) => {
@@ -154,13 +253,37 @@ function renderSearchableModelSelect() {
     });
 
     searchInput.addEventListener('click', e => e.stopPropagation());
+    // Keep dropdown open when interacting with config controls; events are dispatched programmatically by them.
+    dropdown.addEventListener('click', e => e.stopPropagation());
+    const mmSubStatic = dropdown.querySelector('.mm-sub-row-static');
+    if (mmSubStatic) mmSubStatic.addEventListener('mouseenter', () => {
+        // Hovering the static subagent row closes any open flyout after grace so menu stays tidy.
+        scheduleHideSub();
+    });
+    const ddSubCheck = document.getElementById('model-dd-subagent-check');
+    if (ddSubCheck) ddSubCheck.addEventListener('change', () => {
+        const fn = (typeof toggleSubagentQuickEnabled === 'function')
+            ? toggleSubagentQuickEnabled
+            : (typeof SessionStats !== 'undefined' ? SessionStats.toggleSubagentQuickEnabled : null);
+        if (fn) fn();
+        else if (typeof syncSubagentQuickToggle === 'function') syncSubagentQuickToggle();
+    });
 
     // Outside click handler is now handled globally in setupEvents
     refreshOptions();
     if (typeof syncQuickReasoningControls === 'function') {
         try { syncQuickReasoningControls(activeChat); } catch (_) {}
     }
+    if (typeof syncModelDropdownConfig === 'function') {
+        try { syncModelDropdownConfig(activeChat); } catch (_) {}
+    }
     if (window.RightSidebarPanel) window.RightSidebarPanel.onChatOrModelChanged();
+}
+
+function closeModelSelectMenu() {
+    const el = document.getElementById('model-searchable-select');
+    if (el && typeof el.closeMenu === 'function') el.closeMenu();
+    document.querySelectorAll('#model-searchable-select .select-dropdown, #model-searchable-select .model-submenu').forEach(d => d.classList.remove('show'));
 }
 
 // -----------------------------------------

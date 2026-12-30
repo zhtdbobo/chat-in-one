@@ -609,7 +609,7 @@ describe('AC-24: todo panel live + history restore, collapse-all, no empty panel
         const okCard = cards.find(c => c.dataset && c.dataset.callId === 'ok1');
         const badCard = cards.find(c => c.dataset && c.dataset.callId === 'bad1');
         expect(okCard.open).toBe(false);
-        expect(badCard.open).toBe(true);
+        expect(badCard.open).toBe(false); // 工具卡默认折叠，失败也只看摘要行，点击再展开
         // no todo, no steps -> no process block / no empty todo panel
         const wrapper2 = new FakeElement('div');
         const scroll2 = new FakeElement('div');

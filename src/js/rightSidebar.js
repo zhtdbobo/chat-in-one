@@ -19,13 +19,13 @@
     const TODO_STATUSES = ['pending', 'in_progress', 'completed'];
     const ACTIVE_SUB_STATUSES = new Set(['pending', 'running', 'awaiting_approval']);
     const SHEETS = [
-        { id: 'workspace', label: '工作区', icon: 'ph-folder', sectionId: 'rs-workspace-section' },
+        { id: 'files', label: '文件', icon: 'ph-files', sectionId: 'rs-files-section' },
         { id: 'git', label: 'Git', icon: 'ph-git-branch', sectionId: 'rs-git-section' },
+        { id: 'terminal', label: '命令行', icon: 'ph-terminal-window', sectionId: 'rs-terminal-section' },
         { id: 'todo', label: 'TODO', icon: 'ph-list-checks', sectionId: 'rs-todo-section' },
-        { id: 'subagents', label: '子智能体', icon: 'ph-git-fork', sectionId: 'rs-subagents-section' },
-        { id: 'tasks', label: '任务', icon: 'ph-stack', sectionId: 'rs-tasks-section' }
+        { id: 'subagents', label: '子智能体', icon: 'ph-git-fork', sectionId: 'rs-subagents-section' }
     ];
-    const DEFAULT_OPEN_SHEETS = ['workspace', 'git'];
+    const DEFAULT_OPEN_SHEETS = [];
 
     function sanitizeOpenSheets(ids) {
         const valid = new Set(SHEETS.map(s => s.id));
@@ -33,12 +33,12 @@
         for (const id of (Array.isArray(ids) ? ids : [])) {
             if (valid.has(id) && !out.includes(id)) out.push(id);
         }
-        return out.length ? out : DEFAULT_OPEN_SHEETS.slice();
+        return out;
     }
 
     function resolveActiveSheet(active, openIds) {
         const open = sanitizeOpenSheets(openIds);
-        return open.includes(active) ? active : open[0];
+        return open.includes(active) ? active : (open[0] || null);
     }
 
     function isWriteCallOk(call) {
@@ -150,9 +150,18 @@
     const panel = {
         open: true,
         todoView: 'json',
-        openSheets: DEFAULT_OPEN_SHEETS.slice(),
-        activeSheet: 'workspace',
+        openSheets: [],
+        activeSheet: null,
         _sheetMenuOpen: false,
+        _termRunning: false,
+        _termHistory: [],
+        _termHistoryIdx: -1,
+        _filesExpanded: Object.create(null),
+        _filesChildren: Object.create(null),
+        _filesSelected: '',
+        _filesSelectedIsDir: false,
+        _filesWsKey: '',
+        _filesInlineMode: '',
         _inited: false,
         _gitLoading: false,
         _lastGitAt: 0,
@@ -188,8 +197,20 @@
                     this.openSheets = sanitizeOpenSheets(savedSheets.open);
                     this.activeSheet = resolveActiveSheet(savedSheets.active, this.openSheets);
                 }
+                // 移除与右上「环境」卡片重复的「工作区」「前后台任务」标签页；标签由用户通过 + 添加
+                if (localStorage.getItem('lightpilot.noDupEnvSheetsV1') !== '1') {
+                    this.openSheets = sanitizeOpenSheets(this.openSheets.filter(id => id !== 'workspace' && id !== 'tasks'));
+                    this.activeSheet = resolveActiveSheet(this.activeSheet, this.openSheets);
+                    localStorage.setItem('lightpilot.noDupEnvSheetsV1', '1');
+                    this.saveSheets();
+                }
+            } catch (_) {}
+            try {
+                const savedWidth = Number(localStorage.getItem('lightpilot.rightSidebarWidth'));
+                if (Number.isFinite(savedWidth) && savedWidth > 0) this.setSidebarWidth(savedWidth);
             } catch (_) {}
             const on = (id, evt, fn) => { const node = document.getElementById(id); if (node) node.addEventListener(evt, fn); };
+            this.bindResizer();
             on('rs-sheet-add-btn', 'click', e => {
                 if (e && e.stopPropagation) e.stopPropagation();
                 this._sheetMenuOpen = !this._sheetMenuOpen;
@@ -214,6 +235,75 @@
                 }
             });
             on('rs-git-refresh', 'click', () => this.refreshGit(true));
+            const bindFileBtn = (id, fn) => { const b = document.getElementById(id); if (b) b.addEventListener('click', fn); };
+            bindFileBtn('rs-file-new-file', () => this.startFileInline('create-file'));
+            bindFileBtn('rs-file-new-dir', () => this.startFileInline('create-dir'));
+            bindFileBtn('rs-file-rename', () => this.startFileInline('rename'));
+            bindFileBtn('rs-file-delete', () => this.showFileDeleteBar());
+            bindFileBtn('rs-file-refresh', () => void this.loadFilesTree(true));
+            bindFileBtn('rs-file-reveal', () => void this.openSelectedFile(true));
+            bindFileBtn('rs-file-preview-open', () => void this.openSelectedFile(false));
+            bindFileBtn('rs-files-inline-ok', () => void this.confirmFileInline());
+            bindFileBtn('rs-files-inline-cancel', () => this.hideFileInline());
+            bindFileBtn('rs-files-delete-ok', () => void this.confirmFileDelete());
+            bindFileBtn('rs-files-delete-cancel', () => { const bar = document.getElementById('rs-files-delete-bar'); if (bar) bar.hidden = true; });
+            const inlineInput = document.getElementById('rs-files-inline-input');
+            if (inlineInput) inlineInput.addEventListener('keydown', e => {
+                if (e.key === 'Enter') { e.preventDefault(); void this.confirmFileInline(); }
+                else if (e.key === 'Escape') { e.preventDefault(); this.hideFileInline(); }
+            });
+            const termScreen = document.getElementById('rs-term-screen');
+            if (termScreen) termScreen.addEventListener('click', () => {
+                const sel = window.getSelection && window.getSelection();
+                if (!sel || !String(sel).trim()) {
+                    const input = document.getElementById('rs-term-input');
+                    if (input && !input.disabled) input.focus();
+                }
+            });
+            on('rs-term-clear', 'click', () => {
+                const log = document.getElementById('rs-term-log');
+                if (log) log.textContent = '';
+                const input = document.getElementById('rs-term-input');
+                if (input && !input.disabled) input.focus();
+            });
+            document.addEventListener('keydown', e => {
+                const mod = e.ctrlKey || e.metaKey;
+                if (!mod || e.shiftKey || e.altKey) return;
+                if (e.key && e.key.toLowerCase() === 'p') {
+                    e.preventDefault();
+                    this.openSheetFromStart('files');
+                } else if (e.key === '`') {
+                    e.preventDefault();
+                    this.openSheetFromStart('terminal');
+                }
+            });
+            on('rs-term-stop', 'click', () => {
+                if (window.api && typeof window.api.stopLocalTerminal === 'function') {
+                    void window.api.stopLocalTerminal({ sessionId: 'main' });
+                }
+            });
+            const termInput = document.getElementById('rs-term-input');
+            if (termInput) termInput.addEventListener('keydown', e => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void this.runTerminalCommand();
+                } else if (e.key === 'ArrowUp') {
+                    if (!this._termHistory.length) return;
+                    e.preventDefault();
+                    this._termHistoryIdx = this._termHistoryIdx < 0
+                        ? this._termHistory.length - 1
+                        : Math.max(0, this._termHistoryIdx - 1);
+                    termInput.value = this._termHistory[this._termHistoryIdx] || '';
+                } else if (e.key === 'ArrowDown') {
+                    if (this._termHistoryIdx < 0) return;
+                    e.preventDefault();
+                    this._termHistoryIdx += 1;
+                    if (this._termHistoryIdx >= this._termHistory.length) {
+                        this._termHistoryIdx = -1;
+                        termInput.value = '';
+                    } else termInput.value = this._termHistory[this._termHistoryIdx] || '';
+                }
+            });
             on('rs-git-diff-close', 'click', () => {
                 const wrap = document.getElementById('rs-git-diff-wrap');
                 if (wrap) wrap.hidden = true;
@@ -265,14 +355,121 @@
             } catch (_) {}
         },
 
+        setSidebarWidth(px) {
+            const aside = document.getElementById('right-sidebar');
+            if (!aside) return;
+            const maxW = Math.min(760, Math.floor((window.innerWidth || 1440) * 0.85));
+            const w = Math.max(240, Math.min(maxW, Math.round(Number(px) || 300)));
+            aside.style.setProperty('--rs-width', w + 'px');
+        },
+
+        bindResizer() {
+            const handle = document.getElementById('rs-resizer');
+            const aside = document.getElementById('right-sidebar');
+            if (!handle || !aside || handle.dataset.bound) return;
+            handle.dataset.bound = '1';
+            handle.addEventListener('mousedown', e => {
+                if (e.button !== 0) return;
+                e.preventDefault();
+                const startX = e.clientX;
+                const startW = aside.getBoundingClientRect().width || 300;
+                document.body.classList.add('rs-resizing');
+                const onMove = ev => {
+                    this.setSidebarWidth(startW + (startX - ev.clientX));
+                };
+                const onUp = () => {
+                    document.body.classList.remove('rs-resizing');
+                    document.removeEventListener('mousemove', onMove);
+                    document.removeEventListener('mouseup', onUp);
+                    try { localStorage.setItem('lightpilot.rightSidebarWidth', String(Math.round(aside.getBoundingClientRect().width))); } catch (_) {}
+                };
+                document.addEventListener('mousemove', onMove);
+                document.addEventListener('mouseup', onUp);
+            });
+        },
+
         selectSheet(id) {
+            if (!SHEETS.some(s => s.id === id)) return;
             this.activeSheet = resolveActiveSheet(id, this.openSheets);
             if (!this.openSheets.includes(this.activeSheet)) {
-                this.openSheets = sanitizeOpenSheets([...this.openSheets, this.activeSheet]);
+                this.openSheets = sanitizeOpenSheets([...this.openSheets, id]);
             }
             this.saveSheets();
             this.renderSheets();
             if (this.activeSheet === 'git') void this.refreshGit(true);
+            if (this.activeSheet === 'files') void this.loadFilesTree();
+            if (this.activeSheet === 'terminal') {
+                const input = document.getElementById('rs-term-input');
+                if (input) input.focus();
+            }
+        },
+
+        setTerminalPromptCwd(cwd) {
+            const label = document.getElementById('rs-term-prompt-label');
+            if (label && cwd) {
+                label.textContent = 'PS ' + cwd + '>';
+                label.title = cwd;
+            }
+        },
+
+        _termSessionId() { return 'main'; },
+
+        _termAppend(text, kind = 'out') {
+            const log = document.getElementById('rs-term-log');
+            if (!log) return;
+            const line = document.createElement('div');
+            line.className = 'term-line term-' + kind;
+            line.textContent = String(text == null ? '' : text).replace(/\n$/, '');
+            if (!line.textContent && kind === 'out') return;
+            log.appendChild(line);
+            const scroller = document.getElementById('rs-term-scroll') || log;
+            scroller.scrollTop = scroller.scrollHeight;
+        },
+
+        _termSetRunning(running) {
+            this._termRunning = !!running;
+            const stopBtn = document.getElementById('rs-term-stop');
+            const input = document.getElementById('rs-term-input');
+            if (stopBtn) stopBtn.disabled = !running;
+            if (input) {
+                input.disabled = !!running;
+                input.placeholder = '';
+            }
+        },
+
+        async runTerminalCommand() {
+            if (this._termRunning) return;
+            const input = document.getElementById('rs-term-input');
+            if (!input) return;
+            const command = String(input.value || '').trim();
+            if (!command) return;
+            const ws = this.currentWorkspace();
+            const wsId = (ws && ws.id) || 'ws-default';
+            this._termHistory.push(command);
+            if (this._termHistory.length > 100) this._termHistory.shift();
+            this._termHistoryIdx = -1;
+            input.value = '';
+            const promptNow = document.getElementById('rs-term-prompt-label');
+            this._termAppend((promptNow ? promptNow.textContent : 'PS >') + ' ' + command, 'cmd');
+            this._termSetRunning(true);
+            try {
+                if (!window.api || typeof window.api.runLocalTerminal !== 'function') {
+                    this._termAppend('当前环境不支持本地命令行接口。', 'err');
+                    return;
+                }
+                const res = await window.api.runLocalTerminal({
+                    command, workspaceId: wsId, sessionId: this._termSessionId(), timeoutMs: 60000
+                });
+                if (res && res.cwd) this.setTerminalPromptCwd(res.cwd);
+                if (res && res.output) this._termAppend(res.output, (res.code && res.code !== 0) || res.timedOut || res.stopped ? 'err' : 'out');
+                if (res && res.ok === false && res.error) this._termAppend(res.error, 'err');
+                else if (res && typeof res.code === 'number' && res.code !== 0 && !res.output) this._termAppend('[退出码 ' + res.code + ']', 'muted');
+            } catch (err) {
+                this._termAppend('命令执行异常：' + (err && err.message ? err.message : String(err)), 'err');
+            } finally {
+                this._termSetRunning(false);
+                if (this.activeSheet === 'terminal') input.focus();
+            }
         },
 
         addOrActivateSheet(id) {
@@ -283,10 +480,30 @@
             this.saveSheets();
             this.renderSheets();
             if (id === 'git') void this.refreshGit(true);
+            if (id === 'files') void this.loadFilesTree();
+            if (id === 'terminal') {
+                const input = document.getElementById('rs-term-input');
+                if (input) input.focus();
+            }
+        },
+
+        openSheetFromStart(id) {
+            if (!SHEETS.some(s => s.id === id)) return;
+            this.openSheets = sanitizeOpenSheets([...this.openSheets, id]);
+            this.activeSheet = id;
+            this._sheetMenuOpen = false;
+            this.saveSheets();
+            if (!this.open) this.setOpen(true);
+            this.renderSheets();
+            if (id === 'git') void this.refreshGit(true);
+            if (id === 'files') void this.loadFilesTree();
+            if (id === 'terminal') {
+                const input = document.getElementById('rs-term-input');
+                if (input) input.focus();
+            }
         },
 
         closeSheet(id) {
-            if (this.openSheets.length <= 1) return;
             this.openSheets = this.openSheets.filter(s => s !== id);
             this.activeSheet = resolveActiveSheet(this.activeSheet, this.openSheets);
             this.saveSheets();
@@ -294,6 +511,13 @@
         },
 
         renderSheets() {
+            this.openSheets = sanitizeOpenSheets(this.openSheets);
+            if (!this.openSheets.includes(this.activeSheet)) this.activeSheet = this.openSheets[0] || null;
+            if (!this.openSheets.length) {
+                if (!this._emptyMenuAutoShown) { this._emptyMenuAutoShown = true; this._sheetMenuOpen = true; }
+            } else this._emptyMenuAutoShown = false;
+            const hint = document.getElementById('rs-no-sheet-hint');
+            if (hint) hint.hidden = !!this.activeSheet || this._sheetMenuOpen;
             const tabsEl = document.getElementById('rs-sheet-tabs');
             if (tabsEl) {
                 tabsEl.textContent = '';
@@ -329,23 +553,46 @@
             if (addBtn) addBtn.setAttribute('aria-expanded', this._sheetMenuOpen ? 'true' : 'false');
             const menu = document.getElementById('rs-sheet-add-menu');
             if (menu) {
+                menu.classList.add('rs-start-menu');
                 menu.hidden = !this._sheetMenuOpen;
                 if (this._sheetMenuOpen) {
                     menu.textContent = '';
-                    for (const def of SHEETS) {
-                        const opened = this.openSheets.includes(def.id);
-                        const item = document.createElement('button');
-                        item.type = 'button';
-                        item.className = 'rs-sheet-menu-item' + (opened ? ' opened' : '');
-                        item.dataset.sheetOption = def.id;
-                        const icon = document.createElement('i');
-                        icon.className = 'ph ' + (opened ? 'ph-check' : 'ph-plus');
-                        item.append(icon, document.createTextNode(def.label));
-                        item.addEventListener('click', e => {
-                            e.stopPropagation();
-                            this.addOrActivateSheet(def.id);
-                        });
-                        menu.appendChild(item);
+                    const head = document.createElement('div');
+                    head.className = 'rs-start-head';
+                    head.textContent = '选择要添加的工具';
+                    menu.appendChild(head);
+                    const cards = [
+                        { id: 'files', title: '工作区文件', sub: '浏览、预览和管理会话工作区文件（Ctrl+P）', icon: 'ph-folder-simple', tone: 'amber' },
+                        { id: 'terminal', title: '新建终端', sub: '在会话工作区运行命令（Ctrl+`）', icon: 'ph-terminal', tone: 'blue' },
+                        { id: 'git', title: 'Git 状态', sub: '查看分支状态、变更文件与只读 diff', icon: 'ph-git-branch', tone: 'purple' },
+                        { id: 'todo', title: 'TODO 清单', sub: '查看当前任务的待办清单与 JSON', icon: 'ph-list-checks', tone: 'green' },
+                        { id: 'subagents', title: '子智能体', sub: '开关内置子智能体并查看子任务状态', icon: 'ph-git-fork', tone: 'cyan' }
+                    ];
+                    for (const card of cards) {
+                        const opened = this.openSheets.includes(card.id);
+                        const btn = document.createElement('button');
+                        btn.type = 'button';
+                        btn.className = 'rs-start-card' + (opened ? ' opened' : '');
+                        btn.dataset.sheetOption = card.id;
+                        const iconBox = document.createElement('span');
+                        iconBox.className = 'rs-card-icon ' + card.tone;
+                        iconBox.appendChild(Object.assign(document.createElement('i'), { className: 'ph ' + card.icon }));
+                        const textBox = document.createElement('span');
+                        textBox.className = 'rs-card-text';
+                        const t = document.createElement('span');
+                        t.className = 'rs-card-title';
+                        t.textContent = card.title;
+                        const sub = document.createElement('span');
+                        sub.className = 'rs-card-sub';
+                        sub.textContent = card.sub;
+                        textBox.append(t, sub);
+                        const stateEl = document.createElement('span');
+                        stateEl.className = 'rs-card-state' + (opened ? ' is-open' : '');
+                        stateEl.title = opened ? '已打开（点击切换过去）' : '点击添加标签';
+                        stateEl.appendChild(Object.assign(document.createElement('i'), { className: 'ph ' + (opened ? 'ph-check' : 'ph-plus') }));
+                        btn.append(iconBox, textBox, stateEl);
+                        btn.addEventListener('click', e => { e.stopPropagation(); this.openSheetFromStart(card.id); });
+                        menu.appendChild(btn);
                     }
                 }
             }
@@ -355,6 +602,216 @@
                     section.hidden = def.id !== this.activeSheet;
                     section.classList.toggle('rs-sheet-page', true);
                 }
+            }
+            const body = document.getElementById('right-sidebar-body');
+            if (body && body.classList) {
+                body.classList.toggle('rs-body-terminal-mode', this.activeSheet === 'terminal');
+                body.classList.toggle('rs-body-files-mode', this.activeSheet === 'files');
+            }
+        },
+
+        filesWorkspaceId() {
+            const ws = this.currentWorkspace();
+            return (ws && ws.id) || 'ws-default';
+        },
+
+        async loadFilesTree(force = false) {
+            const ws = this.currentWorkspace();
+            const treeEl = document.getElementById('rs-file-tree');
+            if (!treeEl || !window.api || typeof window.api.listWorkspaceFiles !== 'function') return;
+            const wsKey = ws ? (ws.id + ':' + (ws.path || '')) : '';
+            if (this._filesWsKey !== wsKey) {
+                this._filesWsKey = wsKey;
+                this._filesExpanded = Object.create(null);
+                this._filesChildren = Object.create(null);
+                this._filesSelected = '';
+                this._filesSelectedIsDir = false;
+            }
+            if (force) {
+                const prevExpanded = Object.keys(this._filesExpanded).filter(rel => this._filesExpanded[rel]);
+                this._filesChildren = Object.create(null);
+                for (const rel of prevExpanded) {
+                    try {
+                        const sub = await window.api.listWorkspaceFiles({ workspaceId: this.filesWorkspaceId(), relPath: rel });
+                        if (sub && sub.ok) this._filesChildren[rel] = sub.items || [];
+                    } catch (_) {}
+                }
+            }
+            try {
+                const res = await window.api.listWorkspaceFiles({ workspaceId: this.filesWorkspaceId(), relPath: '.' });
+                if (res && res.ok) this._filesChildren['.'] = res.items || [];
+                else {
+                    treeEl.textContent = (res && res.error) || '无法读取目录';
+                    return;
+                }
+            } catch (err) {
+                treeEl.textContent = '读取目录失败';
+                return;
+            }
+            this.renderFilesTree();
+        },
+
+        renderFilesTree() {
+            const treeEl = document.getElementById('rs-file-tree');
+            if (!treeEl) return;
+            treeEl.textContent = '';
+            const renderLevel = (rel, depth) => {
+                const items = this._filesChildren[rel] || [];
+                if (!items.length && rel === '.') {
+                    const empty = document.createElement('div');
+                    empty.className = 'files-empty-hint';
+                    empty.textContent = '空文件夹（可点上方新建文件/文件夹）';
+                    treeEl.appendChild(empty);
+                }
+                for (const item of items) {
+                    const row = document.createElement('button');
+                    row.type = 'button';
+                    row.className = 'file-tree-row' + (this._filesSelected === item.relPath ? ' selected' : '');
+                    row.dataset.rel = item.relPath;
+                    row.style.paddingLeft = (6 + depth * 13) + 'px';
+                    row.title = item.relPath;
+                    const caret = document.createElement('span');
+                    caret.className = 'file-caret';
+                    const expanded = item.isDir && !!this._filesExpanded[item.relPath];
+                    caret.textContent = item.isDir ? (expanded ? '▾' : '▸') : '';
+                    const icon = document.createElement('i');
+                    let iconClass = 'ph-file';
+                    if (item.isDir) iconClass = 'ph-folder';
+                    else if (/\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(item.name)) iconClass = 'ph-image';
+                    else if (/\.(js|ts|py|java|cs|c|cpp|go|rs|json|html|css|sh|ps1)$/i.test(item.name)) iconClass = 'ph-file-code';
+                    else if (/\.(md|txt)$/i.test(item.name)) iconClass = 'ph-file-text';
+                    icon.className = 'ph ' + iconClass + ' file-item-icon' + (item.isDir ? ' is-folder' : '');
+                    const label = document.createElement('span');
+                    label.className = 'file-item-name';
+                    label.textContent = item.name;
+                    row.append(caret, icon, label);
+                    row.addEventListener('click', () => {
+                        if (item.isDir) void this.toggleFileDir(item.relPath);
+                        else {
+                            this._filesSelected = item.relPath;
+                            this._filesSelectedIsDir = false;
+                            this.renderFilesTree();
+                            void this.loadFilePreview(item.relPath);
+                        }
+                    });
+                    treeEl.appendChild(row);
+                    if (item.isDir && expanded) renderLevel(item.relPath, depth + 1);
+                }
+            };
+            renderLevel('.', 0);
+        },
+
+        async toggleFileDir(rel) {
+            if (this._filesExpanded[rel]) {
+                delete this._filesExpanded[rel];
+            } else {
+                if (!this._filesChildren[rel] && window.api && typeof window.api.listWorkspaceFiles === 'function') {
+                    const res = await window.api.listWorkspaceFiles({ workspaceId: this.filesWorkspaceId(), relPath: rel });
+                    if (res && res.ok) this._filesChildren[rel] = res.items || [];
+                }
+                this._filesExpanded[rel] = true;
+            }
+            this._filesSelected = rel;
+            this._filesSelectedIsDir = true;
+            this.renderFilesTree();
+        },
+
+        async loadFilePreview(rel) {
+            const nameEl = document.getElementById('rs-file-preview-name');
+            const pre = document.getElementById('rs-file-preview-text');
+            if (nameEl) nameEl.textContent = rel;
+            if (pre) pre.textContent = '加载中…';
+            try {
+                const res = await window.api.readWorkspaceFile({ workspaceId: this.filesWorkspaceId(), relPath: rel });
+                if (pre) {
+                    if (res && res.ok) pre.textContent = res.binary ? '（二进制文件，可点击「打开」用系统程序查看）' : (res.content || '') + (res.truncated ? '\n…（预览已截断）' : '');
+                    else pre.textContent = '无法读取：' + ((res && res.error) || '未知错误');
+                }
+            } catch (err) {
+                if (pre) pre.textContent = '读取异常';
+            }
+        },
+
+        startFileInline(mode) {
+            if ((mode === 'rename') && !this._filesSelected) {
+                if (typeof showNotification === 'function') showNotification('请先在文件树中选择一个文件或文件夹', 'info', 2500);
+                return;
+            }
+            this._filesInlineMode = mode;
+            const bar = document.getElementById('rs-files-inline');
+            const input = document.getElementById('rs-files-inline-input');
+            if (bar) bar.hidden = false;
+            if (input) {
+                input.value = mode === 'rename' ? (this._filesSelected.split('/').pop() || '') : '';
+                input.placeholder = mode === 'create-dir' ? '新文件夹名称' : (mode === 'rename' ? '新名称' : '新文件名（如 test.txt）');
+                input.focus();
+                if (mode === 'rename') input.select();
+            }
+        },
+
+        hideFileInline() {
+            this._filesInlineMode = '';
+            const bar = document.getElementById('rs-files-inline');
+            if (bar) bar.hidden = true;
+        },
+
+        async confirmFileInline() {
+            const mode = this._filesInlineMode;
+            const input = document.getElementById('rs-files-inline-input');
+            if (!mode || !input) return;
+            const name = input.value.trim();
+            if (!name) { input.focus(); return; }
+            const wsId = this.filesWorkspaceId();
+            let res;
+            if (mode === 'rename') {
+                res = await window.api.renameWorkspaceFile({ workspaceId: wsId, relPath: this._filesSelected, name });
+            } else {
+                let parentRel = '.';
+                if (this._filesSelected) {
+                    parentRel = this._filesSelectedIsDir ? this._filesSelected : (this._filesSelected.split('/').slice(0, -1).join('/') || '.');
+                }
+                res = await window.api.createWorkspaceFile({ workspaceId: wsId, parentRel, name, isDir: mode === 'create-dir' });
+                if (res && res.ok) this._filesExpanded[parentRel] = true;
+            }
+            if (!res || !res.ok) {
+                if (typeof showNotification === 'function') showNotification((res && res.error) || '操作失败', 'error', 3500);
+                return;
+            }
+            this.hideFileInline();
+            await this.loadFilesTree(true);
+        },
+
+        showFileDeleteBar() {
+            if (!this._filesSelected) {
+                if (typeof showNotification === 'function') showNotification('请先选择要删除的文件或文件夹', 'info', 2500);
+                return;
+            }
+            const bar = document.getElementById('rs-files-delete-bar');
+            const text = document.getElementById('rs-files-delete-text');
+            if (bar) bar.hidden = false;
+            if (text) text.textContent = '移入回收站：' + this._filesSelected;
+        },
+
+        async confirmFileDelete() {
+            const res = await window.api.deleteWorkspaceFile({ workspaceId: this.filesWorkspaceId(), relPath: this._filesSelected });
+            const bar = document.getElementById('rs-files-delete-bar');
+            if (bar) bar.hidden = true;
+            if (!res || !res.ok) {
+                if (typeof showNotification === 'function') showNotification((res && res.error) || '删除失败', 'error', 3500);
+                return;
+            }
+            this._filesSelected = '';
+            const pre = document.getElementById('rs-file-preview-text');
+            if (pre) pre.textContent = '已删除（移入回收站）';
+            await this.loadFilesTree(true);
+        },
+
+        async openSelectedFile(reveal) {
+            const ws = this.currentWorkspace();
+            const relPath = this._filesSelected || '.';
+            if (window.api && typeof window.api.openWorkspaceFile === 'function') {
+                const res = await window.api.openWorkspaceFile({ workspaceId: (ws && ws.id) || 'ws-default', relPath, reveal: !!reveal });
+                if (res && res.ok === false && typeof showNotification === 'function') showNotification(res.error || '打开失败', 'error', 3000);
             }
         },
 
@@ -390,6 +847,14 @@
             if (!this.open) return;
             const chat = this.currentChat();
             const ws = this.currentWorkspace(chat);
+            if (!this._termRunning) {
+                const label = document.getElementById('rs-term-prompt-label');
+                const wsKey = (ws && (ws.id + ':' + (ws.path || ''))) || '';
+                if (label && label.dataset.wsKey !== wsKey) {
+                    label.dataset.wsKey = wsKey;
+                    this.setTerminalPromptCwd((ws && ws.path) || '');
+                }
+            }
             const nameEl = document.getElementById('rs-ws-name');
             const pathEl = document.getElementById('rs-ws-path');
             if (nameEl) nameEl.textContent = ws ? (ws.name || ws.id) : '未选择工作区';

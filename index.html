@@ -315,14 +315,18 @@
                         </div>
                     </div>
                 <div class="session-stats-wrapper" id="session-stats-wrapper">
-                    <div class="session-stats-bar" id="session-stats-bar" role="button" tabindex="0" aria-expanded="false" title="点击查看详细会话统计（上下文接近上限自动压缩）">
-                        <span class="ss-item"><i class="ph ph-gauge"></i><span id="ss-rounds-steps">0 轮 0 步</span></span>
-                        <span class="ss-sep">·</span>
-                        <span class="ss-item" id="ss-tps">-- tok/s</span>
-                        <span class="ss-divider"></span>
-                        <span class="ss-item"><i class="ph ph-database"></i><span id="ss-tokens">0 tok</span></span>
-                        <span class="ss-item ss-cache" id="ss-cache" hidden></span>
-                        <span class="ss-item ss-context" id="ss-context"><i class="ph ph-chart-pie"></i><span id="ss-context-text">0%</span></span>
+                    <div class="session-stats-bar" id="session-stats-bar" aria-expanded="false">
+                        <button type="button" class="ss-zone" data-ss-panel="speed" title="查看用时与速度统计">
+                            <i class="ph ph-gauge"></i><span id="ss-rounds-steps">0 轮 0 步</span><span class="ss-sep">·</span><span id="ss-tps">-- tok/s</span>
+                        </button>
+                        <span class="ss-zone-sep" aria-hidden="true">|</span>
+                        <button type="button" class="ss-zone" data-ss-panel="token" title="查看 Token 用量明细">
+                            <i class="ph ph-database"></i><span id="ss-tokens">0 tok</span><span class="ss-cache" id="ss-cache" hidden></span>
+                        </button>
+                        <span class="ss-zone-sep" aria-hidden="true">|</span>
+                        <button type="button" class="ss-zone ss-context" id="ss-context" data-ss-panel="context" title="查看上下文占用明细">
+                            <i class="ph ph-chart-pie"></i><span id="ss-context-text">0%</span>
+                        </button>
                     </div>
                 <div class="session-stats-popover" id="session-stats-popover" hidden>
                     <div class="ss-pop-head"><span><i class="ph ph-gauge"></i> 会话统计</span><strong id="ss-pop-rounds">0 轮 0 步</strong></div>
@@ -331,13 +335,37 @@
                         <div class="ss-pop-row"><span>工具调用用时</span><span id="ss-pop-tool-time">0秒</span></div>
                         <div class="ss-pop-row"><span>首 token 平均（TTFT）</span><span id="ss-pop-ttft">--</span></div>
                         <div class="ss-pop-row"><span>输出速度（TPS）</span><span id="ss-pop-tps">-- tok/s</span></div>
-                        <div class="ss-pop-sep"></div>
-                        <div class="ss-pop-row"><span>Token 用量</span><span id="ss-pop-tokens">0 tok</span></div>
-                        <div class="ss-pop-row"><span>缓存命中率</span><span id="ss-pop-cache">--</span></div>
-                        <div class="ss-pop-row"><span>上下文占用</span><span id="ss-pop-context">--</span></div>
+                    </div>
+                </div>
+                <div class="session-stats-popover ss-pop-compact" id="session-stats-popover-token" data-panel="token" hidden>
+                    <div class="ss-pop-body">
+                        <div class="ss-pop-row ss-pop-token-total">
+                            <span class="ss-pop-label-icon"><i class="ph ph-database"></i> Token 用量</span>
+                            <span id="ss-pop-tokens">0 tok</span>
+                        </div>
+                        <div class="ss-pop-row"><span>缓存命中</span><span id="ss-pop-cache">--</span></div>
+                        <div class="ss-pop-row"><span>未缓存输入</span><span id="ss-pop-uncached">0 tok</span></div>
+                        <div class="ss-pop-row"><span>缓存读取</span><span id="ss-pop-cache-read">0 tok</span></div>
+                        <div class="ss-pop-row"><span>输出</span><span id="ss-pop-output">0 tok</span></div>
                         <div class="ss-pop-row" id="ss-pop-subagents-row" hidden><span>子智能体调用</span><span id="ss-pop-subagents">0 个</span></div>
                     </div>
+                </div>
+                <div class="session-stats-popover ss-pop-compact" id="session-stats-popover-context" data-panel="context" hidden>
+                    <div class="ss-pop-body">
+                        <div class="ss-pop-row ss-ctx-head-row">
+                            <span id="ss-pop-context">上下文占用</span>
+                            <span id="ss-ctx-frac" class="ss-ctx-frac">--</span>
+                        </div>
+                        <div class="ss-ctx-bar" aria-hidden="true">
+                            <span class="ss-ctx-seg ss-ctx-sys" id="ss-ctx-seg-sys" style="width:0%"></span>
+                            <span class="ss-ctx-seg ss-ctx-tool" id="ss-ctx-seg-tool" style="width:0%"></span>
+                            <span class="ss-ctx-seg ss-ctx-msg" id="ss-ctx-seg-msg" style="width:0%"></span>
+                        </div>
+                        <div class="ss-pop-row ss-ctx-legend"><span><i class="ss-dot ss-dot-sys"></i>系统提示词</span><span id="ss-ctx-sys">--</span></div>
+                        <div class="ss-pop-row ss-ctx-legend"><span><i class="ss-dot ss-dot-tool"></i>工具定义</span><span id="ss-ctx-tool">--</span></div>
+                        <div class="ss-pop-row ss-ctx-legend"><span><i class="ss-dot ss-dot-msg"></i>对话消息</span><span id="ss-ctx-msg">--</span></div>
                     </div>
+                </div>
                 </div>
             </div> <!-- End of input-wrapper -->
             </div> <!-- End of input-area -->
@@ -345,29 +373,15 @@
 
         <!-- Right sidebar: workspace folder & changes, Git, TODO (JSON), foreground/background tasks, subagents -->
         <aside class="right-sidebar" id="right-sidebar" aria-label="右侧工作面板" hidden>
-            <div class="rs-header">
-                <span class="rs-title"><i class="ph ph-layout"></i> 工作面板</span>
-                <button type="button" class="tool-btn" id="right-sidebar-close" title="收起右侧边栏" aria-label="收起右侧边栏"><i class="ph ph-x"></i></button>
-            </div>
+            <div class="rs-resizer" id="rs-resizer" role="separator" aria-orientation="vertical" title="左右拖动调整面板宽度"></div>
             <div class="rs-sheet-bar">
                 <div class="rs-sheet-tabs" id="rs-sheet-tabs" role="tablist" aria-label="工作面板标签"></div>
                 <button type="button" class="rs-sheet-add-btn" id="rs-sheet-add-btn" title="添加或切换面板 Sheet" aria-label="添加面板 Sheet" aria-expanded="false"><i class="ph ph-plus"></i></button>
+                <button type="button" class="rs-sheet-close-btn" id="right-sidebar-close" title="收起右侧边栏" aria-label="收起右侧边栏"><i class="ph ph-x"></i></button>
+                <div class="rs-sheet-add-menu" id="rs-sheet-add-menu" hidden></div>
             </div>
-            <div class="rs-sheet-add-menu" id="rs-sheet-add-menu" hidden></div>
             <div class="rs-body" id="right-sidebar-body">
-                <section class="rs-section" id="rs-workspace-section">
-                    <div class="rs-section-head"><span><i class="ph ph-folder"></i> 工作区文件夹</span></div>
-                    <div class="rs-ws-card">
-                        <div class="rs-ws-name" id="rs-ws-name">未选择工作区</div>
-                        <div class="rs-ws-path" id="rs-ws-path">—</div>
-                        <div class="rs-btn-row">
-                            <button type="button" class="btn btn-ghost btn-sm" id="rs-ws-switch"><i class="ph ph-folder-open"></i>切换/选择</button>
-                            <button type="button" class="btn btn-ghost btn-sm" id="rs-ws-open"><i class="ph ph-arrow-square-out"></i>打开目录</button>
-                        </div>
-                    </div>
-                    <div class="rs-sub-label">本次会话改动的文件 <span class="rs-count" id="rs-changes-count">0</span></div>
-                    <div class="rs-list" id="rs-changes-list"><div class="rs-muted">暂无文件改动记录</div></div>
-                </section>
+                <div class="rs-no-sheet-hint" id="rs-no-sheet-hint" hidden>点击右上角 + 选择要添加的工具面板</div>
 
                 <section class="rs-section" id="rs-subagents-section">
                     <div class="rs-section-head rs-subagent-head">
@@ -405,12 +419,53 @@
                     <div class="rs-list" id="rs-todo-list" hidden></div>
                 </section>
 
-                <section class="rs-section" id="rs-tasks-section">
-                    <div class="rs-section-head"><span><i class="ph ph-stack"></i> 前后台任务</span></div>
-                    <div class="rs-sub-label">前台（当前对话）</div>
-                    <div class="rs-list" id="rs-fg-tasks"><div class="rs-muted">当前对话空闲</div></div>
-                    <div class="rs-sub-label">后台（其他会话运行中）</div>
-                    <div class="rs-list" id="rs-bg-tasks"><div class="rs-muted">无后台运行任务</div></div>
+
+
+                <section class="rs-section" id="rs-terminal-section">
+                    <div class="term-screen" id="rs-term-screen">
+                        <div class="term-float-actions">
+                            <button type="button" id="rs-term-stop" class="term-icon-btn" title="停止当前命令" disabled><i class="ph ph-stop-circle"></i></button>
+                            <button type="button" id="rs-term-clear" class="term-icon-btn" title="清屏"><i class="ph ph-broom"></i></button>
+                        </div>
+                        <div class="term-scroll" id="rs-term-scroll">
+                            <div class="term-log" id="rs-term-log"></div>
+                            <div class="term-prompt-line">
+                                <span class="term-ps-prompt" id="rs-term-prompt-label">PS &gt;</span>
+                                <input type="text" id="rs-term-input" class="term-ps-input" autocomplete="off" spellcheck="false" aria-label="本地命令行输入">
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <section class="rs-section" id="rs-files-section">
+                    <div class="files-toolbar">
+                        <button type="button" class="rs-icon-btn" id="rs-file-new-file" title="新建文件"><i class="ph ph-file-plus"></i></button>
+                        <button type="button" class="rs-icon-btn" id="rs-file-new-dir" title="新建文件夹"><i class="ph ph-folder-plus"></i></button>
+                        <button type="button" class="rs-icon-btn" id="rs-file-rename" title="重命名选中项"><i class="ph ph-pencil-simple"></i></button>
+                        <button type="button" class="rs-icon-btn" id="rs-file-delete" title="删除选中项（移入回收站）"><i class="ph ph-trash"></i></button>
+                        <button type="button" class="rs-icon-btn" id="rs-file-refresh" title="刷新文件列表"><i class="ph ph-arrows-clockwise"></i></button>
+                        <button type="button" class="rs-icon-btn" id="rs-file-reveal" title="在资源管理器中显示"><i class="ph ph-folder-open"></i></button>
+                    </div>
+                    <div class="files-inline-bar" id="rs-files-inline" hidden>
+                        <input type="text" id="rs-files-inline-input" placeholder="输入名称" autocomplete="off" spellcheck="false">
+                        <button type="button" class="rs-mini-btn" id="rs-files-inline-ok">确定</button>
+                        <button type="button" class="rs-mini-btn" id="rs-files-inline-cancel">取消</button>
+                    </div>
+                    <div class="files-delete-bar" id="rs-files-delete-bar" hidden>
+                        <span id="rs-files-delete-text">确认移入回收站？</span>
+                        <div class="rs-head-actions">
+                            <button type="button" class="rs-mini-btn" id="rs-files-delete-ok">删除</button>
+                            <button type="button" class="rs-mini-btn" id="rs-files-delete-cancel">取消</button>
+                        </div>
+                    </div>
+                    <div class="file-tree" id="rs-file-tree"></div>
+                    <div class="file-preview" id="rs-file-preview">
+                        <div class="file-preview-head">
+                            <span id="rs-file-preview-name" class="file-preview-title">文件预览</span>
+                            <button type="button" class="rs-mini-btn" id="rs-file-preview-open">打开</button>
+                        </div>
+                        <pre class="file-preview-body" id="rs-file-preview-text">点击上方文件可预览文本内容</pre>
+                    </div>
                 </section>
             </div>
         </aside>

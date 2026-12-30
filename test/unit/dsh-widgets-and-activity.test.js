@@ -127,7 +127,7 @@ describe('DSH compact step activity labels', () => {
         expect(three.icon).toBe('ph-terminal');
     });
 
-    test('history feed is flat, open by default, sits above final answer, ok steps folded and failed steps open', () => {
+    test('history feed is flat, open by default, sits above final answer, all step rows and tool cards folded by default', () => {
         const ui = setupAgentUi();
         ui._runUiState = new Map();
         const wrapper = new FakeElement('div');
@@ -160,7 +160,10 @@ describe('DSH compact step activity labels', () => {
         const act1 = steps[0].querySelector('.agent-step-activity');
         const act2 = steps[1].querySelector('.agent-step-activity');
         expect(act1.open).toBe(false);
-        expect(act2.open).toBe(true);
+        expect(act2.open).toBe(false);
+        for (const card of walk(steps[1]).filter(n => String(n.className || '').split(/\s+/).includes('agent-tool-card'))) {
+            expect(card.open).toBe(false);
+        }
         expect(steps[0].querySelector('.agent-step-title').textContent).toBe('修改了文件并执行了命令');
         expect(steps[0].querySelector('.agent-step-text').textContent).toContain('先查看环境');
     });
@@ -210,8 +213,10 @@ describe('dshWidgets pure helpers', () => {
 
     test('sheet preferences sanitize ids and resolve valid active sheet', () => {
         expect(rsPure.sanitizeOpenSheets(['git', 'unknown', 'git'])).toEqual(['git']);
-        expect(rsPure.sanitizeOpenSheets([])).toEqual(['workspace', 'git']);
+        expect(rsPure.sanitizeOpenSheets([])).toEqual([]);
+        expect(rsPure.sanitizeOpenSheets(['workspace'])).toEqual([]);
         expect(rsPure.resolveActiveSheet('git', ['workspace', 'git'])).toBe('git');
-        expect(rsPure.resolveActiveSheet('todo', ['workspace', 'git'])).toBe('workspace');
+        expect(rsPure.resolveActiveSheet('todo', ['git', 'files'])).toBe('git');
+        expect(rsPure.resolveActiveSheet('todo', [])).toBe(null);
     });
 });

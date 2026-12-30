@@ -820,7 +820,8 @@ const AgentUi = {
                 ? '外部引擎当前仅开放只读权限（标准档需审批桥，待验证）'
                 : (hasWorkspace ? '' : '未选择工作区时不能使用全自动');
         }
-        if (banner) banner.hidden = !(chat && mode === 'full-auto');
+        // 权限已确认开启后不再常驻黄色提醒；当前档位由底部权限胶囊按钮展示。
+        if (banner) banner.hidden = true;
         if (chatArea) chatArea.dataset.permissionMode = mode;
         // v2.2 UI review: one-line explanation follows the active grade (and
         // the external engine's readonly-only clamp), per UI spec §4.1/§4.2.
@@ -968,7 +969,8 @@ const AgentUi = {
                 return;
             }
             this._permissionPendingValue = 'full-auto';
-            this.openFullAutoModal();
+            // 只走一次确认：直接由主进程确认窗口询问一次，不再先弹页内弹窗再弹主进程弹窗。
+            this.confirmFullAuto();
             return;
         }
         // PA-B1: the authoritative grade lives in the main process. The local
@@ -1057,38 +1059,39 @@ const AgentUi = {
         this._permissionPendingValue = null;
         if (modal) modal.hidden = true;
         this._permissionModalReturnFocus = null;
+        if (this._fullAutoConfirmPromise && this._fullAutoConfirmChatId === (chat && chat.id)) {
+            return this._fullAutoConfirmPromise;
+        }
         if (chat) {
-            // PA-B1: full-auto must be granted by the main process (native
-            // confirmation + one-time token). The banner shows immediately and
-            // Agent.mirrorPermissionGrade rolls the view back to standard if the
-            // grant is cancelled or refused, so the UI never keeps a grade the
-            // runs will not get.
             this.setChatPermissionMode(chat, 'full-auto');
             this.syncPermissionUi();
             const mirror = (typeof Agent !== 'undefined' && typeof Agent.mirrorPermissionGrade === 'function')
                 ? Agent.mirrorPermissionGrade('full-auto', chat) : null;
             if (mirror && typeof mirror.then === 'function') {
-                mirror.then(outcome => {
+                const p = mirror.then(outcome => {
                     if (!outcome || outcome.ok !== true) {
                         this.syncPermissionUi();
-                        if (outcome && outcome.code !== 'ipc_unavailable' && typeof showNotification === 'function') {
-                            showNotification(outcome.code === 'confirm_cancelled'
-                                ? '已取消开启全自动权限，权限档未改变。'
-                                : ('未开启全自动：' + (outcome.error || '主进程未接受授权')), 'warning', 4500);
-                        }
-                        return;
+                        return outcome || { ok: false };
                     }
                     if (typeof showNotification === 'function') {
-                        showNotification('已启用全自动：本会话内写文件、改文件、执行命令不再逐次确认（工作区写入沙箱，仅限制工作区写入；读取与网络不受限，不是完整沙箱）。', 'warning', 5000);
+                        showNotification('已开启全自动权限（仅本会话有效）', 'info', 3000);
                     }
+                    return outcome;
+                }, error => {
+                    this.syncPermissionUi();
+                    return { ok: false, code: 'error', error: String(error && error.message || error) };
                 });
-                return;
+                this._fullAutoConfirmPromise = p;
+                this._fullAutoConfirmChatId = chat.id;
+                const clear = () => {
+                    if (this._fullAutoConfirmPromise === p) { this._fullAutoConfirmPromise = null; this._fullAutoConfirmChatId = null; }
+                };
+                p.then(clear, clear);
+                return p;
             }
         }
         this.syncPermissionUi();
-        if (typeof showNotification === 'function') {
-            showNotification('已启用全自动：本会话内写文件、改文件、执行命令不再逐次确认（工作区写入沙箱，仅限制工作区写入；读取与网络不受限，不是完整沙箱）。', 'warning', 5000);
-        }
+        return Promise.resolve({ ok: false, code: chat ? 'mirror_unavailable' : 'no_chat' });
     },
 
     revertFullAuto() {
@@ -2467,13 +2470,9 @@ const AgentUi = {
         // Default open/closed state (a user toggle always wins).
         if (card.element.dataset.userToggled !== 'true') {
             const runState = runId ? this._runUiState.get(runId) : null;
-            let open;
+            let open = false;
             if (history && runState && Object.prototype.hasOwnProperty.call(runState.cardOpen, callId)) {
                 open = !!runState.cardOpen[callId];
-            } else if (history) {
-                open = AGENT_FAILURE_OPEN_STATUSES.has(status);
-            } else {
-                open = AGENT_OPEN_STATUSES.has(status);
             }
             if (card.element.open !== open) card.element.open = open;
         }
@@ -2541,7 +2540,7 @@ const AgentUi = {
                         if (stepNode.details.dataset.desiredOpen === 'true') stepNode.details.open = true;
                         else if (stepNode.details.dataset.desiredOpen === 'false') stepNode.details.open = false;
                     } else {
-                        stepNode.details.open = !endedInfo || activityInfo.hasError || activityInfo.hasApproval;
+                        stepNode.details.open = false;
                     }
                     stepNode.details.dataset.status = activityInfo.hasError ? 'error' : (endedInfo ? 'ok' : 'running');
                 }
@@ -3142,7 +3141,7 @@ const AgentUi = {
                 if (stepNode.icon) stepNode.icon.className = 'ph ' + activityInfo.icon + ' agent-activity-icon';
                 if (stepNode.details) {
                     stepNode.details.dataset.status = activityInfo.hasError ? 'error' : 'ok';
-                    stepNode.details.open = activityInfo.hasError || activityInfo.hasApproval;
+                    stepNode.details.open = false;
                 }
                 for (const call of (Array.isArray(step.toolCalls) ? step.toolCalls : [])) {
                     if (!call) continue;

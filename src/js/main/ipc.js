@@ -56,6 +56,7 @@ let agentLifecycleHooked = false;
 // is bound to one chat, is consumed once, and expires within minutes. Widening
 // the authoritative grade through the renderer is impossible without one.
 const permissionModeTokens = new Map();
+const pendingPermissionConfirms = new Map();
 const PERMISSION_MODE_TOKEN_TTL_MS = 5 * 60 * 1000;
 const PERMISSION_MODE_RANK = { readonly: 0, standard: 1, 'full-auto': 2 };
 let permissionLifecycleEpoch = 0;
@@ -178,6 +179,7 @@ function clearPermissionGrantsForBoundary() {
         permissionState.clearAllPermissionStates();
     } catch (_) { /* permission module unavailable */ }
     try { permissionModeTokens.clear(); } catch (_) { /* ignore */ }
+    try { pendingPermissionConfirms.clear(); } catch (_) { /* ignore */ }
 }
 
 // Cancel every active Agent run when its window navigates away/reloads or its
@@ -189,7 +191,14 @@ function hookAgentWebContentsLifecycle() {
     try {
         app.on('web-contents-created', (event, contents) => {
             if (!contents || typeof contents.on !== 'function') return;
+            // The permission confirmation modal is its own isolated BrowserWindow;
+            // its did-finish-load / close must not reset the chat session's grants.
             const cancel = () => {
+                if (contents.__permissionConfirmDialog) return;
+                try {
+                    const currentUrl = typeof contents.getURL === 'function' ? contents.getURL() : '';
+                    if (currentUrl.includes('permission-confirm.html')) return;
+                } catch (_) {}
                 clearPermissionGrantsForBoundary();
                 try {
                     const { shutdownAgentRuns } = require('./agent/loop');
@@ -217,7 +226,7 @@ function setupIpcHandlers() {
     handleTrusted('resolve-local-path-info', (event, payload = {}) => {
         const raw = Array.isArray(payload?.paths) ? payload.paths.slice(0, 50) : [];
         const items = raw.map(entry => {
-            const clean = String(entry || '').replace(/[ -]/g, '').trim().slice(0, 1024);
+            const clean = String(entry || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 1024);
             const base = { input: entry, path: clean, exists: false, isDirectory: false, name: '', ext: '', size: 0 };
             if (!clean) return base;
             try {
@@ -1215,6 +1224,12 @@ function setupIpcHandlers() {
             if (require('./agent/external/backendRegistry').isExternalBackend(chat.backend)) {
                 return { ok: false, code: 'external_full_auto_unsupported', error: '外部引擎对话不支持全自动权限' };
             }
+            // Single-flight per (chatId, workspaceId, mode): concurrent UI/mirror triggers
+            // share ONE confirmation window and one result instead of stacking dialogs.
+            const confirmKey = chatId + '|' + workspaceId + '|' + mode;
+            const existingConfirm = pendingPermissionConfirms.get(confirmKey);
+            if (existingConfirm) return existingConfirm;
+            const runConfirm = (async () => {
             const sender = event?.sender || null;
             const senderFrame = event?.senderFrame || null;
             if (!isSenderAlive(sender, senderFrame)) {
@@ -1230,15 +1245,22 @@ function setupIpcHandlers() {
                     ...facts
                 ].join('\n');
                 const win = sender?.getOwnerBrowserWindow?.() || null;
-                const answer = await dialog.showMessageBox(win, {
+                const permissionConfirmDialog = require('./permissionConfirmDialog');
+                const answer = await permissionConfirmDialog.showStyledPermissionConfirm({
+                    parentWindow: win,
+                    options: {
                     type: 'warning',
                     title: isDanger ? '确认开启无沙箱全自动权限（danger-full-access）' : '确认开启全自动权限',
                     message: isDanger ? '确认开启无沙箱全自动权限？' : '确认开启全自动权限？',
                     detail,
+                    confirmLabel: isDanger ? '确认开启无沙箱' : '确认开启',
+                    cancelLabel: '取消',
+                    isDanger,
                     buttons: isDanger ? ['确认开启无沙箱', '取消'] : ['确认开启', '取消'],
                     defaultId: 1,
                     cancelId: 1,
                     noLink: true
+                    }
                 });
                 // PB-A2: if the window reloaded/navigated (or was destroyed) while
                 // the dialog was open, discard the stale confirmation.
@@ -1261,6 +1283,13 @@ function setupIpcHandlers() {
                 ok: true, mode, workspaceId, grantId, confirmedAt,
                 confirmationToken, requiresApply: true
             };
+            })();
+            pendingPermissionConfirms.set(confirmKey, runConfirm);
+            const cleanup = () => {
+                if (pendingPermissionConfirms.get(confirmKey) === runConfirm) pendingPermissionConfirms.delete(confirmKey);
+            };
+            runConfirm.then(cleanup, cleanup);
+            return runConfirm;
         } catch (error) {
             return { ok: false, code: 'error', error: error?.message || '授权确认失败' };
         }
@@ -1595,6 +1624,18 @@ function setupIpcHandlers() {
             return { ok: false, error: providerSchema.redactSecrets(err?.message || String(err), providers.map(p => p && p.apiKey)) };
         }
     });
+
+    const resolveRegisteredWorkspaceRoot = workspaceId => {
+        try {
+            const workspaces = require('./agent/workspaces');
+            const r = workspaces.resolveWorkspace(workspaceId || 'ws-default');
+            return r && r.workspace && r.workspace.path ? r.workspace.path : null;
+        } catch (_) { return null; }
+    };
+    require('./localTerminal').registerLocalTerminalIpc(handleTrusted, resolveRegisteredWorkspaceRoot);
+    require('./workspaceFiles').registerWorkspaceFilesIpc(
+        handleTrusted, resolveRegisteredWorkspaceRoot, require('electron').shell || null
+    );
 }
 
 module.exports = {

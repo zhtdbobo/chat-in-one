@@ -1180,6 +1180,93 @@ function syncQuickReasoningControls(chatOverride) {
         thinkingSetting.style.display = (reasoningInfo.hasEfforts || reasoningInfo.thinkingFormat === 'deepseek') ? '' : 'none';
     }
     if (thinkingInput) thinkingInput.checked = chat.enableThinking ?? (state.settings.enableThinking !== false);
+    if (typeof syncModelDropdownConfig === 'function') {
+        try { syncModelDropdownConfig(chat); } catch (_) {}
+    }
+}
+
+// Reasoning effort level-2 menu + single subagent switch inside model picker level-1 menu.
+function syncModelDropdownConfig(chatOverride) {
+    const chat = chatOverride || state.chats.find(c => c.id === state.currentChatId);
+    const list = document.getElementById('model-dd-effort-list');
+    const hint = document.getElementById('model-dd-effort-hint');
+    const valLabel = document.getElementById('mm-effort-value');
+    const curLabel = document.getElementById('mm-current-model-label');
+    const barSelected = document.querySelector('#model-searchable-select .selected-value');
+    if (curLabel && barSelected) curLabel.textContent = barSelected.textContent;
+    if (chat && list) {
+        const info = getConversationReasoningInfo(getConversationSettingsTargets(chat));
+        list.textContent = '';
+        const items = [];
+        if (info.hasEfforts) {
+            items.push({ value: '', text: info.defaultEffort ? '默认（' + info.defaultEffort + '）' : '默认' });
+            for (const key of Object.keys(info.efforts)) items.push({ value: key, text: key === 'off' ? 'off（关闭）' : key });
+            const cur = typeof getConversationReasoningEffort === 'function' ? (getConversationReasoningEffort(chat) || '') : '';
+            const curVal = cur && Object.prototype.hasOwnProperty.call(info.efforts, cur) ? cur : '';
+            if (valLabel) valLabel.textContent = (items.find(i => i.value === curVal) || items[0]).text;
+            if (hint) hint.textContent = '支持多级推理档位（按本模型记忆）';
+            renderEffortItems(items, curVal);
+        } else {
+            // 未声明多级推理档位的模型不发送 reasoning_effort，只安全映射为思考开/关
+            const thinkOn = (chat.enableThinking !== undefined ? chat.enableThinking : state.settings.enableThinking) !== false;
+            const curVal = thinkOn ? '__think_on__' : '__think_off__';
+            items.push({ value: '__think_on__', text: '开启思考' });
+            items.push({ value: '__think_off__', text: '关闭思考' });
+            if (valLabel) valLabel.textContent = thinkOn ? '开启思考' : '关闭思考';
+            if (hint) hint.textContent = '该模型仅支持开关思考，无多级档位';
+            renderEffortItems(items, curVal);
+        }
+    }
+    if (typeof syncSubagentQuickToggle === 'function') {
+        try { syncSubagentQuickToggle(); } catch (_) {}
+    }
+
+    function renderEffortItems(items, curVal) {
+        for (const item of items) {
+            const row = document.createElement('button');
+            row.type = 'button';
+            row.className = 'mm-sub-option' + (item.value === curVal ? ' selected' : '');
+            row.dataset.effortValue = item.value;
+            row.addEventListener('click', e => {
+                e.preventDefault();
+                e.stopPropagation();
+                handleModelDropdownEffortChange(item.value);
+            });
+            const check = document.createElement('span');
+            check.className = 'mm-sub-check';
+            check.textContent = item.value === curVal ? '✓' : '';
+            const text = document.createElement('span');
+            text.textContent = item.text;
+            row.append(check, text);
+            list.appendChild(row);
+        }
+    }
+}
+
+function handleModelDropdownEffortChange(value) {
+    const chat = state.chats.find(c => c.id === state.currentChatId);
+    if (!chat) return;
+    if (value === '__think_off__') {
+        chat.enableThinking = false;
+        delete chat.reasoningEffort;
+    } else if (value === '__think_on__') {
+        chat.enableThinking = true;
+        delete chat.reasoningEffort;
+    } else if (value) {
+        chat.reasoningEffort = value;
+    } else {
+        delete chat.reasoningEffort;
+    }
+    rememberConversationModelOverrides(chat);
+    saveChats();
+    // Sync bar controls and refresh level-1 value label + level-2 checkmarks.
+    syncConversationReasoningSelect(chat, getConversationSettingsTargets(chat));
+    const barEffort = document.getElementById('conversation-reasoning-effort');
+    if (barEffort) barEffort.value = chat.reasoningEffort || '';
+    const thinkInput = document.getElementById('conversation-enable-thinking');
+    if (thinkInput) thinkInput.checked = chat.enableThinking ?? (state.settings.enableThinking !== false);
+    syncModelDropdownConfig(chat);
+    if (typeof closeModelSelectMenu === 'function') closeModelSelectMenu();
 }
 
 function refreshOpenConversationModelSettings(chat) {

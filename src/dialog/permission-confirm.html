@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'self'; img-src 'self' data:">
+    <title>确认权限</title>
+    <style>
+        :root {
+            --bg: #ffffff;
+            --surface: #f8fafc;
+            --surface-hover: #f1f5f9;
+            --border: #e2e8f0;
+            --text: #0f172a;
+            --muted: #64748b;
+            --amber: #d97706;
+            --amber-bg: rgba(245, 158, 11, 0.12);
+            --primary: #3b82f6;
+            --primary-hover: #2563eb;
+        }
+        body.dark-theme {
+            --bg: #1e2027;
+            --surface: #262932;
+            --surface-hover: #2f323d;
+            --border: #353845;
+            --text: #f1f5f9;
+            --muted: #9ca3af;
+            --amber: #fbbf24;
+            --amber-bg: rgba(251, 191, 36, 0.14);
+            --primary: #3b82f6;
+            --primary-hover: #2563eb;
+        }
+        * { box-sizing: border-box; }
+        html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: "Inter", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; overflow: hidden; }
+        .wrap { display: flex; flex-direction: column; height: 100%; padding: 18px 24px 20px; }
+        .top { display: flex; align-items: flex-start; gap: 12px; }
+        .badge { width: 38px; height: 38px; border-radius: 10px; background: var(--amber-bg); color: var(--amber); display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 21px; font-weight: 700; }
+        .head-text { flex: 1; min-width: 0; padding-top: 2px; }
+        .title { font-size: 16px; font-weight: 600; line-height: 1.4; margin: 0; }
+        .subtitle { font-size: 12px; color: var(--muted); margin: 3px 0 0; }
+        .close-btn { border: none; background: transparent; color: var(--muted); font-size: 20px; width: 28px; height: 28px; border-radius: 6px; cursor: pointer; line-height: 1; flex-shrink: 0; }
+        .close-btn:hover { background: var(--surface-hover); color: var(--text); }
+        .meta { margin: 14px 0 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; display: flex; flex-direction: column; gap: 5px; }
+        .meta-row { display: flex; font-size: 12.5px; line-height: 1.45; gap: 10px; }
+        .meta-label { color: var(--muted); width: 46px; flex-shrink: 0; }
+        .meta-value { color: var(--text); word-break: break-all; user-select: text; font-family: "Inter", "Microsoft YaHei", system-ui, sans-serif; }
+        .meta-value.path { font-family: Consolas, "Courier New", monospace; font-size: 12px; }
+        .facts-title { font-size: 12px; color: var(--muted); margin: 0 0 6px; font-weight: 500; }
+        .facts { list-style: none; margin: 0; padding: 0 0 0 2px; display: flex; flex-direction: column; gap: 7px; overflow-y: auto; flex: 1; }
+        .facts li { position: relative; padding-left: 14px; font-size: 12.5px; line-height: 1.5; color: var(--text); user-select: text; }
+        .facts li::before { content: ""; position: absolute; left: 0; top: 7px; width: 5px; height: 5px; border-radius: 50%; background: var(--amber); }
+        .actions { display: flex; justify-content: flex-end; gap: 10px; padding-top: 16px; border-top: 1px solid var(--border); margin-top: 14px; }
+        .btn { height: 34px; padding: 0 16px; border-radius: 8px; font-size: 13px; font-weight: 500; cursor: pointer; border: 1px solid transparent; font-family: inherit; }
+        .btn-cancel { background: var(--bg); color: var(--text); border-color: var(--border); }
+        .btn-cancel:hover { background: var(--surface-hover); }
+        .btn-confirm { background: var(--primary); color: #fff; }
+        .btn-confirm:hover { background: var(--primary-hover); }
+        .btn-confirm.danger { background: #dc2626; }
+        .btn-confirm.danger:hover { background: #b91c1c; }
+        .btn:disabled { opacity: 0.6; cursor: default; }
+        .btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+    </style>
+</head>
+<body>
+    <div class="wrap">
+        <div class="top">
+            <div class="badge" aria-hidden="true">!</div>
+            <div class="head-text">
+                <h2 class="title" id="title">确认开启权限</h2>
+                <p class="subtitle" id="subtitle"></p>
+            </div>
+            <button type="button" class="close-btn" id="close-btn" title="关闭 (Esc)" aria-label="取消并关闭">×</button>
+        </div>
+        <div class="meta" id="meta"></div>
+        <p class="facts-title">开启前请确认以下事项</p>
+        <ul class="facts" id="facts"></ul>
+        <div class="actions">
+            <button type="button" class="btn btn-cancel" id="cancel-btn">取消</button>
+            <button type="button" class="btn btn-confirm" id="confirm-btn">确认开启</button>
+        </div>
+    </div>
+    <script src="permission-confirm.js"></script>
+</body>
+</html>

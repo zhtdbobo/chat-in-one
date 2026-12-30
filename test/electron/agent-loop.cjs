@@ -2975,26 +2975,26 @@ async function runMainPhase() {
             assert.equal(afterReadonly.perm, 'readonly', '下拉选只读后 chat.permissionMode 应为 readonly');
             assert.equal(afterReadonly.get, 'readonly', 'Agent.getPermissionMode 应读 readonly');
             assert.equal(afterReadonly.field, 'readonly', 'Agent 请求字段应带 readonly');
-            const modalState = await exec(`(() => {
-                const s = document.getElementById('agent-permission-mode'); s.value = 'full-auto'; s.dispatchEvent(new Event('change', { bubbles: true }));
-                return { modal: !document.getElementById('agent-full-auto-modal').hidden, perm: state.chats[0].permissionMode };
-            })()`);
-            assert.equal(modalState.modal, true, '选 full-auto 应先弹二次确认弹窗');
-            assert.equal(modalState.perm, 'readonly', '确认前不应改变权限档');
-            await exec(`document.getElementById('agent-full-auto-confirm').click()`);
+            await exec(`(() => { const s = document.getElementById('agent-permission-mode'); s.value = 'full-auto'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+            const faDeadline = Date.now() + 5000;
+            while (Date.now() < faDeadline) {
+                const granted = await exec(`!!(state.chats[0] && state.chats[0].permissionMode === 'full-auto')`);
+                if (granted) break;
+                await new Promise(r => setTimeout(r, 50));
+            }
             const fullState = await exec(`(() => {
                 const chat = state.chats[0]; const provider = state.settings.providers.find(p => p.id === 'agent-e2e');
                 const b = document.getElementById('agent-full-auto-banner');
-                return { perm: chat.permissionMode, bannerHidden: b.hidden, bannerText: b.textContent, field: Agent.buildRequestFields(chat, provider, 'agent-model').permissionMode };
+                return { modalHidden: document.getElementById('agent-full-auto-modal').hidden, perm: chat.permissionMode, bannerHidden: b.hidden, bannerText: b.textContent, field: Agent.buildRequestFields(chat, provider, 'agent-model').permissionMode };
             })()`);
+            assert.equal(fullState.modalHidden, true, '不再额外弹页内确认弹窗');
             assert.equal(fullState.perm, 'full-auto', '确认后 chat.permissionMode 应为 full-auto');
-            assert.equal(fullState.bannerHidden, false, 'full-auto 应显示常驻警示条');
-            assert.ok(fullState.bannerText.includes('全自动'), '警示条文案应含全自动');
+            assert.equal(fullState.bannerHidden, true, '开启全自动后不再显示常驻黄色警示条');
             assert.equal(fullState.field, 'full-auto', 'Agent 请求字段应带 full-auto');
-            await exec(`document.getElementById('agent-full-auto-banner-revert').click()`);
+            await exec(`(() => { const s = document.getElementById('agent-permission-mode'); s.value = 'standard'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
             const reverted = await exec(`(() => ({ perm: state.chats[0].permissionMode, bannerHidden: document.getElementById('agent-full-auto-banner').hidden }))()`);
             assert.equal(reverted.perm, 'standard', '点切回标准应立即生效');
-            assert.equal(reverted.bannerHidden, true, '切回标准后警示条应隐藏');
+            assert.equal(reverted.bannerHidden, true, '切回标准后警示条保持隐藏');
 
             const noWs = await exec(`(() => {
                 state.chats = []; createNewChat(); const chat = state.chats[0]; chat.model = 'agent-e2e|agent-model'; chat.mode = 'agent';
@@ -3376,9 +3376,6 @@ async function runMainPhase() {
                 if (!select) return { error: '缺少 #agent-permission-mode' };
                 select.value = 'full-auto';
                 select.dispatchEvent(new Event('change', { bubbles: true }));
-                const modal = document.getElementById('agent-full-auto-modal');
-                if (!modal || modal.hidden) return { error: 'full-auto 二次确认弹窗未出现' };
-                document.getElementById('agent-full-auto-confirm').click();
                 return { chatId: chat.id };
             })()`);
             assert.ok(prep && !prep.error, '准备 full-auto 授权失败: ' + JSON.stringify(prep));

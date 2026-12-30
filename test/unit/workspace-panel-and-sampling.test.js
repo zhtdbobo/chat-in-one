@@ -191,7 +191,7 @@ describe('right sidebar pure aggregators & DOM placement', () => {
         expect(modelIdx).toBeGreaterThan(-1);
         expect(effortIdx).toBeGreaterThan(modelIdx);
         expect(effortIdx).toBeLessThan(modalIdx);
-        for (const id of ['right-sidebar', 'rs-workspace-section', 'rs-git-section', 'rs-todo-json', 'rs-fg-tasks', 'rs-bg-tasks', 'subagent-quick-toggle']) {
+        for (const id of ['right-sidebar', 'rs-files-section', 'rs-git-section', 'rs-todo-json', 'rs-terminal-section', 'rs-subagents-section', 'subagent-quick-toggle']) {
             expect(html).toContain('id="' + id + '"');
         }
         expect(html.indexOf('id="subagent-quick-toggle"')).toBeGreaterThan(html.indexOf('id="right-sidebar"'));

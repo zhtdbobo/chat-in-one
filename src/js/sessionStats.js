@@ -33,6 +33,7 @@
         let completionTokens = 0;
         let totalTokens = 0;
         let promptTokens = 0;
+        let stepPromptSum = 0;
         let cacheHitTokens = 0;
         let cachePromptTokens = 0;
         let stepCompletionSum = 0;
@@ -43,6 +44,7 @@
             modelDurationMs += num(step.modelDurationMs);
             const usage = step.usage && typeof step.usage === 'object' ? step.usage : null;
             if (usage) {
+                stepPromptSum += num(usage.prompt_tokens ?? usage.input_tokens);
                 stepCompletionSum += num(usage.completion_tokens ?? usage.output_tokens);
                 const st = num(usage.total_tokens);
                 stepTotalSum += st || (num(usage.prompt_tokens) + num(usage.completion_tokens));
@@ -69,11 +71,12 @@
 
         if (usageTotal) {
             completionTokens = num(usageTotal.completion_tokens ?? usageTotal.output_tokens);
-            promptTokens = num(usageTotal.prompt_tokens ?? usageTotal.input_tokens);
+            promptTokens = num(usageTotal.prompt_tokens ?? usageTotal.input_tokens) || stepPromptSum || Math.max(0, num(usageTotal.total_tokens) - completionTokens);
             totalTokens = num(usageTotal.total_tokens) || (promptTokens + completionTokens);
         } else {
             completionTokens = stepCompletionSum;
             totalTokens = stepTotalSum;
+            promptTokens = stepPromptSum || Math.max(0, stepTotalSum - stepCompletionSum);
         }
 
         if (ttftCount === 0 && options.firstTokenLatency != null && Number.isFinite(Number(options.firstTokenLatency))) {
@@ -92,6 +95,7 @@
             ttftSumMs: Math.round(ttftSum),
             ttftCount,
             completionTokens: Math.round(completionTokens),
+            promptTokens: Math.round(promptTokens),
             totalTokens: Math.round(totalTokens),
             cacheHitTokens: Math.round(cacheHitTokens),
             cachePromptTokens: Math.round(cachePromptTokens),
@@ -123,6 +127,7 @@
         let ttftSumMs = 0;
         let ttftCount = 0;
         let completionTokens = 0;
+        let promptTokens = 0;
         let totalTokens = 0;
         let cacheHitTokens = 0;
         let cachePromptTokens = 0;
@@ -144,6 +149,7 @@
             ttftSumMs += num(st.ttftSumMs);
             ttftCount += num(st.ttftCount);
             completionTokens += num(st.completionTokens);
+            promptTokens += st.promptTokens != null ? num(st.promptTokens) : Math.max(0, num(st.totalTokens) - num(st.completionTokens));
             totalTokens += num(st.totalTokens);
             cacheHitTokens += num(st.cacheHitTokens);
             cachePromptTokens += num(st.cachePromptTokens);
@@ -171,7 +177,10 @@
             toolDurationMs: Math.round(toolDurationMs),
             ttftAvgMs, tps,
             completionTokens: Math.round(completionTokens),
+            promptTokens: Math.round(promptTokens),
             totalTokens: Math.round(totalTokens),
+            cacheHitTokens: Math.round(cacheHitTokens),
+            cachePromptTokens: Math.round(cachePromptTokens),
             cacheHitRate,
             contextPercent,
             subagentCount
@@ -229,8 +238,26 @@
             : (enabled
                 ? '子智能体已开启：同时最多 ' + (sub.maxConcurrent || 2) + ' 个、单次任务累计最多 ' + (sub.maxSubagentsPerRun || 4) + ' 个（点击关闭；数量在 设置 → 子智能体 修改）'
                 : '开启内置子智能体，让模型可以把子任务委派给子 Agent（点击开启；数量在 设置 → 子智能体 修改）');
+        const check = document.getElementById('model-dd-subagent-check');
+        if (check) { check.checked = enabled; check.disabled = isExternal; }
+        const st = document.getElementById('model-dd-subagent-state');
+        if (st) st.textContent = enabled ? '开' : '关';
+        const meta = document.getElementById('model-dd-subagent-meta');
+        if (meta) meta.textContent = isExternal ? '外部引擎不支持子智能体'
+            : (enabled
+                ? '并发 ≤' + (sub.maxConcurrent || 2) + ' · 单次 ≤' + (sub.maxSubagentsPerRun || 4) + ' · 创建需确认'
+                : '开启后模型可申请委派（需确认）');
+        const barBtn = document.getElementById('subagent-bar-toggle');
+        if (barBtn) {
+            barBtn.disabled = isExternal;
+            barBtn.classList.toggle('active', enabled);
+            barBtn.dataset.enabled = enabled ? 'true' : 'false';
+            barBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+            barBtn.title = isExternal ? '外部引擎模式下由外部引擎自行管理子任务' : btn.title;
+        }
     }
 
+    let lastLiveContextPercent = null;
     function updateSessionStatsBar(liveContextPercent) {
         if (typeof document === 'undefined') return null;
         const bar = document.getElementById('session-stats-bar');
@@ -255,6 +282,9 @@
         let contextPct = null;
         if (liveContextPercent != null && Number.isFinite(Number(liveContextPercent))) {
             contextPct = Math.max(0, Math.min(100, Math.round(Number(liveContextPercent))));
+            lastLiveContextPercent = contextPct;
+        } else if (lastLiveContextPercent != null) {
+            contextPct = lastLiveContextPercent;
         } else if (agg.contextPercent != null) {
             contextPct = agg.contextPercent;
         } else if (typeof getCurrentContextUsageEstimate === 'function') {
@@ -280,11 +310,52 @@
         setText('ss-pop-tool-time', formatDurationZh(agg.toolDurationMs));
         setText('ss-pop-ttft', agg.ttftAvgMs != null ? (agg.ttftAvgMs / 1000).toFixed(1) + '秒' : '--');
         setText('ss-pop-tps', formatTps(agg.tps));
-        setText('ss-pop-tokens', agg.totalTokens > 0
-            ? formatTokenCompact(agg.totalTokens) + ' tok（输出 ' + formatTokenCompact(agg.completionTokens) + '）'
-            : '0 tok');
+        const exactTok = n => Math.round(Math.max(0, Number(n) || 0)).toLocaleString('en-US') + ' tok';
+        setText('ss-pop-tokens', exactTok(agg.totalTokens));
         setText('ss-pop-cache', agg.cacheHitRate != null ? agg.cacheHitRate + '%' : '--');
-        setText('ss-pop-context', contextPct != null ? contextPct + '%' : '--');
+        setText('ss-pop-uncached', exactTok(Math.max(0, agg.promptTokens - agg.cacheHitTokens)));
+        setText('ss-pop-cache-read', (agg.cacheHitRate == null && agg.cacheHitTokens === 0) ? '--' : exactTok(agg.cacheHitTokens));
+        setText('ss-pop-output', exactTok(agg.completionTokens));
+
+        // Context breakdown (system prompt / tool definitions / messages), like reference meter popover.
+        let ctxEst = null;
+        try {
+            if (typeof getCurrentContextUsageEstimate === 'function') ctxEst = getCurrentContextUsageEstimate({ includeDraftInput: false });
+        } catch (_) { ctxEst = null; }
+        const sysTok = ctxEst ? Math.round(Number(ctxEst.promptTokens) || 0) : 0;
+        let toolTok = 0;
+        try {
+            const reqs = (typeof state !== 'undefined' && state.activeRequests) || {};
+            for (const r of Object.values(reqs)) {
+                if (r && chat && r.chatId === chat.id && r.agentState && r.agentState.contextBudget && Number(r.agentState.contextBudget.toolSchemaTokens) > 0) {
+                    toolTok = Math.round(Number(r.agentState.contextBudget.toolSchemaTokens));
+                }
+            }
+            if (!toolTok && chat && Array.isArray(chat.messages)) {
+                for (let i = chat.messages.length - 1; i >= 0; i--) {
+                    const cb = chat.messages[i] && chat.messages[i].agent && chat.messages[i].agent.contextBudget;
+                    if (cb && Number(cb.toolSchemaTokens) > 0) { toolTok = Math.round(Number(cb.toolSchemaTokens)); break; }
+                }
+            }
+        } catch (_) {}
+        const msgTok = ctxEst
+            ? Math.round(Math.max(0, Number(ctxEst.msgTokens != null ? ctxEst.msgTokens : (Number(ctxEst.estimatedInput) - sysTok)) || 0))
+            : 0;
+        const ctxLimit = ctxEst && Number(ctxEst.contextLimit) > 0 ? Math.round(Number(ctxEst.contextLimit)) : 0;
+        const usedTok = sysTok + toolTok + msgTok;
+        setText('ss-pop-context', contextPct != null ? '上下文已用 ' + contextPct + '%' : '上下文占用');
+        setText('ss-ctx-frac', ctxLimit > 0
+            ? ('~' + formatTokenCompact(usedTok) + ' / ' + formatTokenCompact(ctxLimit))
+            : (contextPct != null ? (contextPct + '%') : '--'));
+        const scale = ctxLimit > 0 && usedTok > 0 ? Math.min(1, ctxLimit / Math.max(1, usedTok)) / ctxLimit * 100 : 0;
+        const rawW = [sysTok, toolTok, msgTok].map(v => (v > 0 && scale > 0 ? Math.max(1.5, v * scale) : 0));
+        const wSum = rawW.reduce((a, b) => a + b, 0);
+        const widths = rawW.map(w => (wSum > 100 ? (w / wSum * 100) : w).toFixed(2) + '%');
+        const segIds = ['ss-ctx-seg-sys', 'ss-ctx-seg-tool', 'ss-ctx-seg-msg'];
+        segIds.forEach((id, i) => { const el = document.getElementById(id); if (el) el.style.width = widths[i]; });
+        setText('ss-ctx-sys', sysTok > 0 ? '~' + formatTokenCompact(sysTok) : '--');
+        setText('ss-ctx-tool', toolTok > 0 ? '~' + formatTokenCompact(toolTok) : '--');
+        setText('ss-ctx-msg', msgTok > 0 ? '~' + formatTokenCompact(msgTok) : '--');
         const saRow = document.getElementById('ss-pop-subagents-row');
         if (saRow) {
             saRow.hidden = agg.subagentCount === 0;
@@ -294,13 +365,31 @@
         return agg;
     }
 
-    function setStatsPopoverOpen(open) {
-        const pop = document.getElementById('session-stats-popover');
+    const STATS_PANEL_IDS = {
+        speed: 'session-stats-popover',
+        token: 'session-stats-popover-token',
+        context: 'session-stats-popover-context'
+    };
+    let activeStatsPanel = null;
+
+    function setStatsPopoverOpen(open, panel) {
         const bar = document.getElementById('session-stats-bar');
-        if (!pop || !bar) return;
+        const panelKey = STATS_PANEL_IDS[panel] ? panel : 'speed';
+        Object.keys(STATS_PANEL_IDS).forEach(key => {
+            const node = document.getElementById(STATS_PANEL_IDS[key]);
+            if (node) node.hidden = !(open && key === panelKey);
+        });
+        activeStatsPanel = open ? panelKey : null;
         if (open) updateSessionStatsBar();
-        pop.hidden = !open;
-        bar.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (bar) bar.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (typeof document !== 'undefined') {
+            const zones = document.querySelectorAll('.ss-zone[data-ss-panel]');
+            zones.forEach(z => {
+                const isActive = !!(open && z.dataset.ssPanel === panelKey);
+                z.classList.toggle('active', isActive);
+                z.setAttribute('aria-expanded', isActive ? 'true' : 'false');
+            });
+        }
     }
 
     async function toggleSubagentQuickEnabled() {
@@ -347,17 +436,13 @@
         const bar = document.getElementById('session-stats-bar');
         if (bar && !bar.dataset.bound) {
             bar.dataset.bound = '1';
-            bar.addEventListener('click', e => {
-                e.stopPropagation();
-                const pop = document.getElementById('session-stats-popover');
-                setStatsPopoverOpen(!!(pop && pop.hidden));
-            });
-            bar.addEventListener('keydown', e => {
-                if (e.key === 'Enter' || e.key === ' ') {
+            bar.querySelectorAll('.ss-zone[data-ss-panel]').forEach(zone => {
+                zone.addEventListener('click', e => {
                     e.preventDefault();
-                    const pop = document.getElementById('session-stats-popover');
-                    setStatsPopoverOpen(!!(pop && pop.hidden));
-                }
+                    e.stopPropagation();
+                    const p = zone.dataset.ssPanel || 'speed';
+                    setStatsPopoverOpen(!(activeStatsPanel === p), p);
+                });
             });
             document.addEventListener('click', e => {
                 const wrap = document.getElementById('session-stats-wrapper');
@@ -375,6 +460,7 @@
                 void toggleSubagentQuickEnabled();
             });
         }
+
         updateSessionStatsBar();
     }
 
@@ -393,6 +479,7 @@
     root.SessionStats = api;
     root.updateSessionStatsBar = updateSessionStatsBar;
     root.syncSubagentQuickToggle = syncSubagentQuickToggle;
+    root.toggleSubagentQuickEnabled = toggleSubagentQuickEnabled;
 
     if (typeof document !== 'undefined') {
         if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initSessionStatsBar);
