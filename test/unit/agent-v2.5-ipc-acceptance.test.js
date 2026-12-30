@@ -128,8 +128,8 @@ describe('v2.5 独立验收 IPC：设置投影与白名单', () => {
         const exposed = getSettings(trustedEvent());
         expect(exposed.agent.skills).toEqual({ enabled: true, disabled: [] });
         expect(exposed.agent.subagents).toEqual({
-            enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12,
-            subagentToolCallBudget: 60, maxSubagentsPerRun: 4
+            enabled: false, maxConcurrent: 8, maxDepth: 1, subagentMaxSteps: 12,
+            subagentToolCallBudget: 60, maxSubagentsPerRun: 8
         });
 
         const saved = savePatch(payload => {
@@ -139,7 +139,7 @@ describe('v2.5 独立验收 IPC：设置投影与白名单', () => {
         expect(saved === true || (saved && saved.ok === true)).toBe(true);
         let stored = getStore().get('settings');
         expect(stored.agent.skills).toEqual({ enabled: false, disabled: ['review', 'ok-skill'] });
-        expect(stored.agent.subagents.maxSubagentsPerRun).toBe(8);
+        expect(stored.agent.subagents.maxSubagentsPerRun).toBe(32);
 
         savePatch(payload => { payload.agent.subagents = { ...payload.agent.subagents, maxSubagentsPerRun: 0 }; });
         expect(getStore().get('settings').agent.subagents.maxSubagentsPerRun).toBe(1);
@@ -158,11 +158,12 @@ describe('v2.5 独立验收 IPC：设置投影与白名单', () => {
         expect(stored.skills.some(item => item.id === 'all-in-one')).toBe(true);
     });
 
-    test('AC-18/AC-23 默认值与归一化：缺字段默认 4 / skills 默认开启 / 旧搭子列表原样保留 / 导出 schemaVersion 仍 2', () => {
-        expect(DEFAULT_AGENT_SETTINGS.subagents.maxSubagentsPerRun).toBe(4);
+    test('AC-18/AC-23 默认值与归一化：缺字段默认 8（DSH 对齐）/ skills 默认开启 / 旧搭子列表原样保留 / 导出 schemaVersion 仍 2', () => {
+        expect(DEFAULT_AGENT_SETTINGS.subagents.maxSubagentsPerRun).toBe(8);
+        expect(DEFAULT_AGENT_SETTINGS.subagents.maxConcurrent).toBe(8);
         expect(DEFAULT_AGENT_SETTINGS.skills).toEqual({ enabled: true, disabled: [] });
-        expect(normalizeSubagentSettings({}).maxSubagentsPerRun).toBe(4);
-        expect(normalizeSubagentSettings({ maxSubagentsPerRun: 99 }).maxSubagentsPerRun).toBe(8);
+        expect(normalizeSubagentSettings({}).maxSubagentsPerRun).toBe(8);
+        expect(normalizeSubagentSettings({ maxSubagentsPerRun: 99 }).maxSubagentsPerRun).toBe(32);
         expect(normalizeSubagentSettings({ maxSubagentsPerRun: 0 }).maxSubagentsPerRun).toBe(1);
         expect(normalizeSubagentSettings({ maxSubagentsPerRun: 6 }).maxSubagentsPerRun).toBe(6);
         expect(normalizeSkillsSettings(undefined)).toEqual({ enabled: true, disabled: [] });

@@ -360,11 +360,52 @@ async function executeCommand(args, ctx, prepared) {
             };
         }
     }
+    // Pre-check standing workspace ACL grant/label on Windows so an ACL label
+    // permission denial never crashes the whole run as a fatal runner_error.
+    let directFallback = false;
+    let fallbackReason = '';
+    if (process.platform === 'win32' && sandboxPolicy.mode === 'workspace-write') {
+        const prep = await sandbox.prepareWorkspaceAccess(sandboxPolicy, { signal }).catch(() => null);
+        const fallbackEnabled = (() => {
+            try { return require('../../store').getStore()?.get('sandboxLabelFallbackFullAuto') === true; } catch (_) { return false; }
+        })();
+        const allowFallback = fallbackEnabled && (ctx.permissionMode || '') === 'full-auto';
+        if (prep && prep.ok && !prep.daclOk) {
+            if (allowFallback) { directFallback = true; fallbackReason = 'dacl_permission_denied'; }
+            else {
+                return {
+                    ok: false, exitCode: null, stdout: '', stderr: '', timedOut: false, cancelled: false,
+                    truncated: false, durationMs: Date.now() - startedAt,
+                    sandbox: { mode: sandboxPolicy.mode, enforcement: 'partial', backend: 'windows-acl', labelApplied: false },
+                    error: {
+                        code: 'sandbox_acl_denied',
+                        message: '沙箱无法写入该工作区目录的访问权限 ACL（命令未执行）。原因通常是目录位于 D:\\Program 等由管理员创建的目录、当前用户只有“修改”而没有“完全控制”权限。可选择：① 右键以管理员身份运行 LightPilot；② 给当前用户该文件夹“完全控制”权限；③ 换到用户目录下的工作区；④ 在设置→常规设置开启「完全权限沙箱回退」后再试。'
+                    }
+                };
+            }
+        } else if (prep && prep.ok && prep.labelApplied === false && allowFallback) {
+            directFallback = true;
+            fallbackReason = 'label_permission_denied';
+        }
+        // When labelApplied === false and fallback is not enabled, still run via
+        // normal confined path: the helper tolerates label absence (non-fatal),
+        // restricted token stays in effect, reads/network work normally.
+    }
+
     let confined;
     try {
-        confined = await sandbox.confine([shell.executable, ...shell.buildArgs(args.command)], sandboxPolicy, {
-            signal, cwd: fresh.absolute, verbatimArguments: true
-        });
+        if (directFallback) {
+            confined = {
+                argv: [shell.executable, ...shell.buildArgs(args.command)],
+                enforcement: 'none', backend: 'fallback-direct',
+                denialSignatures: [], runnerFailureRules: [],
+                unenforced: ['network', 'read', 'write']
+            };
+        } else {
+            confined = await sandbox.confine([shell.executable, ...shell.buildArgs(args.command)], sandboxPolicy, {
+                signal, cwd: fresh.absolute, verbatimArguments: true
+            });
+        }
     } catch (error) {
         if (error?.name === 'AbortError' || signal?.aborted) throw abortError();
         return {
@@ -377,7 +418,8 @@ async function executeCommand(args, ctx, prepared) {
         mode: sandboxPolicy.mode,
         enforcement: confined.enforcement,
         backend: confined.backend,
-        unenforced: Array.isArray(confined.unenforced) ? confined.unenforced.slice() : []
+        unenforced: Array.isArray(confined.unenforced) ? confined.unenforced.slice() : [],
+        ...(directFallback ? { unconfinedFallback: true, fallbackReason } : {})
     };
     const spawnExecutable = confined.argv[0];
     const spawnArgs = confined.argv.slice(1);
@@ -445,7 +487,8 @@ async function executeCommand(args, ctx, prepared) {
             timedOut,
             truncated,
             durationMs,
-            sandbox: sandboxInfo
+            sandbox: sandboxInfo,
+            ...(directFallback ? { sandboxFallback: true, sandboxFallbackNotice: '本次命令因目录安全权限/标签受限且已开启完全权限沙箱回退，直接在本机当前用户环境执行（未走命令沙箱隔离）。' } : {})
         };
         if (cancelled || signal?.aborted) {
             return { ...base, ok: false, cancelled: true, error: { code: 'cancelled', message: '命令已取消，进程树已终止' } };

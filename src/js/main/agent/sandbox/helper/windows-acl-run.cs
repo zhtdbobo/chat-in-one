@@ -382,16 +382,18 @@ internal static class WindowsAclRun
         return entry;
     }
 
-    static void ApplyDaclAndLabel(string path, EXPLICIT_ACCESS_W[] entries, IntPtr oldDacl, IntPtr labelAcl, bool setLabel)
+    // DACL and mandatory integrity label are written separately: a non-elevated
+    // user can have WRITE_DAC (via owner right) without WRITE_OWNER / label rights
+    // (e.g. folders under D:\Program with Authenticated Users Modify). Label write
+    // failures return their Win32 status code instead of crashing the helper.
+    static uint ApplyDaclOnly(string path, EXPLICIT_ACCESS_W[] entries, IntPtr oldDacl)
     {
         IntPtr newDacl;
         uint mergeResult = SetEntriesInAclW((uint)entries.Length, entries, oldDacl, out newDacl);
         if (mergeResult != 0) throw new Exception("SetEntriesInAclW(" + path + ") failed (" + FormatWin32((int)mergeResult) + ")");
         try
         {
-            uint info = DACL_SECURITY_INFORMATION | (setLabel ? LABEL_SECURITY_INFORMATION : 0);
-            uint applyResult = SetNamedSecurityInfoW(path, SE_FILE_OBJECT, info, IntPtr.Zero, IntPtr.Zero, newDacl, setLabel ? labelAcl : IntPtr.Zero);
-            if (applyResult != 0) throw new Exception("SetNamedSecurityInfoW(" + path + ") failed (" + FormatWin32((int)applyResult) + ")");
+            return SetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, IntPtr.Zero, IntPtr.Zero, newDacl, IntPtr.Zero);
         }
         finally
         {
@@ -399,30 +401,39 @@ internal static class WindowsAclRun
         }
     }
 
-    static void GrantWrite(string path, IntPtr sid, IntPtr lowLabelSid, IntPtr worldSid)
+    static uint ApplyLabelOnly(string path, IntPtr labelAcl)
+    {
+        return SetNamedSecurityInfoW(path, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, labelAcl);
+    }
+
+    // Returns true when Low integrity label is present/applied; false when label
+    // could not be set (typically Win32 5 / 1314 on non-Full-Control folders).
+    // DACL grant + deny ACEs still apply (or throw for genuine DACL failure).
+    static bool GrantWrite(string path, IntPtr sid, IntPtr lowLabelSid, IntPtr worldSid)
     {
         if (!Directory.Exists(path)) throw new Exception("writable root is not an existing directory: " + path);
         SecuritySnapshot snap = ReadSecurity(path);
         try
         {
-            if (HasAce(snap.Dacl, ACE_TYPE_ALLOW, SUB_CONTAINERS_AND_OBJECTS_INHERIT, GRANT_MASK, sid)
-                && HasAce(snap.Dacl, ACE_TYPE_DENY, CONTAINER_INHERIT_ACE, FILE_DELETE_CHILD, worldSid)
-                && HasAce(snap.LabelAcl, ACE_TYPE_MANDATORY_LABEL, SUB_CONTAINERS_AND_OBJECTS_INHERIT, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP, lowLabelSid))
-            {
-                return; // idempotent: exact ACE + deny + Low label already stand
-            }
-            IntPtr labelAcl = BuildLowLabelAcl(lowLabelSid);
-            try
+            bool hasGrant = HasAce(snap.Dacl, ACE_TYPE_ALLOW, SUB_CONTAINERS_AND_OBJECTS_INHERIT, GRANT_MASK, sid);
+            bool hasDeny = HasAce(snap.Dacl, ACE_TYPE_DENY, CONTAINER_INHERIT_ACE, FILE_DELETE_CHILD, worldSid);
+            bool hasLabel = HasAce(snap.LabelAcl, ACE_TYPE_MANDATORY_LABEL, SUB_CONTAINERS_AND_OBJECTS_INHERIT, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP, lowLabelSid);
+            if (!hasGrant || !hasDeny)
             {
                 EXPLICIT_ACCESS_W[] entries = new EXPLICIT_ACCESS_W[2];
                 entries[0] = MakeEntry(worldSid, DENY_ACCESS, FILE_DELETE_CHILD, CONTAINER_INHERIT_ACE);
                 entries[1] = MakeEntry(sid, GRANT_ACCESS, GRANT_MASK, SUB_CONTAINERS_AND_OBJECTS_INHERIT);
-                ApplyDaclAndLabel(path, entries, snap.Dacl, labelAcl, true);
+                uint daclCode = ApplyDaclOnly(path, entries, snap.Dacl);
+                if (daclCode != 0) throw new Exception("SetNamedSecurityInfoW(" + path + ") failed (" + FormatWin32((int)daclCode) + ")");
             }
-            finally
+            if (hasLabel) return true;
+            IntPtr labelAcl = BuildLowLabelAcl(lowLabelSid);
+            try
             {
-                Marshal.FreeHGlobal(labelAcl);
+                uint labelCode = ApplyLabelOnly(path, labelAcl);
+                return labelCode == 0;
             }
+            finally { Marshal.FreeHGlobal(labelAcl); }
         }
         finally
         {
@@ -439,7 +450,9 @@ internal static class WindowsAclRun
             bool keepLabel = HasForeignGrant(snap.Dacl, sid);
             EXPLICIT_ACCESS_W[] entries = new EXPLICIT_ACCESS_W[1];
             entries[0] = MakeEntry(sid, REVOKE_ACCESS, 0, SUB_CONTAINERS_AND_OBJECTS_INHERIT);
-            ApplyDaclAndLabel(path, entries, snap.Dacl, IntPtr.Zero, !keepLabel);
+            uint daclCode = ApplyDaclOnly(path, entries, snap.Dacl);
+            if (daclCode != 0) throw new Exception("SetNamedSecurityInfoW(" + path + ") failed (" + FormatWin32((int)daclCode) + ")");
+            if (!keepLabel) ApplyLabelOnly(path, IntPtr.Zero); // best-effort label cleanup
             return true;
         }
         finally
@@ -675,6 +688,8 @@ internal static class WindowsAclRun
         public List<string> ExtraRoots = new List<string>();
         public bool Check;
         public bool Cleanup;
+        public bool PrepareOnly;
+        public string StatusFile = "";
     }
 
     static Options ParseArgs(string[] args)
@@ -686,6 +701,7 @@ internal static class WindowsAclRun
             string token = args[i];
             if (token == "--check") { o.Check = true; i++; continue; }
             if (token == "--cleanup") { o.Cleanup = true; i++; continue; }
+            if (token == "--prepare-only") { o.PrepareOnly = true; i++; continue; }
             if (i + 1 >= args.Length) throw new Exception("missing value after " + token);
             string value = args[i + 1];
             switch (token)
@@ -699,6 +715,7 @@ internal static class WindowsAclRun
                 case "--application-base64": o.Application = DecodeUtf8(value); break;
                 case "--command-line-base64": o.CommandLine = DecodeUtf16(value); break;
                 case "--cwd-base64": o.Cwd = DecodeUtf8(value); break;
+                case "--status-file-base64": o.StatusFile = DecodeUtf8(value); break;
                 default: throw new Exception("unknown argument: " + token);
             }
             i += 2;
@@ -739,6 +756,39 @@ internal static class WindowsAclRun
         {
             FreeSnapshot(snap);
         }
+    }
+
+    // --prepare-only: grant standing workspace ACLs and report whether Low label
+    // could be set, WITHOUT spawning the command and WITHOUT crashing on Win32 5
+    // label denials. Used by JS to decide confined vs fallback before executing.
+    static int DoPrepare(Options o)
+    {
+        RequireDirectory("--workspace", o.Workspace);
+        if (String.IsNullOrEmpty(o.WorkspaceSid)) throw new Exception("missing --workspace-sid");
+        IntPtr workspaceSid = SidFromString(o.WorkspaceSid);
+        IntPtr lowLabelSid = SidFromString("S-1-16-4096");
+        IntPtr worldSid = SidFromString("S-1-1-0");
+        bool daclOk = true;
+        bool labelOk = true;
+        List<string> roots = new List<string>();
+        roots.Add(o.Workspace);
+        roots.AddRange(o.ExtraRoots);
+        for (int i = 0; i < roots.Count; i++)
+        {
+            if (!Directory.Exists(roots[i])) continue;
+            try
+            {
+                if (!GrantWrite(roots[i], workspaceSid, lowLabelSid, worldSid)) labelOk = false;
+            }
+            catch (Exception)
+            {
+                daclOk = false;
+            }
+        }
+        string json = "{\"daclOk\":" + (daclOk ? "true" : "false") + ",\"labelApplied\":" + (labelOk ? "true" : "false") + "}";
+        if (!String.IsNullOrEmpty(o.StatusFile)) File.WriteAllBytes(o.StatusFile, System.Text.Encoding.UTF8.GetBytes(json));
+        Console.Out.WriteLine("prepare=1");
+        return 0;
     }
 
     static int DoCleanup(Options o)
@@ -849,6 +899,7 @@ internal static class WindowsAclRun
         try
         {
             Options o = ParseArgs(args);
+            if (o.PrepareOnly) return DoPrepare(o);
             if (o.Check) return DoCheck(o);
             if (o.Cleanup) return DoCleanup(o);
             SetConsoleCtrlHandler(IntPtr.Zero, true);

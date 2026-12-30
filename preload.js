@@ -99,6 +99,27 @@ contextBridge.exposeInMainWorld('api', {
     setExternalEngineEnabled: (payload) => ipcRenderer.invoke('set-external-engine-enabled', payload || {}),
     testExternalEngine: (payload) => ipcRenderer.invoke('test-external-engine', payload || {}),
 
+    // WeChat official iLink Bot remote control (local desktop settings only)
+    getSandboxLabelFallback: () => ipcRenderer.invoke('sandbox-label-fallback-get'),
+    setSandboxLabelFallback: (enabled) => ipcRenderer.invoke('sandbox-label-fallback-set', { enabled: enabled === true }),
+    wechatBotGetState: () => ipcRenderer.invoke('wechat-bot-get-state'),
+    wechatBotStartLogin: () => ipcRenderer.invoke('wechat-bot-start-login'),
+    wechatBotCancelLogin: () => ipcRenderer.invoke('wechat-bot-cancel-login'),
+    wechatBotSetEnabled: (enabled) => ipcRenderer.invoke('wechat-bot-set-enabled', { enabled: enabled === true }),
+    wechatBotDisconnect: () => ipcRenderer.invoke('wechat-bot-disconnect'),
+    wechatBotSetWorkspace: (workspacePath) => ipcRenderer.invoke('wechat-bot-set-workspace', { workspacePath: String(workspacePath || '') }),
+    wechatBotPickWorkspace: () => ipcRenderer.invoke('wechat-bot-pick-workspace'),
+    onWechatBotStatus: (callback) => {
+        const fn = (event, data) => callback(data);
+        ipcRenderer.on('wechat-bot-status', fn);
+        return () => ipcRenderer.removeListener('wechat-bot-status', fn);
+    },
+    onWechatChatsUpdated: (callback) => {
+        const fn = (event, data) => callback(data);
+        ipcRenderer.on('wechat-chats-updated', fn);
+        return () => ipcRenderer.removeListener('wechat-chats-updated', fn);
+    },
+
     // Listeners
     onStreamStart: (callback) => ipcRenderer.on('stream-start', (event, data) => callback(data)),
     onStreamChunk: (callback) => ipcRenderer.on('stream-chunk', (event, data) => callback(data)),

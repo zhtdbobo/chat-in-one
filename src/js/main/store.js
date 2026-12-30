@@ -21,17 +21,15 @@ const DEFAULT_AGENT_SETTINGS = Object.freeze({
     allowPrivateNetworkFetch: false,
     // v2.3 M1: step-level retry budget for transient model errors (0–5).
     llmRetryMax: 2,
-    // v2.4 A: subagent settings. Disabled by default; when disabled behaviour
-    // is identical to v2.3.0 (no delegation tools, no subagent events/UI).
+    // Subagent settings. Disabled per chat by default; defaults aligned with
+    // DSH (maxActiveSubagents default 8, maxDepth default 1).
     subagents: Object.freeze({
         enabled: false,
-        maxConcurrent: 2,
+        maxConcurrent: 8,
         maxDepth: 1,
         subagentMaxSteps: 12,
         subagentToolCallBudget: 60,
-        // v2.4.x cleanup (O1 / AC-19): per-root cumulative subagent cap
-        // (arch §5.1: default 4, range 1–8).
-        maxSubagentsPerRun: 4
+        maxSubagentsPerRun: 8
     }),
     // v2.5 A: Skills progressive disclosure. Enabled by default; disabled is
     // a per-skill opt-out list (kebab-case names, ≤200 entries, ≤48 chars).
@@ -44,11 +42,11 @@ function normalizeSubagentSettings(raw) {
     const defaults = DEFAULT_AGENT_SETTINGS.subagents;
     return {
         enabled: source.enabled === true,
-        maxConcurrent: clampNumber(source.maxConcurrent, 1, 4, defaults.maxConcurrent),
+        maxConcurrent: clampNumber(source.maxConcurrent, 1, 32, defaults.maxConcurrent),
         maxDepth: clampNumber(source.maxDepth, 1, 2, defaults.maxDepth),
         subagentMaxSteps: clampNumber(source.subagentMaxSteps, 1, 50, defaults.subagentMaxSteps),
         subagentToolCallBudget: clampNumber(source.subagentToolCallBudget, 1, 200, defaults.subagentToolCallBudget),
-        maxSubagentsPerRun: clampNumber(source.maxSubagentsPerRun, 1, 8, defaults.maxSubagentsPerRun)
+        maxSubagentsPerRun: clampNumber(source.maxSubagentsPerRun, 1, 32, defaults.maxSubagentsPerRun)
     };
 }
 

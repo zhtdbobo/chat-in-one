@@ -52,7 +52,7 @@ function persistCollapsedWorkspaces() {
 
 function createNewChat(workspaceId) {
     if (typeof closeAllModals === 'function') closeAllModals();
-    if (isChatBusy()) return;
+    if (state.isCompressing) return;
 
     // Clear attachments preview and message input
     const attachmentsPreview = document.getElementById('attachments-preview');
@@ -87,22 +87,26 @@ function createNewChat(workspaceId) {
     // Reuse an existing blank chat in the same workspace (no messages / no run).
     const blank = (state.chats || []).find(chat => chat && chat.workspaceId === targetWs
         && Array.isArray(chat.messages) && chat.messages.length === 0
+        && !(typeof hasActiveRequestsForChat === 'function' && hasActiveRequestsForChat(chat.id))
         && !(chat.agent && chat.agent.runId) && !chat.legacyComparison);
     if (blank) {
         if (!state.collapsedWorkspaces) state.collapsedWorkspaces = new Set();
         state.collapsedWorkspaces.delete(targetWs);
         persistCollapsedWorkspaces();
         switchChat(blank.id);
+        try { if (typeof window !== 'undefined' && window.RightSidebarPanel && typeof window.RightSidebarPanel.resetToStartPage === 'function') window.RightSidebarPanel.resetToStartPage(); } catch (_) {}
         return blank.id;
     }
 
+    const defaultSubagentsOn = !!(state.settings && state.settings.agent && state.settings.agent.subagents && state.settings.agent.subagents.enabled === true);
     const newChat = {
         id: generateId(),
         title: "新对话",
         model: defaultModel,
         workspaceId: targetWs,
         messages: [],
-        skillId: null // 默认新对话不使用搭档
+        skillId: null, // 默认新对话不使用搭档
+        ...(defaultSubagentsOn ? { subagentsEnabled: true } : {})
     };
 
     state.activeSkillId = null; // 同时也重置全局激活的搭档状态
@@ -116,12 +120,16 @@ function createNewChat(workspaceId) {
     saveChats();
     renderChatList();
     switchChat(newChat.id);
+    try { if (typeof window !== 'undefined' && window.RightSidebarPanel && typeof window.RightSidebarPanel.resetToStartPage === 'function') window.RightSidebarPanel.resetToStartPage(); } catch (_) {}
     return newChat.id;
 }
 
 function switchChat(chatId) {
     if (typeof closeAllModals === 'function') closeAllModals();
-    if (isChatBusy()) return;
+    // Switching conversations is always allowed while a task runs in any chat;
+    // only a global context compression in progress briefly holds navigation.
+    if (state.isCompressing) return;
+    if (!state.chats.some(c => c && c.id === chatId)) return;
 
     // v2.6.3: permission grade stays per-chat in memory when switching chats
     // (no cross-chat inheritance: each chat keeps its own mode). Grants are still
@@ -150,6 +158,8 @@ function switchChat(chatId) {
 
     state.currentChatId = chatId;
     const chat = normalizeChatShape(state.chats.find(c => c.id === chatId));
+    try { if (typeof syncSubagentQuickToggle === 'function') syncSubagentQuickToggle(); } catch (_) {}
+    try { if (typeof window !== 'undefined' && window.StartupLayout && typeof window.StartupLayout.recompute === 'function') window.StartupLayout.recompute(); } catch (_) {}
 
     if (chat) {
         if (typeof Agent !== 'undefined' && typeof Agent.expandChatGroup === 'function') {
@@ -212,6 +222,17 @@ function switchChat(chatId) {
         if (inputArea) inputArea.style.display = chat.legacyComparison ? 'none' : '';
         // Sync the layout first, then replace history before a send can append a live reply.
         renderMessages(chat.messages);
+        // Re-attach live in-flight request cards for this chat so background
+        // streaming continues rendering immediately after switching back.
+        if (state.activeRequests && typeof messagesList !== 'undefined' && messagesList) {
+            for (const request of Object.values(state.activeRequests)) {
+                if (!request || request.chatId !== chat.id || !request.element) continue;
+                messagesList.appendChild(request.element);
+                if (request.contentDiv) request.contentDiv.messageTextBuffer = request.content;
+                try { renderActiveRequest(request); updateActiveRequestStatus(request); } catch (_) {}
+            }
+        }
+        if (typeof updateRequestControls === 'function') { try { updateRequestControls(); } catch (_) {} }
         if (typeof Agent !== 'undefined' && typeof Agent.syncHeader === 'function') Agent.syncHeader();
         if (typeof syncMcpSelector === 'function') { try { syncMcpSelector(); } catch (_) {} }
         if (typeof syncExternalFallback === 'function') { try { syncExternalFallback(); } catch (_) {} }
@@ -234,6 +255,8 @@ function createChatItemElement(chat, group = null) {
     const classes = ['chat-item'];
     if (chat.id === state.currentChatId) classes.push('active');
     if (chat.legacyComparison) classes.push('legacy-readonly');
+    const chatRunning = typeof hasActiveRequestsForChat === 'function' && hasActiveRequestsForChat(chat.id);
+    if (chatRunning) classes.push('is-running');
     div.className = classes.join(' ');
     div.dataset.chatId = chat.id;
     div.dataset.workspaceId = groupInfo.kind === 'workspace' ? groupInfo.workspaceId : '';
@@ -259,6 +282,7 @@ function createChatItemElement(chat, group = null) {
         <input type="checkbox" class="chat-item-checkbox" data-id="${escapeHtml(chat.id)}">
         ${iconHtml}
         <span class="chat-item-title">${escapeHtml(chat.title)}</span>
+        ${chatRunning ? '<span class="chat-running-dot" title="任务运行中" aria-label="任务运行中"></span>' : ''}
         ${badgeHtml}
         <div class="chat-actions">
             <button class="more-btn" title="更多操作"><i class="ph ph-dots-three-outline"></i></button>
@@ -301,7 +325,6 @@ function renderWorkspaceGroupElement(workspace, chats) {
     const hasActive = chats.some(chat => chat.id === state.currentChatId);
     const collapsed = !!(state.collapsedWorkspaces && state.collapsedWorkspaces.has(workspace.id)) && !hasActive;
     const unavailable = workspace.unavailable === true || workspace.available === false;
-    const busy = typeof isChatBusy === 'function' && isChatBusy();
     const bodyId = 'ws-chats-' + workspace.id;
     const section = document.createElement('section');
     section.className = 'workspace-group' + (unavailable ? ' warning' : '');
@@ -329,7 +352,7 @@ function renderWorkspaceGroupElement(workspace, chats) {
             ${isDefault ? '<span class="workspace-group-badge" title="主进程自动创建的默认工作区">默认</span>' : ''}
             <span class="workspace-group-count" aria-label="${chats.length} 个对话">${chats.length}</span>
             <button type="button" class="workspace-group-new" data-action="new-chat" title="${newTitle}"
-                    aria-label="在${escapeHtml(name)}新建对话" ${busy ? 'disabled' : ''}><i class="ph ph-plus"></i></button>
+                    aria-label="在${escapeHtml(name)}新建对话"><i class="ph ph-plus"></i></button>
             <div class="workspace-group-actions">
                 <button type="button" class="workspace-group-more" data-action="workspace-menu" title="工作区操作"
                         aria-haspopup="menu" aria-expanded="false" aria-label="${escapeHtml(name)} 工作区操作">
@@ -366,7 +389,6 @@ function renderWorkspaceGroupElement(workspace, chats) {
         newBtn.className = 'workspace-group-empty-new';
         newBtn.dataset.action = 'new-chat';
         newBtn.innerHTML = '<i class="ph ph-plus"></i>新对话';
-        newBtn.disabled = busy;
         empty.append(label, newBtn);
         body.appendChild(empty);
     } else {
@@ -883,7 +905,7 @@ function renderMessageItem(role, content, fullMsgObj = null) {
         const editBtn = wrapper.querySelector('.edit-msg-btn');
         if (editBtn && role === 'user') {
             editBtn.addEventListener('click', function handleEditClick() {
-                if (isChatBusy()) return;
+                if (typeof isCurrentChatBusy === 'function' ? isCurrentChatBusy() : (typeof isChatBusy === 'function' && isChatBusy())) return;
                 const currentText = getMessageRawText(messageContentEl);
                 const messageScroll = wrapper.querySelector('.message-scroll');
                 const actionsEl = wrapper.querySelector('.message-actions');
@@ -942,7 +964,7 @@ function renderMessageItem(role, content, fullMsgObj = null) {
                 });
 
                 submitBtn.addEventListener('click', function() {
-                    if (isChatBusy()) return;
+                    if (typeof isCurrentChatBusy === 'function' ? isCurrentChatBusy() : (typeof isChatBusy === 'function' && isChatBusy())) return;
                     var newText = ta.value.trim();
                     if (!newText) return;
 
@@ -981,7 +1003,7 @@ function renderMessageItem(role, content, fullMsgObj = null) {
 }
 
 function sendMessage() {
-    if (isChatBusy()) return;
+    if (typeof isCurrentChatBusy === 'function' ? isCurrentChatBusy() : (typeof isChatBusy === 'function' && isChatBusy())) return;
     const chat = state.chats.find(c => c.id === state.currentChatId);
     if (!chat) return;
     if (chat.legacyComparison) {

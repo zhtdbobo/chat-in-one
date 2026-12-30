@@ -451,7 +451,7 @@ let currentProviderIndex = -1;
 // subagentToolCallBudget / maxSubagentsPerRun). Off = disabled number inputs
 // (values kept).
 const DEFAULT_SUBAGENT_SETTINGS_UI = Object.freeze({
-    enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60, maxSubagentsPerRun: 4
+    enabled: false, maxConcurrent: 8, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60, maxSubagentsPerRun: 8
 });
 
 function normalizeSubagentSettingsUi(raw) {
@@ -463,11 +463,11 @@ function normalizeSubagentSettingsUi(raw) {
     };
     return {
         enabled: source.enabled === true,
-        maxConcurrent: clamp(source.maxConcurrent, 1, 4, DEFAULT_SUBAGENT_SETTINGS_UI.maxConcurrent),
+        maxConcurrent: clamp(source.maxConcurrent, 1, 32, DEFAULT_SUBAGENT_SETTINGS_UI.maxConcurrent),
         maxDepth: clamp(source.maxDepth, 1, 2, DEFAULT_SUBAGENT_SETTINGS_UI.maxDepth),
         subagentMaxSteps: clamp(source.subagentMaxSteps, 1, 50, DEFAULT_SUBAGENT_SETTINGS_UI.subagentMaxSteps),
         subagentToolCallBudget: clamp(source.subagentToolCallBudget, 1, 200, DEFAULT_SUBAGENT_SETTINGS_UI.subagentToolCallBudget),
-        maxSubagentsPerRun: clamp(source.maxSubagentsPerRun, 1, 8, DEFAULT_SUBAGENT_SETTINGS_UI.maxSubagentsPerRun)
+        maxSubagentsPerRun: clamp(source.maxSubagentsPerRun, 1, 32, DEFAULT_SUBAGENT_SETTINGS_UI.maxSubagentsPerRun)
     };
 }
 
@@ -518,6 +518,21 @@ function openSettings() {
 
     if (systemPromptEl) systemPromptEl.value = state.settings.systemPrompt || '';
     if (enableThinkingEl) enableThinkingEl.checked = state.settings.enableThinking !== false;
+
+    const sandboxFallbackEl = document.getElementById('sandbox-fallback-full-auto');
+    if (sandboxFallbackEl && window.api && typeof window.api.getSandboxLabelFallback === 'function') {
+        window.api.getSandboxLabelFallback().then(r => { sandboxFallbackEl.checked = !!(r && r.enabled); }).catch(() => {});
+        if (!sandboxFallbackEl.dataset.bound) {
+            sandboxFallbackEl.dataset.bound = '1';
+            sandboxFallbackEl.addEventListener('change', async () => {
+                if (typeof window.api.setSandboxLabelFallback !== 'function') return;
+                const res = await window.api.setSandboxLabelFallback(sandboxFallbackEl.checked).catch(() => null);
+                if (res && res.ok && typeof showNotification === 'function') {
+                    showNotification(res.enabled ? '已开启完全权限沙箱回退（立即生效）' : '已关闭沙箱回退，严格使用命令沙箱（立即生效）', 'info', 3000);
+                }
+            });
+        }
+    }
         const agentMaxStepsEl = document.getElementById('agent-max-steps');
         if (agentMaxStepsEl) {
             const savedSteps = state.settings.agent && state.settings.agent.maxSteps;
@@ -1458,11 +1473,11 @@ async function handleSettingsSave(e) {
     // v2.4 C: subagent settings (6 whitelisted fields; clamped in main process).
     const subagentToggle = document.getElementById('agent-subagents-enabled');
     const subagentInputs = [
-        ['agent-subagents-max-concurrent', 'maxConcurrent', 1, 4, '子 Agent 并发上限必须是 1 到 4 的整数。'],
+        ['agent-subagents-max-concurrent', 'maxConcurrent', 1, 32, '子 Agent 并发上限必须是 1 到 32 的整数。'],
         ['agent-subagents-max-depth', 'maxDepth', 1, 2, '子 Agent 深度上限必须是 1 到 2 的整数。'],
         ['agent-subagents-max-steps', 'subagentMaxSteps', 1, 50, '子 Agent 步数上限必须是 1 到 50 的整数。'],
         ['agent-subagents-tool-budget', 'subagentToolCallBudget', 1, 200, '子 Agent 工具调用上限必须是 1 到 200 的整数。'],
-        ['agent-subagents-max-subagents', 'maxSubagentsPerRun', 1, 8, '子 Agent 单次任务累计上限必须是 1 到 8 的整数。']
+        ['agent-subagents-max-subagents', 'maxSubagentsPerRun', 1, 32, '子 Agent 单次任务累计上限必须是 1 到 32 的整数。']
     ];
     if (subagentToggle || subagentInputs.some(([id]) => document.getElementById(id))) {
         const currentSubagents = normalizeSubagentSettingsUi(

@@ -501,22 +501,39 @@
             return items.slice(0, 6);
         },
 
+        setEnvLayoutHidden(hidden) {
+            this.setEnvPresentation(hidden ? 'hidden' : 'docked');
+        },
+
+        setEnvPresentation(presentation) {
+            this._envPresentation = (presentation === 'overlay' || presentation === 'hidden') ? presentation : 'docked';
+            this.renderEnvCard();
+        },
+
         renderEnvCard() {
             const card = document.getElementById('env-tasks-card');
             if (!card) return;
             const chatArea = card.closest ? (card.closest('.chat-area') || document.querySelector('.chat-area')) : document.querySelector('.chat-area');
             const chat = this.currentChat();
             const aside = document.getElementById('right-sidebar');
-            const rightPanelOpen = !!((typeof window !== 'undefined' && window.RightSidebarPanel && window.RightSidebarPanel.open)
+            const rightPanelOpen = !!((typeof window !== 'undefined' && window.RightSidebarPanel
+                && (typeof window.RightSidebarPanel.isEffectivelyOpen === 'function' ? window.RightSidebarPanel.isEffectivelyOpen() : window.RightSidebarPanel.open))
                 || (aside && !aside.hidden));
-            // 右侧工作面板展开时环境卡片自动让位隐藏；面板收起时再显示
-            if ((chat && chat.legacyComparison) || rightPanelOpen) {
+            // DSH-style presentation: hidden (no dock room) / docked (reserve 348px) / overlay (temporary float)
+            let presentation = this._envPresentation || 'docked';
+            if ((chat && chat.legacyComparison) || (rightPanelOpen && presentation === 'docked')) presentation = 'hidden';
+            if (card.classList) card.classList.toggle('env-card-overlay', presentation === 'overlay');
+            card.dataset.presentation = presentation;
+            if (presentation === 'hidden') {
                 card.hidden = true;
                 if (chatArea && chatArea.classList) chatArea.classList.remove('has-env-card');
                 return;
             }
             card.hidden = false;
-            if (chatArea && chatArea.classList) chatArea.classList.add('has-env-card');
+            if (chatArea && chatArea.classList) {
+                if (presentation === 'docked') chatArea.classList.add('has-env-card');
+                else chatArea.classList.remove('has-env-card');
+            }
             card.dataset.open = this._envOpen ? 'true' : 'false';
             const caret = card.querySelector('.etc-caret');
             if (caret) caret.style.transform = this._envOpen ? '' : 'rotate(-90deg)';

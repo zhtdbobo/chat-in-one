@@ -419,7 +419,7 @@ const AgentUi = {
         const chooseBtn = document.getElementById('agent-input-choose-btn');
         if (chooseBtn) {
             chooseBtn.addEventListener('click', () => {
-                if (typeof isChatBusy === 'function' && isChatBusy()) return;
+                if (typeof isCurrentChatBusy === 'function' ? isCurrentChatBusy() : (typeof isChatBusy === 'function' && isChatBusy())) return;
                 if (typeof Agent !== 'undefined' && typeof Agent.openWorkspaceModal === 'function') {
                     Agent.openWorkspaceModal();
                 } else if (typeof showNotification === 'function') {
@@ -676,7 +676,7 @@ const AgentUi = {
                 : (invalid ? '原工作区已失效，请重新选择工作区。' : '此对话尚未选择工作区。');
             agentUiSetText(textEl, copy);
         }
-        const busy = typeof isChatBusy === 'function' && isChatBusy();
+        const busy = typeof isCurrentChatBusy === 'function' ? isCurrentChatBusy() : (typeof isChatBusy === 'function' && isChatBusy());
         if (useDefaultBtn) {
             useDefaultBtn.hidden = !needHint;
             useDefaultBtn.disabled = busy;
@@ -2689,7 +2689,8 @@ const AgentUi = {
                     tool: paused.tool,
                     count: paused.count,
                     lastError: paused.lastError,
-                    step: paused.step
+                    step: paused.step,
+                    runId: (agent && agent.runId) || ui.runId || null
                 });
                 if (prev) prev.replaceWith(panel);
                 else ui.pauseHost.appendChild(panel);
@@ -2727,13 +2728,13 @@ const AgentUi = {
         const continueBtn = agentUiEl('button', 'btn btn-primary btn-sm agent-pause-continue', '继续');
         continueBtn.type = 'button';
         continueBtn.dataset.action = 'continue';
-        continueBtn.title = '在输入框填入“继续”，发送后重新开始任务';
-        continueBtn.setAttribute('aria-label', '继续任务（在输入框发送“继续”）');
+        continueBtn.title = '立即继续执行本次任务（无需在输入框再按回车）';
+        continueBtn.setAttribute('aria-label', '直接继续执行本次任务');
         actions.append(stopBtn, continueBtn);
         panel.append(content, actions, feedback);
 
         stopBtn.addEventListener('click', () => {
-            if (typeof isChatBusy === 'function' && isChatBusy()) {
+            if (typeof isCurrentChatBusy === 'function' ? isCurrentChatBusy() : (typeof isChatBusy === 'function' && isChatBusy())) {
                 if (typeof stopChatRequests === 'function') stopChatRequests();
                 return;
             }
@@ -2743,17 +2744,54 @@ const AgentUi = {
             feedback.hidden = false;
             feedback.textContent = '已停止本次任务。';
         });
-        continueBtn.addEventListener('click', () => {
+        continueBtn.addEventListener('click', async () => {
+            if (continueBtn.disabled) return;
+            stopBtn.disabled = true;
+            continueBtn.disabled = true;
+            feedback.hidden = false;
+            feedback.textContent = '正在继续执行任务…';
+            let runId = info.runId ? String(info.runId) : '';
+            if (!runId) {
+                try {
+                    const chat = state.chats && state.chats.find(c => c && c.id === state.currentChatId);
+                    const list = chat && Array.isArray(chat.messages) ? chat.messages : [];
+                    for (let i = list.length - 1; i >= 0; i--) {
+                        if (list[i] && list[i].role === 'assistant' && list[i].agent && list[i].agent.runId) { runId = String(list[i].agent.runId); break; }
+                    }
+                } catch (_) {}
+            }
+            let resumeError = '';
+            if (runId && typeof Agent !== 'undefined' && typeof Agent.continueRun === 'function') {
+                try {
+                    const res = await Agent.continueRun(runId);
+                    if (res && res.ok) {
+                        panel.dataset.decision = 'continue';
+                        feedback.textContent = '已直接继续执行本次任务（正在后台续跑）。';
+                        return;
+                    }
+                    resumeError = (res && res.error) ? String(res.error) : '';
+                } catch (err) {
+                    resumeError = String((err && err.message) || err || '');
+                }
+            }
+            // Fallback: send "继续" immediately without leaving it in the composer.
             const input = document.getElementById('message-input');
-            if (!input) return;
-            if (!String(input.value || '').trim()) {
+            if (input && typeof sendMessage === 'function' && !(typeof isCurrentChatBusy === 'function' ? isCurrentChatBusy() : (typeof isChatBusy === 'function' && isChatBusy()))) {
+                const draft = input.value || '';
                 input.value = '继续';
                 input.dispatchEvent(new Event('input', { bubbles: true }));
+                sendMessage();
+                if (input.value === '' || input.value === '继续') {
+                    input.value = (draft.trim() && draft.trim() !== '继续') ? draft : '';
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+                panel.dataset.decision = 'continue';
+                feedback.textContent = '已直接发送继续指令，正在执行（无需再按回车）。';
+                return;
             }
-            if (typeof input.focus === 'function') input.focus();
-            panel.dataset.decision = 'continue';
-            feedback.hidden = false;
-            feedback.textContent = '已填入“继续”，发送后将重新开始任务。';
+            stopBtn.disabled = false;
+            continueBtn.disabled = false;
+            feedback.textContent = resumeError ? ('暂时无法继续：' + resumeError) : '当前任务正在运行或暂时无法继续。';
         });
         return panel;
     },
@@ -3423,7 +3461,7 @@ const AgentUi = {
         agentUiSetText(document.getElementById('agent-recovery-detail'), detail);
         agentUiSetText(document.getElementById('agent-recovery-note'), note);
 
-        const chatBusy = typeof isChatBusy === 'function' && isChatBusy();
+        const chatBusy = typeof isCurrentChatBusy === 'function' ? isCurrentChatBusy() : (typeof isChatBusy === 'function' && isChatBusy());
         const continuing = this._recoveryBusy.has(runId);
         const restoring = this._recoveryRestoreBusy.has(runId);
         const viewBtn = document.getElementById('agent-recovery-view-btn');

@@ -881,6 +881,7 @@ const Agent = {
                 },
                 ...(contextWindowTokens ? { contextWindowTokens } : {}),
                 permissionMode: this.getPermissionMode(chat),
+                subagentsEnabled: chat?.subagentsEnabled === true,
                 ...(chat.workspaceSkipped === true ? { noTools: true } : {}),
                 ...(mcpServerIds.length ? { mcpServerIds } : {})
             };
@@ -1732,7 +1733,7 @@ const Agent = {
         const key = String(runId || '');
         if (!key) return { ok: false, error: '缺少运行 ID' };
         if (this.continuePendingSet().has(key)) return { ok: false, code: 'busy', error: '正在继续执行，请稍候。' };
-        if (typeof isChatBusy === 'function' && isChatBusy()) return { ok: false, code: 'busy', error: '当前对话正在执行，结束后才能继续。' };
+        if (typeof isCurrentChatBusy === 'function' ? isCurrentChatBusy() : (typeof isChatBusy === 'function' && isChatBusy())) return { ok: false, code: 'busy', error: '当前对话正在执行，结束后才能继续。' };
         const chat = this.currentChat();
         if (!chat) return { ok: false, error: '没有当前对话' };
         if (chat.legacyComparison) return { ok: false, error: '旧模型对比记录为只读，无法继续执行。' };

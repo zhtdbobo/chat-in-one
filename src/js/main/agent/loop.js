@@ -1792,8 +1792,20 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         // event stays byte-for-byte identical to v2.3.0.
         const subagentSettings = settings.subagents && typeof settings.subagents === 'object'
             ? settings.subagents
-            : { enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60 };
-        const subagentsEnabled = subagentSettings.enabled === true;
+            : { enabled: false, maxConcurrent: 8, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60 };
+        // Per-conversation subagent switch (default off). An explicit boolean on
+        // the request or a stored chat record decides; only bare callers without
+        // any chat record fall back to the global default flag (unit harnesses).
+        let chatSubagentFlag = null;
+        try {
+            if (typeof data.subagentsEnabled === 'boolean') chatSubagentFlag = data.subagentsEnabled;
+            else {
+                const storeChats = getStore() ? (getStore().get('chats') || []) : [];
+                const rec = chatId ? storeChats.find(c => c && c.id === chatId) : null;
+                if (rec) chatSubagentFlag = rec.subagentsEnabled === true;
+            }
+        } catch (_) {}
+        const subagentsEnabled = chatSubagentFlag !== null ? chatSubagentFlag : (subagentSettings.enabled === true);
         run = runStore.createRun({
             chatId, requestId, providerId, modelName,
             workspace: workspace ? { id: workspace.id, name: workspace.name, path: workspace.path } : null,
@@ -1997,7 +2009,12 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         const delegationAllowed = subagentsEnabled && !noTools && builtinBackend;
         // noTools (workspaceSkipped "仅对话") -> no tool schemas and no Agent guidance.
         const systemContent = noTools ? String(systemPrompt ?? '')
-            : context.buildSystemContent({ systemPrompt, agentsMd, subagentGuidance: delegationAllowed, skillsDirectory: skillsDirectoryText });
+            : context.buildSystemContent({
+                systemPrompt, agentsMd, skillsDirectory: skillsDirectoryText,
+                subagentGuidance: delegationAllowed
+                    ? { maxConcurrent: Number(subagentSettings.maxConcurrent) || 8, maxSubagents: Number(subagentSettings.maxSubagentsPerRun) || 8 }
+                    : false
+            });
         // A4: MCP servers selected for this chat (chat.mcpServerIds) enter the
         // Agent loop as namespaced tools with default ask permission. One
         // session is created here and reused for every step, closed in finally.
@@ -2105,6 +2122,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             runStore.appendRecord(run.runId, { type: 'notice', ...dropNotice });
         }
         const toolCtx = {
+            permissionMode,
             workspace: workspace ? { id: workspace.id, name: workspace.name, path: workspace.path } : null,
             signal: controller.signal,
             settings,
@@ -2131,7 +2149,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             const subagentsBudget = require('./subagents/budget');
             const configuredMaxSubagents = Number(subagentSettings.maxSubagentsPerRun);
             const maxSubagentsPerRun = Number.isFinite(configuredMaxSubagents) && configuredMaxSubagents >= 1
-                ? Math.min(8, Math.floor(configuredMaxSubagents))
+                ? Math.min(32, Math.floor(configuredMaxSubagents))
                 : subagentsBudget.DEFAULT_MAX_SUBAGENTS_PER_ROOT;
             // v2.4.x cleanup (V24-4): the per-root pool is registered in the
             // module cache and released in this run's finally, so

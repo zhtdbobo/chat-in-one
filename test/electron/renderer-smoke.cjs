@@ -216,8 +216,15 @@ app.whenReady().then(async()=> {
             messageInput.value='pending'; sendMessage();
             const first=Object.values(state.activeRequests)[0];
             assert(state.isStreaming && first && stopBtn.style.display==='flex','pending send is locked and stoppable');
-            messageInput.value='duplicate';sendMessage();createNewChat();switchChat('missing');
-            assert(Object.keys(state.activeRequests).length===1 && state.currentChatId===chat.id,'duplicate sends and switching blocked');
+            messageInput.value='duplicate';sendMessage();
+            assert(Object.keys(state.activeRequests).length===1 && state.currentChatId===chat.id,'duplicate sends in the busy chat are blocked');
+            const busyChatId=chat.id;
+            createNewChat();
+            assert(state.currentChatId!==busyChatId && Object.keys(state.activeRequests).length===1 && !!state.activeRequests[first.requestId],'new chat and switching allowed during run while original run stays active');
+            switchChat(busyChatId);
+            assert(state.currentChatId===busyChatId,'switching back to the running chat works');
+            switchChat('missing');
+            assert(state.currentChatId===busyChatId,'switching to nonexistent chat ignored');
             stopChatRequests();
             assert(state.isStreaming,'Agent stop waits for the authoritative stream-end');
             finishChatRequest({requestId:first.requestId,chatId:chat.id,cancelled:true,agentStatus:'cancelled'});

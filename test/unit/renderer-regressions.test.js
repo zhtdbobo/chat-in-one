@@ -74,15 +74,56 @@ test('sendMessage builds a single Agent request shape (no mode / comparison fiel
     expect(Array.isArray(legacyRequest.agentRunRefs)).toBe(true);
 });
 
-test('pending requests lock sending and switching before stream-start', () => {
+test('pending requests lock only their own chat while switching, new chat and other-chat sends work', () => {
     const {c,chat}=setup(); c.sendMessage();
     expect(c.state.isStreaming).toBe(true);
     expect(c.window.api.sendMessageStream).toHaveBeenCalledTimes(1);
-    c.messageInput.value='again'; c.sendMessage(); c.createNewChat(); c.switchChat('other');
+    // Same chat cannot double-send while busy.
+    c.messageInput.value='again'; c.sendMessage();
     expect(c.window.api.sendMessageStream).toHaveBeenCalledTimes(1);
-    expect(c.state.currentChatId).toBe(chat.id);
-    expect(c.state.chats).toHaveLength(1);
     expect(c.stopBtn.style.display).toBe('flex');
+    // Unknown chat ids are ignored.
+    c.switchChat('does-not-exist');
+    expect(c.state.currentChatId).toBe(chat.id);
+    // Switching to another existing chat works during a run; send controls reflect that chat.
+    c.state.chats.push({id:'c2',title:'另一会话',model:'p1|same-model',workspaceId:'ws-test',messages:[]});
+    c.switchChat('c2');
+    expect(c.state.currentChatId).toBe('c2');
+    expect(c.sendBtn.disabled).toBe(false);
+    expect(c.stopBtn.style.display).toBe('none');
+    // Sending in the second chat runs concurrently without wiping the first chat's request state.
+    c.messageInput.value='parallel task';
+    c.sendMessage();
+    expect(c.window.api.sendMessageStream).toHaveBeenCalledTimes(2);
+    expect(Object.keys(c.state.activeRequests).sort()).toEqual(['r1','r2']);
+    // Stop in the second chat only stops the second chat's requests.
+    c.stopChatRequests();
+    expect(c.window.api.stopStream).toHaveBeenLastCalledWith(['r2']);
+    // First chat finishes in the background: its message is saved without changing the viewed chat.
+    c.finishChatRequest({requestId:'r1',chatId:'c1',finishReason:'stop'});
+    expect(chat.messages.filter(m=>m.role==='assistant')).toHaveLength(1);
+    expect(c.state.currentChatId).toBe('c2');
+    expect(c.state.activeRequests.r2).toBeTruthy();
+});
+
+test('switching away and back to a busy chat re-attaches its live active card element', () => {
+    const {c,chat}=setup();
+    const attached=[];
+    const liveEl={querySelector:()=>({innerHTML:''}),replaceWith:jest.fn()};
+    c.messagesList.appendChild=jest.fn(el=>{ attached.push(el); });
+    c.renderMessages=jest.fn(()=>{ attached.length=0; });
+    c.renderActiveRequest=jest.fn(); c.updateActiveRequestStatus=jest.fn();
+    c.beginChatRequests([{requestId:'live-1',chatId:'c1',modelName:'same-model',providerId:'p1'}]);
+    const tracked=c.state.activeRequests['live-1'];
+    tracked.element=liveEl;
+    c.state.chats.push({id:'c2',title:'B',model:'p1|same-model',workspaceId:'ws-test',messages:[]});
+    c.switchChat('c2');
+    expect(attached).not.toContain(liveEl);
+    expect(c.state.activeRequests['live-1']).toBe(tracked);
+    c.switchChat('c1');
+    expect(attached[attached.length-1]).toBe(liveEl);
+    expect(c.stopBtn.style.display).toBe('flex');
+    expect(chat.messages).toHaveLength(0);
 });
 
 test('stopChatRequests waits for the authoritative cancelled stream-end and keeps a 2s fallback', () => {

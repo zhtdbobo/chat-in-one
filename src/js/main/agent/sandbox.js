@@ -256,6 +256,43 @@ function isSandboxFatalErrorCode(code) {
     return typeof code === 'string' && FATAL_SANDBOX_ERROR_CODES.has(code);
 }
 
+const workspacePrepareCache = new Map();
+const WORKSPACE_PREPARE_TTL_MS = 30000;
+
+async function prepareWorkspaceAccess(policy, options = {}) {
+    if (process.platform !== 'win32' || !policy || policy.mode !== 'workspace-write') {
+        return { ok: true, skipped: true, daclOk: true, labelApplied: true };
+    }
+    if (options.signal?.aborted) throw makeAbortError();
+    const resolved = resolveSandboxPolicy(policy);
+    const key = resolved.mode + '|' + resolved.workspaceRoot.toLowerCase() + '|' + resolved.workspaceSid;
+    const hit = workspacePrepareCache.get(key);
+    if (hit && Date.now() - hit.at < WORKSPACE_PREPARE_TTL_MS) return { ok: true, daclOk: hit.daclOk, labelApplied: hit.labelApplied, cached: true };
+
+    const helper = await winAcl.ensureHelper();
+    const b64 = text => Buffer.from(String(text), 'utf8').toString('base64');
+    const statusFile = path.join(os.tmpdir(), 'lp-sb-prep-' + process.pid + '-' + crypto.randomBytes(8).toString('hex') + '.json');
+    const args = [
+        '--prepare-only', '--mode', resolved.mode,
+        '--workspace-base64', b64(resolved.workspaceRoot), '--workspace-sid', resolved.workspaceSid
+    ];
+    for (const extra of resolved.extraWritableRoots) args.push('--extra-root-base64', b64(extra));
+    args.push('--status-file-base64', b64(statusFile));
+
+    let data = null;
+    try {
+        const result = await winAcl.runHelper(helper, args, 15000);
+        if (result && result.code === 0 && fs.existsSync(statusFile)) {
+            data = JSON.parse(fs.readFileSync(statusFile, 'utf8'));
+        }
+    } finally {
+        try { fs.unlinkSync(statusFile); } catch (_) {}
+    }
+    if (!data || typeof data.daclOk !== 'boolean') return { ok: false, daclOk: true, labelApplied: true };
+    workspacePrepareCache.set(key, { daclOk: data.daclOk, labelApplied: data.labelApplied === true, at: Date.now() });
+    return { ok: true, daclOk: data.daclOk, labelApplied: data.labelApplied === true, cached: false };
+}
+
 // Wrap argv for the Windows backend. Returns the confine result; throws
 // SandboxError(SANDBOX_UNAVAILABLE / SANDBOX_INVALID_*) on any failure.
 async function confine(argv, policy, options = {}) {
@@ -569,6 +606,7 @@ module.exports = {
     quoteWindowsArgument,
     buildWindowsCommandLine,
     confine,
+    prepareWorkspaceAccess,
     projectRunSandbox,
     isSandboxPrepared,
     prepareRunSandbox,

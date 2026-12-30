@@ -180,9 +180,9 @@ describe('AC-4/AC-23 关闭开关：无委派工具、无子 Agent 事件/记录
         const store = require('../../src/js/main/store');
         const actual = jest.requireActual('../../src/js/main/store');
         const merged = actual.normalizeAgentSettings({ maxSteps: 10 });
-        expect(merged.subagents).toEqual({ enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60, maxSubagentsPerRun: 4 });
+        expect(merged.subagents).toEqual({ enabled: false, maxConcurrent: 8, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60, maxSubagentsPerRun: 8 });
         expect(actual.normalizeSubagentSettings({ enabled: 'yes', maxConcurrent: 99, maxDepth: 99, subagentMaxSteps: 999, subagentToolCallBudget: 999, maxSubagentsPerRun: 99 }))
-            .toEqual({ enabled: false, maxConcurrent: 4, maxDepth: 2, subagentMaxSteps: 50, subagentToolCallBudget: 200, maxSubagentsPerRun: 8 });
+            .toEqual({ enabled: false, maxConcurrent: 32, maxDepth: 2, subagentMaxSteps: 50, subagentToolCallBudget: 200, maxSubagentsPerRun: 32 });
     });
 });
 
@@ -505,7 +505,8 @@ describe('AC-19 预算与闸门（独立复核）', () => {
         expect(agent.some(data => data.type === 'agent-limit' && data.kind === 'budget_exceeded' && data.scope !== 'subagent')).toBe(false);
     });
 
-    test('subagent_limit: the 5th child in one root is rejected before any approval; duplicate name is rejected', async () => {
+    test('subagent_limit: the 5th child under configured cap 4 is rejected before approval; duplicate name is rejected', async () => {
+        const capSettings = settingsWith({ maxSubagentsPerRun: 4 });
         const runStore = getDefaultRunStore();
         const runtime = createDelegationRuntime({
             run: { runId: 'run-cap', header: { rootRunId: 'run-cap' } },
@@ -513,8 +514,8 @@ describe('AC-19 预算与闸门（独立复核）', () => {
             controller: new AbortController(), runStore, broker: getApprovalBroker(),
             emitter: { emit: () => {} }, workspace: workspace(),
             getPermissionMode: () => 'standard',
-            settings: settingsWith(),
-            subagents: settingsWith().subagents,
+            settings: capSettings,
+            subagents: capSettings.subagents,
             shared: { reply: () => {} }
         });
         const nodes = [];
@@ -533,7 +534,7 @@ describe('AC-19 预算与闸门（独立复核）', () => {
             controller: new AbortController(), runStore, broker: getApprovalBroker(),
             emitter: { emit: () => {} }, workspace: workspace(),
             getPermissionMode: () => 'standard',
-            settings: settingsWith(), subagents: settingsWith().subagents,
+            settings: capSettings, subagents: capSettings.subagents,
             shared: { reply: () => {} }
         });
         const first = manager.registerSubagent({ rootRunId: 'run-dup', parentRunId: 'run-dup', parentRequestId: 'req-dup', parentController: new AbortController(), chatId: 'chat-v24', name: 'same', depth: 1 });

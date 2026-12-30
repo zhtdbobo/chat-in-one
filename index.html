@@ -104,6 +104,7 @@
             <!-- Main Chat Area -->
         <main class="chat-area">
             <header class="chat-header">
+                <button type="button" id="left-sidebar-restore-btn" class="tool-btn lp-left-restore-btn" title="展开左侧会话栏" aria-label="展开左侧会话栏"><i class="ph ph-sidebar-simple"></i></button>
                 <div class="chat-title" id="current-chat-title" style="flex: 1;">新建对话</div>
                 <div class="chat-header-menu-wrap" id="chat-header-menu-wrap">
                     <button type="button" id="chat-header-menu-btn" class="tool-btn" title="对话菜单（重命名 / 提示词）" aria-label="对话菜单" aria-expanded="false">
@@ -127,6 +128,7 @@
                             <option value="">默认对话</option>
                         </select>
                     </label>
+                    <button type="button" id="env-panel-toggle-btn" class="tool-btn env-panel-toggle-btn" title="环境与后台任务（空间足够时停靠显示，窄窗口点按临时浮层显示）" aria-label="环境与后台任务面板" aria-expanded="true"><i class="ph ph-cube"></i></button>
                     <button type="button" id="right-sidebar-toggle" class="tool-btn right-sidebar-toggle" title="右侧边栏（工作区 / Git / TODO / 任务）" aria-label="右侧边栏" aria-pressed="true">
                         <i class="ph ph-sidebar-simple"></i>
                     </button>
@@ -382,6 +384,7 @@
             </div>
             <div class="rs-body" id="right-sidebar-body">
                 <div class="rs-no-sheet-hint" id="rs-no-sheet-hint" hidden>点击右上角 + 选择要添加的工具面板</div>
+                <div class="rs-start-page" id="rs-start-page" hidden></div>
 
                 <section class="rs-section" id="rs-subagents-section">
                     <div class="rs-section-head rs-subagent-head">
@@ -631,6 +634,10 @@
                         <i class="ph ph-plugs-connected"></i>
                         <span>外部引擎</span>
                     </div>
+                    <div class="settings-tab" data-tab="tab-wechat">
+                        <i class="ph ph-wechat-logo"></i>
+                        <span>微信连接</span>
+                    </div>
                     <div class="settings-tab" data-tab="tab-about">
                         <i class="ph ph-info"></i>
                         <span>关于</span>
@@ -646,6 +653,13 @@
                             <div class="form-group">
                                 <label for="system-prompt">全局系统角色设定 (System Prompt)</label>
                                 <textarea id="system-prompt" rows="5" placeholder="你是一个智能、高效且有帮助的助理。"></textarea>
+                            </div>
+                            <div class="form-group" style="display: flex; align-items: flex-start; gap: 10px;">
+                                <input type="checkbox" id="sandbox-fallback-full-auto" style="width: 16px; height: 16px; flex-shrink: 0; margin-top: 2px;">
+                                <label for="sandbox-fallback-full-auto" style="margin-bottom: 0; cursor: pointer;">
+                                    完全权限下沙箱目录受限时允许直接执行命令
+                                    <span style="color: var(--text-muted); font-size: 12px; display: block; margin-top: 3px; line-height: 1.5;">解决 D:\Program 等管理员创建的目录中普通用户无权限设置沙箱安全标签的问题。勾选后立即生效：仅限当前已开启「完全权限」的会话，在沙箱无法写入目录权限或安全标签时直接按本机身份执行命令（只读/标准档永不回退）。不勾选时仍严格走沙箱。</span>
+                                </label>
                             </div>
                             <div class="form-group" style="display: flex; align-items: center; gap: 10px;">
                                 <input type="checkbox" id="enable-thinking" checked
@@ -686,19 +700,19 @@
                                 <div class="form-group">
                                     <label class="agent-subagents-toggle-label" for="agent-subagents-enabled">
                                         <input type="checkbox" id="agent-subagents-enabled" aria-describedby="agent-subagents-hint" style="width: 16px; height: 16px; flex-shrink: 0;">
-                                        <span>启用子智能体（子 Agent）</span>
+                                        <span>新会话默认开启子智能体（仅作新建会话初始值）</span>
                                     </label>
-                                    <p id="agent-subagents-hint" class="agent-subagents-hint">开启后模型可把独立子任务委派给子 Agent，会额外消耗 token；默认关闭。关闭时模型没有委派工具。可在下方设置同时运行数量与单次任务累计创建数量。</p>
+                                    <p id="agent-subagents-hint" class="agent-subagents-hint">每个会话的子智能体开关互相独立且默认关闭：请在模型选择菜单或右侧「子智能体」面板对当前会话开启。此处勾选只决定之后新建会话的默认开关（默认不勾），下方设置各会话共用的数量配额。</p>
                                 </div>
                                 <div class="form-group">
-                                    <label for="agent-subagents-max-concurrent">子 Agent 并发上限（1–4）</label>
-                                    <input type="number" id="agent-subagents-max-concurrent" min="1" max="4" step="1" value="2">
-                                    <p class="agent-subagents-hint">同一任务内同时运行的子 Agent 数，默认 2；超限直接拒绝，不排队。</p>
+                                    <label for="agent-subagents-max-concurrent">子 Agent 并发上限（1–32）</label>
+                                    <input type="number" id="agent-subagents-max-concurrent" min="1" max="32" step="1" value="8">
+                                    <p class="agent-subagents-hint">同一任务内同时运行的子 Agent 数，默认 8（与 DSH 默认并行数量上限一致）；超限直接拒绝，不排队。</p>
                                 </div>
                                 <div class="form-group">
-                                    <label for="agent-subagents-max-subagents">单次任务累计子 Agent 上限（1–8）</label>
-                                    <input type="number" id="agent-subagents-max-subagents" min="1" max="8" step="1" value="4">
-                                    <p class="agent-subagents-hint">同一个任务（根 run）内最多可累计启动的子 Agent 数量，默认 4；达到上限后继续委派会被拒绝（subagent_limit）。</p>
+                                    <label for="agent-subagents-max-subagents">单次任务累计子 Agent 上限（1–32）</label>
+                                    <input type="number" id="agent-subagents-max-subagents" min="1" max="32" step="1" value="8">
+                                    <p class="agent-subagents-hint">同一个任务（根 run）内最多可累计启动的子 Agent 数量，默认 8；达到上限后继续委派会被拒绝（subagent_limit）。</p>
                                 </div>
                                 <div class="form-group">
                                     <label for="agent-subagents-max-depth">子 Agent 深度上限（1–2）</label>
@@ -842,6 +856,68 @@
                             </div>
                             <div id="external-engine-list" class="external-engine-list"></div>
                             <p class="external-engine-note">外部模式暂只开放只读权限；工具与审批由外部引擎自行管理，不支持断点续跑，也不注入本客户端的全局 MCP、技能或子 Agent。</p>
+                        </div>
+
+                        <!-- WeChat official iLink Bot remote control -->
+                        <div id="tab-wechat" class="tab-pane">
+                            <div class="settings-section-title">微信官方 Bot 遥控（iLink）</div>
+                            <p class="external-engine-note">
+                                绑定后机器人会出现在你的手机微信聊天列表里。无需公网 IP、无需服务器或内网穿透，电脑主动连接微信官方接口收发消息，手机在任何网络下都能用。
+                            </p>
+
+                            <div class="wxb-card">
+                                <div class="wxb-row">
+                                    <span class="wxb-badge" id="wechat-status-badge"><span class="wxb-dot"></span><span>未开启</span></span>
+                                    <strong style="font-size:13px;" id="wechat-status-text">未开启微信连接</strong>
+                                </div>
+                                <div class="wxb-meta">
+                                    <div>绑定微信账号：<code id="wechat-owner-text">未绑定</code></div>
+                                    <div>当前目标会话：<code id="wechat-target-text">首次发任务自动创建</code></div>
+                                    <div>凭证存储方式：<span id="wechat-token-text">无</span></div>
+                                </div>
+                                <div class="wxb-btns">
+                                    <button type="button" class="btn btn-primary btn-sm" id="wechat-login-btn"><i class="ph ph-wechat-logo"></i> 生成微信登录二维码</button>
+                                    <button type="button" class="btn btn-subtle btn-sm" id="wechat-enable-btn">暂停微信接收</button>
+                                    <button type="button" class="btn btn-ghost btn-sm" id="wechat-disconnect-btn">断开并清除绑定</button>
+                                </div>
+                            </div>
+
+                            <div class="wxb-card">
+                                <strong style="font-size:13px;">微信专用工作区目录（固定）</strong>
+                                <p class="external-engine-note" style="margin:6px 0 8px;">
+                                    微信里发起的 Agent 工具操作、<code>/term</code>、<code>/ls</code>、<code>/cat</code> 都固定在这个文件夹下执行，不跟随被切换会话原来的目录。
+                                </p>
+                                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                                    <div class="form-group" style="margin:0;flex:1;min-width:260px;">
+                                        <input type="text" id="wechat-workspace-input" placeholder="D:\Program\Compiler\GitFile\LightPilot-app" autocomplete="off" spellcheck="false">
+                                    </div>
+                                    <button type="button" class="btn btn-primary btn-sm" id="wechat-workspace-save-btn">保存目录</button>
+                                    <button type="button" class="btn btn-subtle btn-sm" id="wechat-workspace-browse-btn"><i class="ph ph-folder-open"></i> 选择…</button>
+                                </div>
+                                <div class="external-engine-note" id="wechat-workspace-hint" style="margin-top:6px;"></div>
+                            </div>
+
+                            <div class="wxb-qr-box" id="wechat-qr-panel">
+                                <canvas class="wxb-qr-canvas" id="wechat-qr-canvas" width="224" height="224"></canvas>
+                                <div style="flex:1;min-width:200px;">
+                                    <strong style="font-size:13px;">微信扫码绑定</strong>
+                                    <p class="external-engine-note" id="wechat-qr-hint" style="margin:8px 0 10px;">请用手机微信扫一扫。</p>
+                                    <button type="button" class="btn btn-ghost btn-sm" id="wechat-cancel-qr-btn">取消本次扫码</button>
+                                </div>
+                            </div>
+
+                            <div class="settings-section-title" style="font-size:14px;">手机上怎么用（直接在微信里发消息）</div>
+                            <ul class="wxb-cmds">
+                                <li><strong>直接发文字</strong>：把话发给当前目标会话里的 Agent 执行，完成后把回复发回微信（长回复自动分段）。</li>
+                                <li><strong>审批回复</strong>：需要授权写文件或执行命令时，微信收到详情，回复 <code>y</code> 允许一次，<code>n</code> 拒绝（也可写「n 原因」指导模型换一种做法）。</li>
+                                <li><code>/help</code> 查看全部指令 · <code>/status</code> 状态 · <code>/new</code> 新对话 · <code>/list</code> + <code>/use 序号</code> 切换会话</li>
+                                <li><code>/model</code> 查看/切换模型 · <code>/effort 档位</code> 思考强度 · <code>/think on|off</code> 开关思考</li>
+                                <li><code>/subagent on|off</code> 子智能体开关（每次创建仍需批准） · <code>/stop</code> 停止当前任务</li>
+                                <li><code>/term 命令</code> 在工作区跑终端命令并回显 · <code>/ls 子目录</code> 看文件列表 · <code>/cat 文件</code> 读文本内容</li>
+                            </ul>
+                            <p class="external-engine-note">
+                                安全说明：只响应扫码本人微信号的消息，其他联系人发来的一律忽略；微信对话会同步保存并显示在电脑端对应会话里；「完全权限（full-auto）」仍需在电脑端弹窗确认，不会在手机上直接放开。
+                            </p>
                         </div>
 
                         <div id="tab-about" class="tab-pane">
@@ -1036,6 +1112,9 @@
     <script src="src/js/mcp.js"></script>
     <script src="src/js/externalEngines.js"></script>
     <script src="src/js/export.js"></script>
+    <script src="src/js/wechatSettings.js"></script>
+    <script src="src/js/wechatSync.js"></script>
+    <script src="src/js/startupLayout.js"></script>
     <script src="renderer.js"></script>
 </body>
 

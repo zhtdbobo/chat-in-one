@@ -69,13 +69,15 @@ describe('v2.4 B manager: duplicate name, gates, tree helpers', () => {
         const deep = createDelegationRuntime({ ...host, depth: 1 });
         expect(deep.checkSpawn({ name: 'z' })).toMatchObject({ ok: false, code: 'depth_limit' });
 
-        // per-root cap (4)
+        // per-root cap (explicit 4); default omitted cap is 8
         manager.resetSubagentManager();
+        const cap4Runtime = createDelegationRuntime({ ...host, subagents: { ...host.subagents, maxSubagentsPerRun: 4 } });
         for (const name of ['s1', 's2', 's3', 's4']) {
             const node = manager.registerSubagent({ rootRunId: host.run.runId, parentRunId: host.run.runId, parentRequestId: 'req-1', parentController: host.controller, name, depth: 1 });
             manager.finishSubagent(node.key, 'completed');
         }
-        expect(runtime.checkSpawn({ name: 's5' })).toMatchObject({ ok: false, code: 'subagent_limit' });
+        expect(cap4Runtime.checkSpawn({ name: 's5' })).toMatchObject({ ok: false, code: 'subagent_limit' });
+        expect(runtime.checkSpawn({ name: 's5' })).toMatchObject({ ok: true });
     });
 
     test('disabled feature never spawns', async () => {
@@ -303,7 +305,7 @@ describe('v2.4.x cleanup: manager hardening (V24-5/V24-6/V24-7/O1)', () => {
         expect(manager.getActiveSubagentCount()).toBe(0);
     });
 
-    test('O1: maxSubagentsPerRun is configurable (1–8) and enforced by checkSpawn', () => {
+    test('O1: maxSubagentsPerRun is configurable (1–32) and enforced by checkSpawn', () => {
         const { host } = baseHost({
             subagents: {
                 enabled: true, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60,
@@ -321,17 +323,17 @@ describe('v2.4.x cleanup: manager hardening (V24-5/V24-6/V24-7/O1)', () => {
         }
         expect(runtime.checkSpawn({ name: 'w8' })).toMatchObject({ ok: false, code: 'subagent_limit' });
 
-        // Values above the documented range clamp to 8.
+        // Values above the documented range clamp to 32.
         manager.resetSubagentManager();
         const clamped = createDelegationRuntime({ ...host, subagents: { ...host.subagents, maxSubagentsPerRun: 99 } });
-        for (let i = 0; i < 8; i++) {
+        for (let i = 0; i < 32; i++) {
             const node = manager.registerSubagent({
                 rootRunId, parentRunId: rootRunId, parentRequestId: 'req-1',
                 parentController: host.controller, name: 'c' + i, depth: 1
             });
             manager.finishSubagent(node.key, 'completed');
         }
-        expect(clamped.checkSpawn({ name: 'c8' })).toMatchObject({ ok: false, code: 'subagent_limit' });
+        expect(clamped.checkSpawn({ name: 'c32' })).toMatchObject({ ok: false, code: 'subagent_limit' });
 
         // A smaller configured cap is honoured (2).
         manager.resetSubagentManager();
@@ -346,5 +348,19 @@ describe('v2.4.x cleanup: manager hardening (V24-5/V24-6/V24-7/O1)', () => {
         const blocked = two.checkSpawn({ name: 't3' });
         expect(blocked).toMatchObject({ ok: false, code: 'subagent_limit' });
         expect(blocked.message).toContain('2');
+
+        // DSH-aligned default maxConcurrent = 8: 8 concurrent children allowed, 9th rejected.
+        manager.resetSubagentManager();
+        const dshDefault = createDelegationRuntime({
+            ...host,
+            subagents: { enabled: true, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60 }
+        });
+        for (let i = 0; i < 8; i++) {
+            manager.registerSubagent({
+                rootRunId: host.run.runId, parentRunId: host.run.runId, parentRequestId: 'req-dsh',
+                parentController: host.controller, name: 'p' + i, depth: 1
+            });
+        }
+        expect(dshDefault.checkSpawn({ name: 'p8' })).toMatchObject({ ok: false, code: 'concurrency_limit' });
     });
 });

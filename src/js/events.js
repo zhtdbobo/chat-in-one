@@ -253,10 +253,6 @@ function setupEvents() {
             event.stopPropagation();
             const section = newBtn.closest('.workspace-group');
             if (!section || section.dataset.kind !== 'workspace') return;
-            if (typeof isChatBusy === 'function' && isChatBusy()) {
-                if (typeof showNotification === 'function') showNotification('任务运行中，结束后才能新建对话', 'warning', 4000);
-                return;
-            }
             if (typeof createNewChat === 'function') createNewChat(section.dataset.workspaceId);
             return;
         }
@@ -503,7 +499,6 @@ function setupEvents() {
         const blocking = document.querySelector('.agent-confirm-overlay:not([hidden]), #agent-approval-modal:not([hidden]), #agent-full-auto-modal:not([hidden])')
             || (document.getElementById('agent-workspace-modal')?.style.display === 'flex');
         if (blocking) return;
-        if (typeof isChatBusy === 'function' && isChatBusy()) return;
         event.preventDefault();
         const current = (state.chats || []).find(chat => chat.id === state.currentChatId);
         let targetWorkspaceId = typeof Agent !== 'undefined' ? Agent.DEFAULT_WORKSPACE_ID : 'ws-default';

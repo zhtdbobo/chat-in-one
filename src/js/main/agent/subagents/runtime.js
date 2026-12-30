@@ -22,11 +22,11 @@ const { createAgentEmitter } = require('../events');
 const { createToolRegistry } = require('../tools/registry');
 const textBudget = require('../../../textBudget');
 
-// v2.4 B hard protection; v2.4.x cleanup (O1) makes it configurable through
-// settings.agent.subagents.maxSubagentsPerRun (arch §5.1: default 4, range 1–8).
-const DEFAULT_MAX_SUBAGENTS_PER_ROOT = 4;
+// Configurable per-root cap (settings.agent.subagents.maxSubagentsPerRun):
+// default 8, range 1–32 (manager hard ceiling MAX_SUBAGENTS_PER_ROOT = 32).
+const DEFAULT_MAX_SUBAGENTS_PER_ROOT = 8;
 const MIN_SUBAGENTS_PER_ROOT = 1;
-const MAX_SUBAGENTS_PER_ROOT_SETTING = 8;
+const MAX_SUBAGENTS_PER_ROOT_SETTING = 32;
 const TASK_EVENT_PREVIEW_CHARS = 500;
 const OUTPUT_PREVIEW_CHARS = 200;
 // v2.4 C: expanded result preview carried by the end event (the bounded summary
@@ -55,7 +55,7 @@ function addUsage(total, usage) {
 function createDelegationRuntime(host = {}) {
     const settings = host.settings || {};
     const subagents = host.subagents || settings.subagents || {};
-    const maxConcurrent = Number.isInteger(subagents.maxConcurrent) && subagents.maxConcurrent > 0 ? subagents.maxConcurrent : 2;
+    const maxConcurrent = Number.isInteger(subagents.maxConcurrent) && subagents.maxConcurrent > 0 ? subagents.maxConcurrent : 8;
     const maxDepth = Number.isInteger(subagents.maxDepth) && subagents.maxDepth > 0 ? subagents.maxDepth : 1;
     const childMaxSteps = Number.isInteger(subagents.subagentMaxSteps) && subagents.subagentMaxSteps > 0 ? subagents.subagentMaxSteps : 12;
     const childToolBudget = Number.isInteger(subagents.subagentToolCallBudget) && subagents.subagentToolCallBudget > 0

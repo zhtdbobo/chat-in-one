@@ -58,6 +58,11 @@ app.whenReady().then(async () => {
     setupIpcHandlers();
     createWindow();
     createTray();
+    try {
+        require('./src/js/main/wechat').initWechatBotService();
+    } catch (wechatInitError) {
+        console.error('Failed to init WeChat bot service:', wechatInitError);
+    }
 
     app.on('activate', function () {
         if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -108,6 +113,9 @@ app.on('before-quit', (event) => {
         } catch (error) {
             console.error('Error shutting down agent runs:', error);
         }
+        try {
+            require('./src/js/main/wechat').shutdownWechatBotServiceSync();
+        } catch (_) { /* ignore */ }
         try {
             await boundedStep(cleanupMcpClients(), 300);
         } catch (error) {

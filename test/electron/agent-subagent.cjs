@@ -681,7 +681,7 @@ async function main() {
                 };
             })()`);
             assert.equal(facts.exists, true, '设置页缺少子 Agent 字段');
-            assert.deepEqual(facts.values, ['2', '4', '1', '12', '60']);
+            assert.deepEqual(facts.values, ['2', '8', '1', '12', '60'], '显式 maxConcurrent=2 保留，省略的 maxSubagentsPerRun 取新默认 8');
             assert.deepEqual(facts.disabledWhenOn, [false, false, false, false, false], '开启时数字输入应可用');
             assert.deepEqual(facts.disabledWhenOff, [true, true, true, true, true], '关闭时数字输入应禁用');
             assert.ok(facts.hint.includes('默认关闭'), 'hint 应说明默认关闭');

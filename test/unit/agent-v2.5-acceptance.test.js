@@ -887,20 +887,20 @@ describe('v2.5 独立验收 C：上下文压力（loop）', () => {
 // D 阶段：v2.4 遗留清理（AC-18..AC-20）
 // ===========================================================================
 describe('v2.5 独立验收 D：v2.4 遗留清理', () => {
-    test('AC-18 设置页/源码链路含 maxSubagentsPerRun（1–8 默认 4）：index.html 第 6 字段、settings.js 校验、loop 读取配置', () => {
+    test('AC-18 设置页/源码链路含 maxSubagentsPerRun（1–32 默认 8）：index.html 第 6 字段、settings.js 校验、loop 读取配置', () => {
         const html = fs.readFileSync(path.join(repoRoot, 'index.html'), 'utf8');
         expect(html).toContain('id="agent-subagents-max-subagents"');
-        expect(html).toMatch(/id="agent-subagents-max-subagents"[^>]*min="1"[^>]*max="8"[^>]*value="4"/);
+        expect(html).toMatch(/id="agent-subagents-max-subagents"[^>]*min="1"[^>]*max="32"[^>]*value="8"/);
         const settingsSource = fs.readFileSync(path.join(srcRoot, 'js', 'settings.js'), 'utf8');
         expect(settingsSource).toContain("'agent-subagents-max-subagents'");
         expect(settingsSource).toContain('maxSubagentsPerRun');
-        expect(settingsSource).toContain('子 Agent 单次任务累计上限必须是 1 到 8 的整数。');
+        expect(settingsSource).toContain('子 Agent 单次任务累计上限必须是 1 到 32 的整数。');
         const loopSource = fs.readFileSync(path.join(srcRoot, 'js', 'main', 'agent', 'loop.js'), 'utf8');
         expect(loopSource).toContain('subagentSettings.maxSubagentsPerRun');
-        expect(loopSource).toContain('Math.min(8, Math.floor(configuredMaxSubagents))');
+        expect(loopSource).toContain('Math.min(32, Math.floor(configuredMaxSubagents))');
         const runtimeSource = fs.readFileSync(path.join(srcRoot, 'js', 'main', 'agent', 'subagents', 'runtime.js'), 'utf8');
         expect(runtimeSource).toContain('subagents.maxSubagentsPerRun');
-        expect(runtimeSource).toContain('MAX_SUBAGENTS_PER_ROOT_SETTING = 8');
+        expect(runtimeSource).toContain('MAX_SUBAGENTS_PER_ROOT_SETTING = 32');
     });
 
     test('AC-19 V24-4：getBudgetPool/releaseBudgetPool 不再是死代码（loop 接线 + 池释放语义）', () => {

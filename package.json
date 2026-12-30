@@ -1,6 +1,6 @@
 {
   "name": "chat-in-one",
-  "version": "2.6.10",
+  "version": "2.6.11",
   "description": "LightPilot — 轻量本地优先的桌面 AI Agent 工作台：多模型接入、工作区工具执行、权限审批、子智能体协作、专家角色与 MCP 扩展",
   "main": "main.js",
   "scripts": {
@@ -23,6 +23,7 @@
     "test:agency": "electron test/electron/agency-agents-smoke.cjs",
     "test:external": "electron test/electron/agent-external.cjs",
     "test:subagent": "electron test/electron/agent-subagent.cjs",
+    "test:wechat": "electron test/electron/wechat-bot.cjs",
     "pretest:agent": "npm run build:assets",
     "pretest:stress": "npm run build:assets",
     "pretest:electron": "npm run build:assets",

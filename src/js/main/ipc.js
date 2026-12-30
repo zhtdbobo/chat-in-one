@@ -294,7 +294,7 @@ function setupIpcHandlers() {
             const normalizeSubagentSettings = require('./store').normalizeSubagentSettings;
             const subagents = typeof normalizeSubagentSettings === 'function'
                 ? normalizeSubagentSettings(settings.agent.subagents)
-                : { enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60, maxSubagentsPerRun: 4 };
+                : { enabled: false, maxConcurrent: 8, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60, maxSubagentsPerRun: 8 };
             const normalizeSkillsSettings = require('./store').normalizeSkillsSettings;
             const skills = typeof normalizeSkillsSettings === 'function'
                 ? normalizeSkillsSettings(settings.agent.skills)
@@ -408,7 +408,7 @@ function setupIpcHandlers() {
             const normalizeSubagentSettings = require('./store').normalizeSubagentSettings;
             const storedSubagents = typeof normalizeSubagentSettings === 'function'
                 ? normalizeSubagentSettings(base.subagents)
-                : { enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60, maxSubagentsPerRun: 4 };
+                : { enabled: false, maxConcurrent: 8, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60, maxSubagentsPerRun: 8 };
             const requestedSubagents = requested.subagents && typeof requested.subagents === 'object' && !Array.isArray(requested.subagents)
                 ? requested.subagents : null;
             const nextSubagents = requestedSubagents && typeof normalizeSubagentSettings === 'function'
@@ -1636,6 +1636,14 @@ function setupIpcHandlers() {
     require('./workspaceFiles').registerWorkspaceFilesIpc(
         handleTrusted, resolveRegisteredWorkspaceRoot, require('electron').shell || null
     );
+    handleTrusted('sandbox-label-fallback-get', () => ({ enabled: getStore()?.get('sandboxLabelFallbackFullAuto') === true }));
+    handleTrusted('sandbox-label-fallback-set', (_event, payload = {}) => {
+        const enabled = !!(payload && payload.enabled === true);
+        getStore()?.set('sandboxLabelFallbackFullAuto', enabled);
+        return { ok: true, enabled };
+    });
+    const wechatModule = require('./wechat');
+    wechatModule.registerWechatBotIpc(handleTrusted, wechatModule.getWechatBotManager());
 }
 
 module.exports = {

@@ -1296,10 +1296,16 @@ async function main() {
                 document.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', ctrlKey: true, bubbles: true, cancelable: true }));
                 const cur3 = state.chats.find(c => c.id === state.currentChatId);
                 const r3 = { ws: cur3 && cur3.workspaceId };
+                switchChat('cn-a');
+                state.activeRequests = { 'req-busy-cn': { requestId: 'req-busy-cn', chatId: 'cn-a' } };
+                updateRequestControls();
                 state.isStreaming = true;
-                const countBeforeBusy = state.chats.length;
+                const prevCur = state.currentChatId;
                 document.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', ctrlKey: true, bubbles: true, cancelable: true }));
-                const r4 = { count: state.chats.length, before: countBeforeBusy };
+                const afterCur = state.chats.find(c => c.id === state.currentChatId);
+                const r4 = { changed: state.currentChatId !== prevCur, ws: afterCur && afterCur.workspaceId, blank: !!(afterCur && afterCur.messages.length === 0) };
+                state.activeRequests = {};
+                updateRequestControls();
                 state.isStreaming = false;
                 return { before, r1, r2, r3, r4 };
             })()`);
@@ -1308,7 +1314,9 @@ async function main() {
             assert.equal(facts.r1.ws, v21WorkspaceA, 'Ctrl+N 新对话应绑定当前工作区');
             assert.equal(facts.r2.ws, 'ws-default', '旧对比只读时 Ctrl+N 应落在默认工作区');
             assert.equal(facts.r3.ws, 'ws-default', '未选择工作区对话时 Ctrl+N 应落在默认工作区');
-            assert.equal(facts.r4.count, facts.r4.before, '运行中 Ctrl+N 不应响应');
+            assert.equal(facts.r4.changed, true, '任务运行中 Ctrl+N 应响应并切到新对话/空白对话');
+            assert.equal(facts.r4.ws, v21WorkspaceA, '忙碌时 Ctrl+N 目标工作区为当前会话工作区');
+            assert.equal(facts.r4.blank, true, '忙碌时 Ctrl+N 目标是空白对话且不复用正在跑的会话');
         });
 
         await runCheck('v21:direct-flag-ignored', async () => {

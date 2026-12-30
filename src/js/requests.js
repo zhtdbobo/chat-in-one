@@ -1,10 +1,19 @@
 // Register identities before sending IPC. Keep text outside DOM attributes and batch display work.
 let requestStatusTimer = null;
 function isChatBusy() { return state.isStreaming || state.isCompressing; }
+function hasActiveRequestsForChat(chatId) {
+    return Object.values(state.activeRequests || {}).some(r => r && r.chatId === chatId);
+}
+// Chat-scoped busy: a run in chat A never locks chat B's send/stop controls.
+// Context compression stays global while it rewrites history.
+function isCurrentChatBusy() {
+    return !!state.isCompressing || hasActiveRequestsForChat(state.currentChatId);
+}
 function updateRequestControls() {
     state.isStreaming = Object.keys(state.activeRequests || {}).length > 0;
-    sendBtn.disabled = isChatBusy(); sendBtn.style.display = state.isStreaming ? 'none' : 'flex';
-    stopBtn.style.display = state.isStreaming ? 'flex' : 'none';
+    const currentBusy = isCurrentChatBusy();
+    sendBtn.disabled = currentBusy; sendBtn.style.display = currentBusy ? 'none' : 'flex';
+    stopBtn.style.display = currentBusy ? 'flex' : 'none';
     if (state.isStreaming && !requestStatusTimer) requestStatusTimer = setInterval(() => {
         Object.values(state.activeRequests).forEach(updateActiveRequestStatus);
     }, 1000);
@@ -12,7 +21,13 @@ function updateRequestControls() {
     if (typeof Agent !== 'undefined' && typeof Agent.syncHeader === 'function') Agent.syncHeader();
 }
 function beginChatRequests(requests) {
-    state.activeRequests = {};
+    state.activeRequests = state.activeRequests || {};
+    // Keep other chats' in-flight requests intact so runs in different chats
+    // can progress (and be switched between) concurrently.
+    const startingChatIds = new Set(requests.map(r => r && r.chatId));
+    for (const [key, prev] of Object.entries(state.activeRequests)) {
+        if (prev && startingChatIds.has(prev.chatId)) delete state.activeRequests[key];
+    }
     for (const request of requests) {
         const active = { ...request, element: null, contentDiv: null, startedAt: Date.now(), lastActivityAt: Date.now(),
             phase: '正在等待响应', content: new MessageTextBuffer(), reasoning: new MessageTextBuffer() };
@@ -26,14 +41,16 @@ function beginChatRequests(requests) {
         const contentDiv = element.querySelector('.message-content');
         active.element = element;
         active.contentDiv = contentDiv;
-        messagesList.appendChild(element);
+        if (active.chatId === state.currentChatId || !state.currentChatId) messagesList.appendChild(element);
         if (contentDiv) contentDiv.messageTextBuffer = active.content;
         state.activeRequests[request.requestId] = active;
         renderActiveRequest(active); updateActiveRequestStatus(active); scrollRequestToBottom(active);
     }
     updateRequestControls();
+    if (typeof renderChatList === 'function') { try { renderChatList(); } catch (_) {} }
 }
 function scrollRequestToBottom(request) {
+    if (request && request.chatId && request.chatId !== state.currentChatId) return;
     scrollToBottom();
 }
 function getActiveRequest(data) {
@@ -161,21 +178,30 @@ function finishChatRequest(data) {
         firstTokenLatency: data.firstTokenLatency ?? request.firstTokenLatency,
         totalDurationMs: data.totalDurationMs ?? Math.max(0, Date.now() - request.startedAt), time: data.time
     };
-    const replacement = renderMessageItem('assistant', message.content, message);
-    request.element.replaceWith(replacement); request.element = replacement;
     if (chat) { chat.messages.push(message); saveChats(); }
+    if (state.currentChatId === request.chatId) {
+        const replacement = renderMessageItem('assistant', message.content, message);
+        if (request.element && typeof request.element.replaceWith === 'function') {
+            request.element.replaceWith(replacement); request.element = replacement;
+        } else if (typeof renderMessages === 'function') {
+            renderMessages(chat ? chat.messages : [message]);
+        }
+    }
     if (typeof window !== 'undefined' && typeof window.updateSessionStatsBar === 'function') {
         try { window.updateSessionStatsBar(); } catch (_) {}
     }
     delete state.activeRequests[data.requestId]; updateRequestControls();
+    if (typeof renderChatList === 'function') { try { renderChatList(); } catch (_) {} }
     if (typeof Agent !== 'undefined' && typeof Agent.onRequestFinished === 'function') {
         try { Agent.onRequestFinished(request, message, data); } catch (error) { console.error('Agent.onRequestFinished failed:', error); }
     }
     if (data.error || warning) showNotification(data.error || warning, 'warning', 8000);
-    if (!isChatBusy()) messageInput.focus(); scrollRequestToBottom(request);
+    if (!isCurrentChatBusy() && state.currentChatId === request.chatId && messageInput) messageInput.focus();
+    scrollRequestToBottom(request);
 }
 function stopChatRequests() {
-    const requests = Object.values(state.activeRequests || {}), ids = requests.map(r => r.requestId);
+    const requests = Object.values(state.activeRequests || {}).filter(r => r && (!state.currentChatId || r.chatId === state.currentChatId));
+    const ids = requests.map(r => r.requestId);
     if (typeof Agent !== 'undefined' && typeof Agent.closeApprovalsForRequests === 'function') Agent.closeApprovalsForRequests(ids);
     else if (typeof AgentUi !== 'undefined' && typeof AgentUi.cancelApprovalsForRequests === 'function') AgentUi.cancelApprovalsForRequests(ids);
     window.api.stopStream(ids).catch(error => showNotification(error.message, 'error'));

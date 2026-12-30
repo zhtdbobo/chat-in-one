@@ -716,11 +716,11 @@ describe('v2.4 C settings UI: subagent fields render/save/disable', () => {
         const { c, elements } = loadSettingsWithDom(undefined);
         c.openSettings();
         expect(elements.get('agent-subagents-enabled').checked).toBe(false);
-        expect(elements.get('agent-subagents-max-concurrent').value).toBe('2');
+        expect(elements.get('agent-subagents-max-concurrent').value).toBe('8');
         expect(elements.get('agent-subagents-max-depth').value).toBe('1');
         expect(elements.get('agent-subagents-max-steps').value).toBe('12');
         expect(elements.get('agent-subagents-tool-budget').value).toBe('60');
-        expect(elements.get('agent-subagents-max-subagents').value).toBe('4');
+        expect(elements.get('agent-subagents-max-subagents').value).toBe('8');
         const toggle = elements.get('agent-subagents-enabled');
         toggle.checked = true;
         toggle.listeners.change[0]();
@@ -745,10 +745,10 @@ describe('v2.4 C settings UI: subagent fields render/save/disable', () => {
 
         // invalid concurrency
         c.openSettings();
-        elements.get('agent-subagents-max-concurrent').value = '5';
+        elements.get('agent-subagents-max-concurrent').value = '33';
         await c.handleSettingsSave({ preventDefault() {} });
         expect(saved).toHaveLength(1);
-        expect(notifications.at(-1)).toEqual({ message: '子 Agent 并发上限必须是 1 到 4 的整数。', type: 'error' });
+        expect(notifications.at(-1)).toEqual({ message: '子 Agent 并发上限必须是 1 到 32 的整数。', type: 'error' });
         // invalid depth
         c.openSettings();
         elements.get('agent-subagents-max-depth').value = '3';
@@ -769,10 +769,10 @@ describe('v2.4 C settings UI: subagent fields render/save/disable', () => {
         expect(notifications.at(-1).message).toBe('子 Agent 工具调用上限必须是 1 到 200 的整数。');
         // invalid max subagents per run
         c.openSettings();
-        elements.get('agent-subagents-max-subagents').value = '9';
+        elements.get('agent-subagents-max-subagents').value = '33';
         await c.handleSettingsSave({ preventDefault() {} });
         expect(saved).toHaveLength(1);
-        expect(notifications.at(-1).message).toBe('子 Agent 单次任务累计上限必须是 1 到 8 的整数。');
+        expect(notifications.at(-1).message).toBe('子 Agent 单次任务累计上限必须是 1 到 32 的整数。');
     });
 });
 

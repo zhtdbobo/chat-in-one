@@ -336,17 +336,25 @@
             this.open = !!open;
             try { localStorage.setItem('lightpilot.rightSidebarOpen', this.open ? 'true' : 'false'); } catch (_) {}
             this.applyVisibility();
+            if (typeof window !== 'undefined' && window.StartupLayout && typeof window.StartupLayout.recompute === 'function') {
+                try { window.StartupLayout.recompute(); } catch (_) {}
+            }
+        },
+
+        isEffectivelyOpen() {
+            return !!this.open && !this._spaceSuppressed;
         },
 
         applyVisibility() {
             const aside = document.getElementById('right-sidebar');
-            if (aside) aside.hidden = !this.open;
+            const effective = this.isEffectivelyOpen();
+            if (aside) aside.hidden = !effective;
             const btn = document.getElementById('right-sidebar-toggle');
-            if (btn) btn.setAttribute('aria-pressed', this.open ? 'true' : 'false');
+            if (btn) btn.setAttribute('aria-pressed', effective ? 'true' : 'false');
             if (typeof window !== 'undefined' && window.DshWidgets && typeof window.DshWidgets.renderEnvCard === 'function') {
                 try { window.DshWidgets.renderEnvCard(); } catch (_) {}
             }
-            if (this.open) this.refresh();
+            if (effective) this.refresh();
         },
 
         saveSheets() {
@@ -510,14 +518,84 @@
             this.renderSheets();
         },
 
+        _sheetCardDefs() {
+            return [
+                { id: 'files', title: '工作区文件', sub: '浏览、预览和管理会话工作区文件（Ctrl+P）', icon: 'ph-folder-simple', tone: 'amber' },
+                { id: 'terminal', title: '新建终端', sub: '在会话工作区运行命令（Ctrl+`）', icon: 'ph-terminal', tone: 'blue' },
+                { id: 'git', title: 'Git 状态', sub: '查看分支状态、变更文件与只读 diff', icon: 'ph-git-branch', tone: 'purple' },
+                { id: 'todo', title: 'TODO 清单', sub: '查看当前任务的待办清单与 JSON', icon: 'ph-list-checks', tone: 'green' },
+                { id: 'subagents', title: '子智能体', sub: '开关当前会话子智能体并查看子任务状态', icon: 'ph-git-fork', tone: 'cyan' }
+            ];
+        },
+
+        _fillStartCards(container) {
+            if (!container) return;
+            for (const card of this._sheetCardDefs()) {
+                const opened = this.openSheets.includes(card.id);
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'rs-start-card' + (opened ? ' opened' : '');
+                btn.dataset.sheetOption = card.id;
+                const iconBox = document.createElement('span');
+                iconBox.className = 'rs-card-icon ' + card.tone;
+                iconBox.appendChild(Object.assign(document.createElement('i'), { className: 'ph ' + card.icon }));
+                const textBox = document.createElement('span');
+                textBox.className = 'rs-card-text';
+                const t = document.createElement('span');
+                t.className = 'rs-card-title';
+                t.textContent = card.title;
+                const sub = document.createElement('span');
+                sub.className = 'rs-card-sub';
+                sub.textContent = card.sub;
+                textBox.append(t, sub);
+                const stateEl = document.createElement('span');
+                stateEl.className = 'rs-card-state' + (opened ? ' is-open' : '');
+                stateEl.title = opened ? '已打开（点击切换过去）' : '点击添加标签';
+                stateEl.appendChild(Object.assign(document.createElement('i'), { className: 'ph ' + (opened ? 'ph-check' : 'ph-plus') }));
+                btn.append(iconBox, textBox, stateEl);
+                btn.addEventListener('click', e => { e.stopPropagation(); this.openSheetFromStart(card.id); });
+                container.appendChild(btn);
+            }
+        },
+
+        resetToStartPage() {
+            this.openSheets = [];
+            this.activeSheet = null;
+            this._sheetMenuOpen = false;
+            this.saveSheets();
+            this.renderSheets();
+        },
+
         renderSheets() {
             this.openSheets = sanitizeOpenSheets(this.openSheets);
             if (!this.openSheets.includes(this.activeSheet)) this.activeSheet = this.openSheets[0] || null;
-            if (!this.openSheets.length) {
-                if (!this._emptyMenuAutoShown) { this._emptyMenuAutoShown = true; this._sheetMenuOpen = true; }
-            } else this._emptyMenuAutoShown = false;
+            const isStartPage = this.openSheets.length === 0;
             const hint = document.getElementById('rs-no-sheet-hint');
-            if (hint) hint.hidden = !!this.activeSheet || this._sheetMenuOpen;
+            if (hint) hint.hidden = true; // replaced by in-flow start page
+            const startPage = document.getElementById('rs-start-page');
+            if (startPage) {
+                startPage.hidden = !isStartPage;
+                if (isStartPage) {
+                    startPage.textContent = '';
+                    const hero = document.createElement('div');
+                    hero.className = 'rs-start-hero';
+                    const heroIcon = document.createElement('div');
+                    heroIcon.className = 'rs-start-hero-icon';
+                    heroIcon.appendChild(Object.assign(document.createElement('i'), { className: 'ph ph-squares-four' }));
+                    const heroTitle = document.createElement('div');
+                    heroTitle.className = 'rs-start-hero-title';
+                    heroTitle.textContent = '开始';
+                    const heroSub = document.createElement('div');
+                    heroSub.className = 'rs-start-hero-sub';
+                    heroSub.textContent = '新对话默认不打开标签。点下面卡片添加工具面板，或点右上角 + 添加。';
+                    hero.append(heroIcon, heroTitle, heroSub);
+                    startPage.appendChild(hero);
+                    const grid = document.createElement('div');
+                    grid.className = 'rs-start-page-grid';
+                    this._fillStartCards(grid);
+                    startPage.appendChild(grid);
+                }
+            }
             const tabsEl = document.getElementById('rs-sheet-tabs');
             if (tabsEl) {
                 tabsEl.textContent = '';
@@ -534,17 +612,15 @@
                     const icon = document.createElement('i');
                     icon.className = 'ph ' + def.icon;
                     tab.append(icon, document.createTextNode(def.label));
-                    if (this.openSheets.length > 1) {
-                        const close = document.createElement('span');
-                        close.className = 'rs-sheet-close';
-                        close.textContent = '×';
-                        close.title = '关闭该标签（可在 + 中重新添加）';
-                        close.addEventListener('click', e => {
-                            e.stopPropagation();
-                            this.closeSheet(id);
-                        });
-                        tab.appendChild(close);
-                    }
+                    const close = document.createElement('span');
+                    close.className = 'rs-sheet-close';
+                    close.textContent = '×';
+                    close.title = this.openSheets.length > 1 ? '关闭该标签' : '关闭标签，回到开始页';
+                    close.addEventListener('click', e => {
+                        e.stopPropagation();
+                        this.closeSheet(id);
+                    });
+                    tab.appendChild(close);
                     tab.addEventListener('click', () => this.selectSheet(id));
                     tabsEl.appendChild(tab);
                 }
@@ -559,41 +635,9 @@
                     menu.textContent = '';
                     const head = document.createElement('div');
                     head.className = 'rs-start-head';
-                    head.textContent = '选择要添加的工具';
+                    head.textContent = '添加或切换工具标签';
                     menu.appendChild(head);
-                    const cards = [
-                        { id: 'files', title: '工作区文件', sub: '浏览、预览和管理会话工作区文件（Ctrl+P）', icon: 'ph-folder-simple', tone: 'amber' },
-                        { id: 'terminal', title: '新建终端', sub: '在会话工作区运行命令（Ctrl+`）', icon: 'ph-terminal', tone: 'blue' },
-                        { id: 'git', title: 'Git 状态', sub: '查看分支状态、变更文件与只读 diff', icon: 'ph-git-branch', tone: 'purple' },
-                        { id: 'todo', title: 'TODO 清单', sub: '查看当前任务的待办清单与 JSON', icon: 'ph-list-checks', tone: 'green' },
-                        { id: 'subagents', title: '子智能体', sub: '开关内置子智能体并查看子任务状态', icon: 'ph-git-fork', tone: 'cyan' }
-                    ];
-                    for (const card of cards) {
-                        const opened = this.openSheets.includes(card.id);
-                        const btn = document.createElement('button');
-                        btn.type = 'button';
-                        btn.className = 'rs-start-card' + (opened ? ' opened' : '');
-                        btn.dataset.sheetOption = card.id;
-                        const iconBox = document.createElement('span');
-                        iconBox.className = 'rs-card-icon ' + card.tone;
-                        iconBox.appendChild(Object.assign(document.createElement('i'), { className: 'ph ' + card.icon }));
-                        const textBox = document.createElement('span');
-                        textBox.className = 'rs-card-text';
-                        const t = document.createElement('span');
-                        t.className = 'rs-card-title';
-                        t.textContent = card.title;
-                        const sub = document.createElement('span');
-                        sub.className = 'rs-card-sub';
-                        sub.textContent = card.sub;
-                        textBox.append(t, sub);
-                        const stateEl = document.createElement('span');
-                        stateEl.className = 'rs-card-state' + (opened ? ' is-open' : '');
-                        stateEl.title = opened ? '已打开（点击切换过去）' : '点击添加标签';
-                        stateEl.appendChild(Object.assign(document.createElement('i'), { className: 'ph ' + (opened ? 'ph-check' : 'ph-plus') }));
-                        btn.append(iconBox, textBox, stateEl);
-                        btn.addEventListener('click', e => { e.stopPropagation(); this.openSheetFromStart(card.id); });
-                        menu.appendChild(btn);
-                    }
+                    this._fillStartCards(menu);
                 }
             }
             for (const def of SHEETS) {
@@ -605,6 +649,7 @@
             }
             const body = document.getElementById('right-sidebar-body');
             if (body && body.classList) {
+                body.classList.toggle('rs-body-start-mode', isStartPage);
                 body.classList.toggle('rs-body-terminal-mode', this.activeSheet === 'terminal');
                 body.classList.toggle('rs-body-files-mode', this.activeSheet === 'files');
             }
@@ -956,7 +1001,7 @@
             if (summaryEl) {
                 const subCfg = (typeof state !== 'undefined' && state.settings && state.settings.agent && state.settings.agent.subagents) || {};
                 summaryEl.textContent = subCfg.enabled === true
-                    ? ('已开启 · 并发 ≤' + (subCfg.maxConcurrent || 2) + ' · 每任务 ≤' + (subCfg.maxSubagentsPerRun || 4) + ' 个（在「设置 → 子智能体」调整）')
+                    ? ('已开启 · 并发 ≤' + (subCfg.maxConcurrent || 8) + ' · 每任务 ≤' + (subCfg.maxSubagentsPerRun || 8) + ' 个（在「设置 → 子智能体」调整）')
                     : '当前未开启；点上方「子智能体 关」可开启';
             }
             if (!list) return;

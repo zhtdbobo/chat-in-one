@@ -267,7 +267,7 @@ describe('gates: concurrency / depth / per-root cap (AC-17/18/19)', () => {
 
     test('third concurrent spawn -> concurrency_limit (not queued); duplicate name -> duplicate_subagent_name; per-root cap -> subagent_limit', () => {
         const { host, run } = hostFor();
-        const runtime = createDelegationRuntime(host);
+        const runtime = createDelegationRuntime({ ...host, subagents: { ...host.subagents, maxSubagentsPerRun: 4 } });
         const a = manager.registerSubagent({ rootRunId: run.runId, parentRunId: run.runId, parentRequestId: 'req-gate', parentController: host.controller, name: 'a', depth: 1 });
         const b = manager.registerSubagent({ rootRunId: run.runId, parentRunId: run.runId, parentRequestId: 'req-gate', parentController: host.controller, name: 'b', depth: 1 });
         expect(runtime.checkSpawn({ name: 'c' })).toMatchObject({ ok: false, code: 'concurrency_limit' });
@@ -383,15 +383,15 @@ describe('AC-23 compatibility and rollback', () => {
         expect(s.listRuns({ chatId: 'chat-future' }).map(r => r.runId)).toEqual([id]);
     });
 
-    test('settings normalisation is 6 fields (v2.4.x adds maxSubagentsPerRun, clamped 1–8)', () => {
+    test('settings normalisation is 6 fields (maxConcurrent & maxSubagentsPerRun clamped 1–32)', () => {
         const actual = jest.requireActual('../../src/js/main/store');
         const normalized = actual.normalizeSubagentSettings({
             enabled: true, maxConcurrent: 99, maxDepth: 99, subagentMaxSteps: 99, subagentToolCallBudget: 999,
             maxSubagentsPerRun: 99
         });
         expect(normalized).toEqual({
-            enabled: true, maxConcurrent: 4, maxDepth: 2, subagentMaxSteps: 50, subagentToolCallBudget: 200,
-            maxSubagentsPerRun: 8
+            enabled: true, maxConcurrent: 32, maxDepth: 2, subagentMaxSteps: 50, subagentToolCallBudget: 200,
+            maxSubagentsPerRun: 32
         });
     });
 });

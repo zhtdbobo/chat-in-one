@@ -83,8 +83,8 @@ afterEach(() => {
 describe('store: settings.agent.subagents defaults and clamping (AC-4)', () => {
     test('defaults are disabled and the section is frozen', () => {
         expect(DEFAULT_AGENT_SETTINGS.subagents).toEqual({
-            enabled: false, maxConcurrent: 2, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60,
-            maxSubagentsPerRun: 4
+            enabled: false, maxConcurrent: 8, maxDepth: 1, subagentMaxSteps: 12, subagentToolCallBudget: 60,
+            maxSubagentsPerRun: 8
         });
         expect(Object.isFrozen(DEFAULT_AGENT_SETTINGS.subagents)).toBe(true);
     });
@@ -96,7 +96,7 @@ describe('store: settings.agent.subagents defaults and clamping (AC-4)', () => {
         expect(normalizeSubagentSettings({
             enabled: true, maxConcurrent: 99, maxDepth: 0, subagentMaxSteps: 500, subagentToolCallBudget: -3,
             maxSubagentsPerRun: 99
-        })).toEqual({ enabled: true, maxConcurrent: 4, maxDepth: 1, subagentMaxSteps: 50, subagentToolCallBudget: 1, maxSubagentsPerRun: 8 });
+        })).toEqual({ enabled: true, maxConcurrent: 32, maxDepth: 1, subagentMaxSteps: 50, subagentToolCallBudget: 1, maxSubagentsPerRun: 32 });
         expect(normalizeSubagentSettings({ enabled: 'yes' }).enabled).toBe(false);
         expect(normalizeSubagentSettings(null)).toEqual(DEFAULT_AGENT_SETTINGS.subagents);
     });
