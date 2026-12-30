@@ -328,6 +328,18 @@ describe('WechatBotManager runtime', () => {
             workspaceFilesModule: extraDeps.workspaceFilesModule || { listWorkspaceDir: async () => ({ ok: true, relPath: '.', items: [{ name: 'src', isDir: true, relPath: 'src' }, { name: 'a.txt', isDir: false }] }), readWorkspaceFile: async (root, rel) => ({ ok: true, content: 'FILE:' + rel, size: 8 }) },
             workspacesModule: {
                 ensureDefaultWorkspace: () => ({ ok: true, workspace: { id: 'ws-default', path: path.join(dir, 'ws-default') } }),
+                getWorkspace: (id) => (store.get('agentWorkspaces') || []).find(w => w && w.id === id) || null,
+                setWorkspaceDefaultPermissionMode: (id, mode) => {
+                    const cur = store.get('agentWorkspaces') || [];
+                    store.set('agentWorkspaces', cur.map(w => {
+                        if (!w || w.id !== id) return w;
+                        const c = { ...w };
+                        if (mode === 'full-auto') c.defaultPermissionMode = 'full-auto';
+                        else delete c.defaultPermissionMode;
+                        return c;
+                    }));
+                    return { ok: true };
+                },
                 listWorkspaces: () => store.get('agentWorkspaces') || [{ id: 'ws-default', path: path.join(dir, 'ws-default') }],
                 addWorkspace: (p, opts = {}) => {
                     const abs = path.resolve(p);
@@ -801,7 +813,8 @@ describe('WechatBotManager runtime', () => {
         const grantState = permissionState.getEffectiveAuthoritativeState(chatId, wsId);
         expect(grantState.mode).toBe('full-auto');
         expect(grantState.grantId).toBeTruthy();
-        expect(permissionState.getPermissionState(chatId).confirmedBy).toBe('wechat-default');
+        expect(permissionState.getPermissionState(chatId).confirmedBy).toBe('workspace-default');
+        expect((store.get('agentWorkspaces') || []).find(w => w.id === wsId).defaultPermissionMode).toBe('full-auto');
         expect(permissionState.getEffectiveAuthoritativeState(chatId, 'some-other-workspace').mode).toBe('standard'); // workspace-scoped
 
         // /status reflects effective full-auto for WeChat workspace

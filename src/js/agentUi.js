@@ -735,6 +735,9 @@ const AgentUi = {
 
     // ------------------------------------------ v2 Phase A: permissions / workspace
     getChatPermissionMode(chat) {
+        if (typeof Agent !== 'undefined' && typeof Agent.getPermissionMode === 'function') {
+            return Agent.getPermissionMode(chat);
+        }
         // PB-B1: only the current chat's own grade; no cross-chat global fallback.
         const value = chat && typeof chat.permissionMode === 'string' ? chat.permissionMode : '';
         return value === 'readonly' || value === 'full-auto' ? value : 'standard';

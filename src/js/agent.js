@@ -195,9 +195,19 @@ const Agent = {
     getPermissionMode(chat = this.currentChat()) {
         const chatMode = chat && chat.permissionMode;
         if (['readonly', 'standard', 'full-auto'].includes(chatMode)) return chatMode;
-        // PB-B1: every chat shows only its own effective grade; never fall back
-        // to a global/session value from another chat.
+        // Workspace-level default grade (e.g. WeChat dedicated workspace): session
+        // view only, never written to disk by saveChats; explicit chat choice wins.
+        const wsDefault = chat && chat.workspaceId ? this.getWorkspaceDefaultPermissionMode(chat.workspaceId) : null;
+        if (wsDefault && chat) {
+            chat.permissionMode = wsDefault;
+            return wsDefault;
+        }
         return 'standard';
+    },
+
+    getWorkspaceDefaultPermissionMode(workspaceId) {
+        const ws = this.getWorkspace(workspaceId);
+        return ws && ws.defaultPermissionMode === 'full-auto' ? 'full-auto' : null;
     },
 
     // Session-level only: never written to chat, never saved to settings.
@@ -299,14 +309,14 @@ const Agent = {
 
     // PB-B1: clear a chat's authoritative permission state in the main process
     // (used when leaving a chat, changing its workspace or deleting it).
-    clearPermissionMode(chatId) {
+    clearPermissionMode(chatId, extraPayload = {}) {
         if (!chatId) return Promise.resolve({ ok: false, code: 'invalid_request' });
         const chat = (state.chats || []).find(item => item && item.id === chatId);
-        if (chat) chat.permissionMode = 'standard';
+        if (chat && !extraPayload.resetToWorkspaceDefault) chat.permissionMode = 'standard';
         const api = this.permissionModeApi();
         if (!api.set) return Promise.resolve({ ok: true, localOnly: true });
         try {
-            return Promise.resolve(api.set({ mode: 'standard', chatId }))
+            return Promise.resolve(api.set({ mode: 'standard', chatId, ...extraPayload }))
                 .then(result => ({ ok: !(result && result.ok === false), ...(result || {}) }))
                 .catch(error => ({ ok: false, code: 'error', error: error?.message || String(error) }));
         } catch (error) {
@@ -316,8 +326,14 @@ const Agent = {
 
     resetChatPermissionOnWorkspaceChange(chat) {
         if (!chat || !chat.id) return;
-        chat.permissionMode = 'standard';
-        void this.clearPermissionMode(chat.id);
+        const wsDefault = this.getWorkspaceDefaultPermissionMode(chat.workspaceId);
+        if (wsDefault) {
+            chat.permissionMode = wsDefault;
+            void this.clearPermissionMode(chat.id, { resetToWorkspaceDefault: true });
+        } else {
+            chat.permissionMode = 'standard';
+            void this.clearPermissionMode(chat.id);
+        }
         if (typeof AgentUi !== 'undefined' && typeof AgentUi.syncPermissionModeUi === 'function') {
             try { AgentUi.syncPermissionModeUi(); } catch (_) {}
         }
@@ -423,6 +439,7 @@ const Agent = {
             }
         } catch (_) { list = Array.isArray(state.agentWorkspaces) ? state.agentWorkspaces : []; }
         state.agentWorkspaces = list;
+        try { if (typeof AgentUi !== 'undefined' && typeof AgentUi.syncPermissionModeUi === 'function') AgentUi.syncPermissionModeUi(); } catch (_) {}
         if (document.getElementById('agent-workspace-modal')?.style.display !== 'none') this.renderWorkspaceModal();
         this.syncHeader();
         if (typeof renderChatList === 'function') {

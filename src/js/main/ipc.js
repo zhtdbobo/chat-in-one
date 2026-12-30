@@ -1333,9 +1333,13 @@ function setupIpcHandlers() {
                 if (isDanger) permissionState.grantDangerFullAccess(chatId, { grantId, confirmedAt, workspaceId });
                 else permissionState.grantFullAuto(chatId, { grantId, confirmedAt, workspaceId });
             } else {
-                permissionState.setPermissionState(chatId, mode, {
-                    grantId: null, confirmedAt: null, confirmedBy: null, workspaceId: null
-                });
+                if (payload.resetToWorkspaceDefault === true && mode === 'standard') {
+                    permissionState.clearPermissionState(chatId);
+                } else {
+                    permissionState.setPermissionState(chatId, mode, {
+                        grantId: null, confirmedAt: null, confirmedBy: null, workspaceId: null
+                    });
+                }
                 removePermissionModeTokensForChats([chatId]);
             }
             const state = permissionState.getPermissionState(chatId);

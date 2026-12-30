@@ -231,6 +231,7 @@ class WechatBotManager {
         this.lastProducedByChat = new Map(); // chatId -> [workspace-relative paths from latest run]
 
         this._loadState();
+        try { this._registerWechatWorkspaceDefaultPermission(this._wechatWorkspaceId()); } catch (_) {}
     }
 
     _defaultSafeStorage() {
@@ -920,22 +921,30 @@ class WechatBotManager {
         return this.deps.permissionStateModule || (this.deps.permissionStateModule = require('../agent/permissionState'));
     }
 
-    // WeChat remote-control workspace defaults to full-auto for convenience on
-    // mobile, still bound to the fixed WeChat workspace (sandbox workspace-write)
-    // and never overrides an explicit user downgrade to standard/readonly made
-    // during the current app session. Not persisted to chats/disk.
-    _ensureWechatDefaultPermission(chat) {
-        if (!chat || !chat.id) return;
+    // Register the WeChat dedicated workspace's defaultPermissionMode on the
+    // workspace record so desktop UI and main permissionState share one source.
+    _registerWechatWorkspaceDefaultPermission(wsId) {
+        if (!wsId) return;
         try {
+            const wsMod = this._getWorkspacesModule();
             const ps = this._getPermissionStateModule();
-            const state = ps.getPermissionState(chat.id);
-            if (state.source === 'default') {
-                ps.grantFullAuto(chat.id, {
-                    workspaceId: this._wechatWorkspaceId(),
-                    confirmedBy: 'wechat-default'
-                });
+            if (typeof ps.setWorkspaceDefaultMode === 'function') {
+                if (this._lastWechatDefaultWsId && this._lastWechatDefaultWsId !== wsId) ps.setWorkspaceDefaultMode(this._lastWechatDefaultWsId, null);
+                ps.setWorkspaceDefaultMode(wsId, 'full-auto');
             }
+            if (typeof wsMod.setWorkspaceDefaultPermissionMode === 'function') {
+                if (this._lastWechatDefaultWsId && this._lastWechatDefaultWsId !== wsId) {
+                    try { wsMod.setWorkspaceDefaultPermissionMode(this._lastWechatDefaultWsId, null); } catch (_) {}
+                }
+                wsMod.setWorkspaceDefaultPermissionMode(wsId, 'full-auto');
+            }
+            this._lastWechatDefaultWsId = wsId;
         } catch (_) {}
+    }
+
+    _ensureWechatDefaultPermission(chat) {
+        if (!chat || !chat.id) return this._wechatPermissionModeFor(chat);
+        this._registerWechatWorkspaceDefaultPermission(this._wechatWorkspaceId());
         return this._wechatPermissionModeFor(chat);
     }
 
@@ -995,6 +1004,7 @@ class WechatBotManager {
         }
         this.data.workspacePath = abs;
         const workspaceId = this._wechatWorkspaceId();
+        this._registerWechatWorkspaceDefaultPermission(workspaceId);
         this._persistState();
         // Keep WeChat-owned conversations grouped under this workspace in desktop sidebar.
         try {

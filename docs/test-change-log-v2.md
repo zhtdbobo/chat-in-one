@@ -810,3 +810,10 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
 - `test/unit/context-dsh-parity.test.js`（跨轮持久化压缩检查点回放、溢出先剪工具结果后重试并跨轮 `buildTranscript` 回放剪后内容且原 JSONL 原文不变、纯 `buildTranscript` 本地 `context-compacted` splice + `context-pruned` 顺序回放）；
 - `test/unit/sandbox-escalation-loop.test.js`（真实 `handleAgentRequest` + ApprovalBroker 验证 `full-auto` 和会话 `approvalMemory` 均不能跳过提权审批、`allow_once` 单次无沙箱执行且 `remember:true` 不写会话授权、二次申请仍弹窗且 `deny` 不执行）；
 - `wechat-bot.test.js` 新增微信专用工作区默认 `full-auto`、工作区绑定、尊重用户会话内降级为 standard/readonly、不落盘用例。
+
+
+## 15. v2.6.14 热修（微信工作区默认完全权限同步到桌面 UI 与新建会话）
+
+- 背景：v2.6.13 只在微信发消息时写入主进程内存授权，桌面权限下拉框/胶囊读的是渲染层 `chat.permissionMode` 未同步，且新建会话和旧会话未发微信消息前仍显示「工作区内修改（standard）」。
+- 新增 `test/unit/workspace-default-full-auto.test.js`（3 项）：验证主进程 `workspaces.setWorkspaceDefaultPermissionMode` 白名单透传与 `addWorkspace` 拒绝外部传入默认权限、`permissionState.getEffectiveAuthoritativeState` 自动物化绑定工作区的 `workspace-default` 授权且尊重显式降级、清除后恢复默认；VM 加载真实 `agent.js` + `agentUi.js` + `chat.js` 验证 `AgentUi.syncPermissionUi` 下拉框与胶囊文案显示「完全权限」、`createNewChat('ws-wechat')` 默认 `full-auto`、普通工作区仍默认 `standard`、手动降级后保持。
+- 同步更新 `wechat-bot.test.js` 授权来源断言为 `confirmedBy:'workspace-default'` 并校验工作区记录标记。

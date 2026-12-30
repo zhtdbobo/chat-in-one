@@ -90,6 +90,9 @@ function createNewChat(workspaceId) {
         && !(typeof hasActiveRequestsForChat === 'function' && hasActiveRequestsForChat(chat.id))
         && !(chat.agent && chat.agent.runId) && !chat.legacyComparison);
     if (blank) {
+        const blankWsDefault = typeof Agent !== 'undefined' && typeof Agent.getWorkspaceDefaultPermissionMode === 'function'
+            ? Agent.getWorkspaceDefaultPermissionMode(targetWs) : null;
+        if (blankWsDefault && !blank.permissionMode) blank.permissionMode = blankWsDefault;
         if (!state.collapsedWorkspaces) state.collapsedWorkspaces = new Set();
         state.collapsedWorkspaces.delete(targetWs);
         persistCollapsedWorkspaces();
@@ -99,11 +102,14 @@ function createNewChat(workspaceId) {
     }
 
     const defaultSubagentsOn = !!(state.settings && state.settings.agent && state.settings.agent.subagents && state.settings.agent.subagents.enabled === true);
+    const wsDefaultMode = typeof Agent !== 'undefined' && typeof Agent.getWorkspaceDefaultPermissionMode === 'function'
+        ? Agent.getWorkspaceDefaultPermissionMode(targetWs) : null;
     const newChat = {
         id: generateId(),
         title: "新对话",
         model: defaultModel,
         workspaceId: targetWs,
+        ...(wsDefaultMode ? { permissionMode: wsDefaultMode } : {}),
         messages: [],
         skillId: null, // 默认新对话不使用搭档
         ...(defaultSubagentsOn ? { subagentsEnabled: true } : {})

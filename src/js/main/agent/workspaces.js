@@ -43,7 +43,11 @@ function listWorkspaces() {
     const stored = getStore()?.get('agentWorkspaces');
     if (!Array.isArray(stored)) return [];
     const list = stored.filter(item => item && typeof item === 'object' && typeof item.id === 'string' && typeof item.path === 'string')
-        .map(item => ({ id: item.id, name: String(item.name || pathApi.basename(item.path) || item.id), path: item.path, addedAt: Number(item.addedAt) || 0, available: isDirectory(item.path) }));
+        .map(item => ({
+            id: item.id, name: String(item.name || pathApi.basename(item.path) || item.id),
+            path: item.path, addedAt: Number(item.addedAt) || 0, available: isDirectory(item.path),
+            ...(item.defaultPermissionMode === 'full-auto' ? { defaultPermissionMode: 'full-auto' } : {})
+        }));
     // v2.1: default workspace is always first; other workspaces keep add order.
     return list.sort((a, b) => {
         if (a.id === DEFAULT_WORKSPACE_ID && b.id !== DEFAULT_WORKSPACE_ID) return -1;
@@ -55,6 +59,29 @@ function listWorkspaces() {
 function getWorkspace(id) {
     if (typeof id !== 'string' || !id) return null;
     return listWorkspaces().find(item => item.id === id) || null;
+}
+
+// Main-process managed workspace default permission mode (never accepted from
+// untrusted addWorkspace options). Used by the WeChat dedicated workspace so
+// desktop UI and main loop share one default.
+function setWorkspaceDefaultPermissionMode(id, mode) {
+    if (typeof id !== 'string' || !id) return { ok: false, error: '缺少工作区 ID' };
+    const nextMode = mode === 'full-auto' ? 'full-auto' : null;
+    const store = getStore();
+    const raw = store && typeof store.get === 'function' ? store.get('agentWorkspaces') : null;
+    if (!Array.isArray(raw)) return { ok: false, error: '工作区列表不可用' };
+    const target = raw.find(w => w && w.id === id);
+    if (!target) return { ok: false, error: '工作区不存在' };
+    if ((target.defaultPermissionMode || null) === nextMode) return { ok: true, changed: false, workspace: getWorkspace(id) };
+    const next = raw.map(w => {
+        if (!w || w.id !== id) return w;
+        const copy = { ...w };
+        if (nextMode) copy.defaultPermissionMode = nextMode;
+        else delete copy.defaultPermissionMode;
+        return copy;
+    });
+    store.set('agentWorkspaces', next);
+    return { ok: true, changed: true, workspace: getWorkspace(id) };
 }
 
 // Returns { workspace } or { error }. Unknown ids never fall back to a path.
@@ -436,6 +463,7 @@ module.exports = {
     DEFAULT_WORKSPACE_ID,
     DEFAULT_WORKSPACE_NAME,
     listWorkspaces,
+    setWorkspaceDefaultPermissionMode,
     getWorkspace,
     resolveWorkspace,
     addWorkspace,
