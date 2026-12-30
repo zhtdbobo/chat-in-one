@@ -18,6 +18,28 @@
     const FILE_TOOLS = { write_file: '写入', edit_file: '编辑' };
     const TODO_STATUSES = ['pending', 'in_progress', 'completed'];
     const ACTIVE_SUB_STATUSES = new Set(['pending', 'running', 'awaiting_approval']);
+    const SHEETS = [
+        { id: 'workspace', label: '工作区', icon: 'ph-folder', sectionId: 'rs-workspace-section' },
+        { id: 'git', label: 'Git', icon: 'ph-git-branch', sectionId: 'rs-git-section' },
+        { id: 'todo', label: 'TODO', icon: 'ph-list-checks', sectionId: 'rs-todo-section' },
+        { id: 'subagents', label: '子智能体', icon: 'ph-git-fork', sectionId: 'rs-subagents-section' },
+        { id: 'tasks', label: '任务', icon: 'ph-stack', sectionId: 'rs-tasks-section' }
+    ];
+    const DEFAULT_OPEN_SHEETS = ['workspace', 'git'];
+
+    function sanitizeOpenSheets(ids) {
+        const valid = new Set(SHEETS.map(s => s.id));
+        const out = [];
+        for (const id of (Array.isArray(ids) ? ids : [])) {
+            if (valid.has(id) && !out.includes(id)) out.push(id);
+        }
+        return out.length ? out : DEFAULT_OPEN_SHEETS.slice();
+    }
+
+    function resolveActiveSheet(active, openIds) {
+        const open = sanitizeOpenSheets(openIds);
+        return open.includes(active) ? active : open[0];
+    }
 
     function isWriteCallOk(call) {
         if (!call || typeof call !== 'object') return false;
@@ -115,7 +137,7 @@
 
     const pure = {
         normalizeTodo, collectTodoObject, collectSessionChangedFiles,
-        collectSubagentSummaries, subStatusText
+        collectSubagentSummaries, subStatusText, sanitizeOpenSheets, resolveActiveSheet
     };
 
     function el(tag, className, text) {
@@ -128,6 +150,9 @@
     const panel = {
         open: true,
         todoView: 'json',
+        openSheets: DEFAULT_OPEN_SHEETS.slice(),
+        activeSheet: 'workspace',
+        _sheetMenuOpen: false,
         _inited: false,
         _gitLoading: false,
         _lastGitAt: 0,
@@ -153,11 +178,31 @@
             this._inited = true;
             try {
                 const savedOpen = localStorage.getItem('lightpilot.rightSidebarOpen');
-                this.open = savedOpen !== 'false'; // default open so workspace panel is discoverable
+                this.open = savedOpen === 'true'; // 默认折叠；仅用户显式展开过才自动恢复展开
                 const savedView = localStorage.getItem('lightpilot.todoView');
                 this.todoView = savedView === 'list' ? 'list' : 'json';
             } catch (_) {}
+            try {
+                const savedSheets = JSON.parse(localStorage.getItem('lightpilot.rightSheets') || 'null');
+                if (savedSheets && typeof savedSheets === 'object') {
+                    this.openSheets = sanitizeOpenSheets(savedSheets.open);
+                    this.activeSheet = resolveActiveSheet(savedSheets.active, this.openSheets);
+                }
+            } catch (_) {}
             const on = (id, evt, fn) => { const node = document.getElementById(id); if (node) node.addEventListener(evt, fn); };
+            on('rs-sheet-add-btn', 'click', e => {
+                if (e && e.stopPropagation) e.stopPropagation();
+                this._sheetMenuOpen = !this._sheetMenuOpen;
+                this.renderSheets();
+            });
+            document.addEventListener('click', e => {
+                if (!this._sheetMenuOpen) return;
+                const bar = document.querySelector('.rs-sheet-bar');
+                const menu = document.getElementById('rs-sheet-add-menu');
+                if ((bar && bar.contains(e.target)) || (menu && menu.contains(e.target))) return;
+                this._sheetMenuOpen = false;
+                this.renderSheets();
+            });
             on('right-sidebar-close', 'click', () => this.setOpen(false));
             on('rs-ws-switch', 'click', () => document.getElementById('agent-workspace-chip')?.click());
             on('rs-ws-open', 'click', async () => {
@@ -185,6 +230,7 @@
                 if (typeof showNotification === 'function') showNotification('已复制 TODO JSON', 'success', 1500);
             });
             this.applyVisibility();
+            this.renderSheets();
             this.timer = setInterval(() => {
                 if (this.open) {
                     this.refreshLocal();
@@ -207,7 +253,109 @@
             if (aside) aside.hidden = !this.open;
             const btn = document.getElementById('right-sidebar-toggle');
             if (btn) btn.setAttribute('aria-pressed', this.open ? 'true' : 'false');
+            if (typeof window !== 'undefined' && window.DshWidgets && typeof window.DshWidgets.renderEnvCard === 'function') {
+                try { window.DshWidgets.renderEnvCard(); } catch (_) {}
+            }
             if (this.open) this.refresh();
+        },
+
+        saveSheets() {
+            try {
+                localStorage.setItem('lightpilot.rightSheets', JSON.stringify({ open: this.openSheets, active: this.activeSheet }));
+            } catch (_) {}
+        },
+
+        selectSheet(id) {
+            this.activeSheet = resolveActiveSheet(id, this.openSheets);
+            if (!this.openSheets.includes(this.activeSheet)) {
+                this.openSheets = sanitizeOpenSheets([...this.openSheets, this.activeSheet]);
+            }
+            this.saveSheets();
+            this.renderSheets();
+            if (this.activeSheet === 'git') void this.refreshGit(true);
+        },
+
+        addOrActivateSheet(id) {
+            if (!SHEETS.some(s => s.id === id)) return;
+            this.openSheets = sanitizeOpenSheets([...this.openSheets, id]);
+            this.activeSheet = id;
+            this._sheetMenuOpen = false;
+            this.saveSheets();
+            this.renderSheets();
+            if (id === 'git') void this.refreshGit(true);
+        },
+
+        closeSheet(id) {
+            if (this.openSheets.length <= 1) return;
+            this.openSheets = this.openSheets.filter(s => s !== id);
+            this.activeSheet = resolveActiveSheet(this.activeSheet, this.openSheets);
+            this.saveSheets();
+            this.renderSheets();
+        },
+
+        renderSheets() {
+            const tabsEl = document.getElementById('rs-sheet-tabs');
+            if (tabsEl) {
+                tabsEl.textContent = '';
+                for (const id of this.openSheets) {
+                    const def = SHEETS.find(s => s.id === id);
+                    if (!def) continue;
+                    const tab = document.createElement('button');
+                    tab.type = 'button';
+                    tab.className = 'rs-sheet-tab' + (this.activeSheet === id ? ' active' : '');
+                    tab.dataset.sheet = id;
+                    tab.setAttribute('role', 'tab');
+                    tab.setAttribute('aria-selected', this.activeSheet === id ? 'true' : 'false');
+                    tab.title = def.label;
+                    const icon = document.createElement('i');
+                    icon.className = 'ph ' + def.icon;
+                    tab.append(icon, document.createTextNode(def.label));
+                    if (this.openSheets.length > 1) {
+                        const close = document.createElement('span');
+                        close.className = 'rs-sheet-close';
+                        close.textContent = '×';
+                        close.title = '关闭该标签（可在 + 中重新添加）';
+                        close.addEventListener('click', e => {
+                            e.stopPropagation();
+                            this.closeSheet(id);
+                        });
+                        tab.appendChild(close);
+                    }
+                    tab.addEventListener('click', () => this.selectSheet(id));
+                    tabsEl.appendChild(tab);
+                }
+            }
+            const addBtn = document.getElementById('rs-sheet-add-btn');
+            if (addBtn) addBtn.setAttribute('aria-expanded', this._sheetMenuOpen ? 'true' : 'false');
+            const menu = document.getElementById('rs-sheet-add-menu');
+            if (menu) {
+                menu.hidden = !this._sheetMenuOpen;
+                if (this._sheetMenuOpen) {
+                    menu.textContent = '';
+                    for (const def of SHEETS) {
+                        const opened = this.openSheets.includes(def.id);
+                        const item = document.createElement('button');
+                        item.type = 'button';
+                        item.className = 'rs-sheet-menu-item' + (opened ? ' opened' : '');
+                        item.dataset.sheetOption = def.id;
+                        const icon = document.createElement('i');
+                        icon.className = 'ph ' + (opened ? 'ph-check' : 'ph-plus');
+                        item.append(icon, document.createTextNode(def.label));
+                        item.addEventListener('click', e => {
+                            e.stopPropagation();
+                            this.addOrActivateSheet(def.id);
+                        });
+                        menu.appendChild(item);
+                    }
+                }
+            }
+            for (const def of SHEETS) {
+                const section = document.getElementById(def.sectionId);
+                if (section) {
+                    section.hidden = def.id !== this.activeSheet;
+                    section.classList.toggle('rs-sheet-page', true);
+                }
+            }
         },
 
         onChatOrModelChanged() {

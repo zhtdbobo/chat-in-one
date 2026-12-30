@@ -103,6 +103,7 @@ function setupAgentUi() {
 }
 
 const pure = require('../../src/js/dshWidgets');
+const rsPure = require('../../src/js/rightSidebar');
 
 describe('DSH compact step activity labels', () => {
     test('matches DSH one-line Chinese summaries and dedupes repeated tools', () => {
@@ -194,5 +195,23 @@ describe('dshWidgets pure helpers', () => {
         expect(pure.computeActiveQuestionIndex(tops, 350)).toBe(1);
         expect(pure.computeActiveQuestionIndexNearEnd(tops, 200, true)).toBe(2);
         expect(pure.computeActiveQuestionIndex([], 100)).toBe(-1);
+    });
+
+    test('new-chat task baseline hides old finished runs and keeps running or fresh tasks', () => {
+        const now = Date.now();
+        const list = [
+            { runId: 'old-done', status: 'completed', startedAt: now - 600000 },
+            { runId: 'old-running', status: 'running', startedAt: now - 600000 },
+            { runId: 'fresh-done', status: 'completed', startedAt: now - 5000 }
+        ];
+        expect(pure.filterRelevantTasks(list, now - 10000).map(t => t.runId)).toEqual(['old-running', 'fresh-done']);
+        expect(pure.filterRelevantTasks(list, now + 1).map(t => t.runId)).toEqual(['old-running']);
+    });
+
+    test('sheet preferences sanitize ids and resolve valid active sheet', () => {
+        expect(rsPure.sanitizeOpenSheets(['git', 'unknown', 'git'])).toEqual(['git']);
+        expect(rsPure.sanitizeOpenSheets([])).toEqual(['workspace', 'git']);
+        expect(rsPure.resolveActiveSheet('git', ['workspace', 'git'])).toBe('git');
+        expect(rsPure.resolveActiveSheet('todo', ['workspace', 'git'])).toBe('workspace');
     });
 });

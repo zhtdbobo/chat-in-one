@@ -344,11 +344,16 @@
         </main> <!-- End of chat-area -->
 
         <!-- Right sidebar: workspace folder & changes, Git, TODO (JSON), foreground/background tasks, subagents -->
-        <aside class="right-sidebar" id="right-sidebar" aria-label="右侧工作面板">
+        <aside class="right-sidebar" id="right-sidebar" aria-label="右侧工作面板" hidden>
             <div class="rs-header">
                 <span class="rs-title"><i class="ph ph-layout"></i> 工作面板</span>
                 <button type="button" class="tool-btn" id="right-sidebar-close" title="收起右侧边栏" aria-label="收起右侧边栏"><i class="ph ph-x"></i></button>
             </div>
+            <div class="rs-sheet-bar">
+                <div class="rs-sheet-tabs" id="rs-sheet-tabs" role="tablist" aria-label="工作面板标签"></div>
+                <button type="button" class="rs-sheet-add-btn" id="rs-sheet-add-btn" title="添加或切换面板 Sheet" aria-label="添加面板 Sheet" aria-expanded="false"><i class="ph ph-plus"></i></button>
+            </div>
+            <div class="rs-sheet-add-menu" id="rs-sheet-add-menu" hidden></div>
             <div class="rs-body" id="right-sidebar-body">
                 <section class="rs-section" id="rs-workspace-section">
                     <div class="rs-section-head"><span><i class="ph ph-folder"></i> 工作区文件夹</span></div>

@@ -105,9 +105,21 @@
         return computeActiveQuestionIndex(positions, threshold);
     }
 
+    // Background tasks for the current view: tasks started after the baseline
+    // (session start / entering a fresh new chat) plus any still-running tasks.
+    function filterRelevantTasks(items, baselineTs) {
+        const base = Number(baselineTs) || 0;
+        return (Array.isArray(items) ? items : []).filter(it => {
+            if (!it) return false;
+            const meta = runStatusPresentation(it.status);
+            if (meta.kind === 'running') return true;
+            return (Number(it.startedAt) || 0) >= base;
+        });
+    }
+
     const pure = {
         normalizeTodos, summarizeTodos, formatRelativeTime, runStatusPresentation,
-        computeActiveQuestionIndex, computeActiveQuestionIndexNearEnd
+        computeActiveQuestionIndex, computeActiveQuestionIndexNearEnd, filterRelevantTasks
     };
 
     const widgets = {
@@ -120,6 +132,9 @@
         _expandedTasks: Object.create(null),
         _qnSignature: '',
         _activeTick: -1,
+        _sessionStartedAt: 0,
+        _lastChatId: null,
+        _blankEnteredAt: 0,
         _eventTimer: null,
         _qnRaf: 0,
         _scrollRaf: 0,
@@ -141,6 +156,7 @@
         init() {
             if (this._inited) return;
             this._inited = true;
+            if (!this._sessionStartedAt) this._sessionStartedAt = Date.now();
             try {
                 this._envOpen = localStorage.getItem('lightpilot.envCardOpen') !== 'false';
                 this._taskOpen = localStorage.getItem('lightpilot.taskBarOpen') !== 'false';
@@ -239,10 +255,29 @@
         },
 
         refresh(forceRuns = false) {
+            const chat = this.currentChat();
+            const cid = chat ? chat.id : '__none__';
+            if (cid !== this._lastChatId) {
+                this._lastChatId = cid;
+                this._expandedTasks = Object.create(null);
+                this._blankEnteredAt = 0;
+            }
             this.renderQuestionRail();
             this.renderTaskBar();
             this.renderEnvCard();
             void this.refreshRuns(forceRuns);
+        },
+
+        taskBaselineTs() {
+            if (!this._sessionStartedAt) this._sessionStartedAt = Date.now();
+            const chat = this.currentChat();
+            const isBlank = !chat || !Array.isArray(chat.messages) || chat.messages.length === 0;
+            if (isBlank) {
+                if (!this._blankEnteredAt) this._blankEnteredAt = Date.now();
+                return this._blankEnteredAt;
+            }
+            this._blankEnteredAt = 0;
+            return this._sessionStartedAt;
         },
 
         // ---------------- Todo collection & task bar ----------------
@@ -444,7 +479,9 @@
                     toolCallCount: Number(req.agentState && Array.isArray(req.agentState.toolOrder) ? req.agentState.toolOrder.length : 0)
                 });
             }
-            for (const run of this._envRuns) {
+            const baseline = this.taskBaselineTs();
+            const relevantRuns = filterRelevantTasks(this._envRuns, baseline);
+            for (const run of relevantRuns) {
                 if (run.runId && seenRuns.has(run.runId)) continue;
                 if (run.runId && items.some(it => it.runId === run.runId)) continue;
                 if (run.runId) seenRuns.add(run.runId);
@@ -453,7 +490,7 @@
                     chatId: run.chatId || '',
                     runId: run.runId || '',
                     status: run.status || 'running',
-                    title: chatTitle(run.chatId) || (run.modelName ? String(run.modelName) : '历史运行任务'),
+                    title: chatTitle(run.chatId) || '后台运行任务',
                     modelName: run.modelName || '',
                     startedAt: Number(run.startedAt) || 0,
                     updatedAt: Number(run.updatedAt) || Number(run.startedAt) || 0,
@@ -468,7 +505,11 @@
             const card = document.getElementById('env-tasks-card');
             if (!card) return;
             const chat = this.currentChat();
-            if (chat && chat.legacyComparison) { card.hidden = true; return; }
+            const aside = document.getElementById('right-sidebar');
+            const rightPanelOpen = !!((typeof window !== 'undefined' && window.RightSidebarPanel && window.RightSidebarPanel.open)
+                || (aside && !aside.hidden));
+            // 右侧工作面板展开时环境卡片自动让位隐藏；面板收起时再显示
+            if ((chat && chat.legacyComparison) || rightPanelOpen) { card.hidden = true; return; }
             card.hidden = false;
             card.dataset.open = this._envOpen ? 'true' : 'false';
             const caret = card.querySelector('.etc-caret');
