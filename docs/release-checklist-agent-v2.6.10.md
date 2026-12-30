@@ -11,5 +11,5 @@
 4. [x] 发布说明不含第三方工具品牌字样（README 与发布说明均无禁用字样）。
 5. [x] 全量 Jest（91 套件 / 1160 项）与 6 个 Electron E2E 套件全部通过。
 6. [x] `npm run dist` 打包并核对 `latest.yml`（`version: 2.6.10`）与 SHA512、SHA256。
-7. [ ] 推送 `master` 与 tag `v2.6.10`，创建正式 Release（非 Draft）并上传三件产物设为 latest。
-8. [ ] 官方 `latest.yml` 返回 `2.6.10` 且 tag 同步 Gitee 成功。
+7. [x] 推送 `master` 与 tag `v2.6.10`，创建正式 Release（非 Draft）并上传三件产物设为 latest。
+8. [x] 官方 `latest.yml` 返回 `2.6.10` 且 tag 同步 Gitee 成功（官方与 gh-proxy 镜像 `latest.yml` 均已实测返回 `version: 2.6.10`，Gitee 同步 Action conclusion=success）。
