@@ -2152,12 +2152,21 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         // offered. Default (disabled) leaves every existing tool list unchanged.
         const delegationAllowed = subagentsEnabled && !noTools && builtinBackend;
         // noTools (workspaceSkipped "仅对话") -> no tool schemas and no Agent guidance.
+        let modelProviderLabel = String(providerId || '');
+        try {
+            const provs = getStore()?.get('settings')?.providers;
+            if (Array.isArray(provs)) {
+                const hit = provs.find(p => p && p.id === providerId);
+                if (hit && hit.name) modelProviderLabel = String(hit.name) + (providerId && String(hit.name) !== String(providerId) ? '（' + providerId + '）' : '');
+            }
+        } catch (_) {}
         const systemContent = noTools ? String(systemPrompt ?? '')
             : context.buildSystemContent({
                 systemPrompt, agentsMd, skillsDirectory: skillsDirectoryText,
                 subagentGuidance: delegationAllowed
                     ? { maxConcurrent: Number(subagentSettings.maxConcurrent) || 8, maxSubagents: Number(subagentSettings.maxSubagentsPerRun) || 8 }
-                    : false
+                    : false,
+                modelIdentity: { modelName, providerLabel: modelProviderLabel }
             });
         // A4: MCP servers selected for this chat (chat.mcpServerIds) enter the
         // Agent loop as namespaced tools with default ask permission. One

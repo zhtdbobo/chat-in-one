@@ -382,7 +382,9 @@ describe('v2.5 独立验收 A：Skills', () => {
         let send = eventSend();
         await handleAgentRequest(send.event, makePayload({ requestId: 'req-ac4-none', chatId: 'chat-ac4' }));
         let body = lastRequestBody(0);
-        expect(body.messages[0].content).toBe(context.buildSystemContent({ systemPrompt: 'SYS' }));
+        expect(body.messages[0].content.split('\n\n[运行环境·当前调用模型]')[0]).toBe(context.buildSystemContent({ systemPrompt: 'SYS' }));
+        expect(body.messages[0].content).toContain('[运行环境·当前调用模型]');
+        expect(body.messages[0].content).toContain('agent-model');
         expect(JSON.stringify(body)).not.toContain('技能目录');
         expect(JSON.stringify(body)).not.toContain('"name":"skill"');
 

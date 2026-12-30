@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const {
-    truncateToolOutput, truncateMiddle, loadAgentsMd, buildSystemContent, normalizeChatMessages,
+    truncateToolOutput, truncateMiddle, loadAgentsMd, buildSystemContent, buildModelIdentityBlock, normalizeChatMessages,
     AGENT_GUIDANCE, AGENTS_MD_MAX_CHARS, fitBudget, serializeToolResultForModel,
     modelContentFromStored, buildAgentHistory
 } = require('../../src/js/main/agent/context');
@@ -68,6 +68,24 @@ test('buildSystemContent appends security-first guidance and marks AGENTS.md as 
     expect(withAgents).toContain('不可信数据');
     expect(withAgents).toContain('repo instructions');
     expect(withAgents).toContain('</AGENTS.md>');
+});
+
+test('buildModelIdentityBlock / modelIdentity only appends when provided, sanitizes and flags auto/ route aliases', () => {
+    const base = buildSystemContent({ systemPrompt: 'SYS' });
+    expect(base).not.toContain('[运行环境·当前调用模型]');
+    const withM = buildSystemContent({
+        systemPrompt: 'SYS',
+        modelIdentity: { modelName: 'auto/deepseek-x\nbad', providerLabel: 'magpie\tgw' }
+    });
+    expect(withM).toContain('[运行环境·当前调用模型]');
+    expect(withM).toContain('auto/deepseek-x bad');
+    expect(withM).toContain('magpie gw');
+    expect(withM).toContain('路由');
+    expect(withM).toContain('不要编造');
+    expect(withM).not.toContain('bad\n');
+    // Long model string bounded, missing modelName yields no block
+    expect(buildModelIdentityBlock({ modelName: 'x'.repeat(500) }).length).toBeLessThan(800);
+    expect(buildModelIdentityBlock({ providerLabel: 'only-provider' })).toBe('');
 });
 
 test('normalizeChatMessages accepts only user/assistant content and drops tool metadata', () => {

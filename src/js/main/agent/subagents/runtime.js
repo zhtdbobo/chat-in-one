@@ -307,7 +307,8 @@ function createDelegationRuntime(host = {}) {
         const childSystem = context.buildSystemContent({
             systemPrompt: shared.systemPrompt, agentsMd: shared.agentsMd,
             subagentGuidance: childCanDelegate,
-            skillsDirectory: shared.skillsDirectory
+            skillsDirectory: shared.skillsDirectory,
+            modelIdentity: { modelName: host.modelName || shared.modelName, providerLabel: host.providerId || shared.providerId || '' }
         });
 
             let childDelegation = null;

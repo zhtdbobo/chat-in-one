@@ -817,3 +817,10 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
 - 背景：v2.6.13 只在微信发消息时写入主进程内存授权，桌面权限下拉框/胶囊读的是渲染层 `chat.permissionMode` 未同步，且新建会话和旧会话未发微信消息前仍显示「工作区内修改（standard）」。
 - 新增 `test/unit/workspace-default-full-auto.test.js`（3 项）：验证主进程 `workspaces.setWorkspaceDefaultPermissionMode` 白名单透传与 `addWorkspace` 拒绝外部传入默认权限、`permissionState.getEffectiveAuthoritativeState` 自动物化绑定工作区的 `workspace-default` 授权且尊重显式降级、清除后恢复默认；VM 加载真实 `agent.js` + `agentUi.js` + `chat.js` 验证 `AgentUi.syncPermissionUi` 下拉框与胶囊文案显示「完全权限」、`createNewChat('ws-wechat')` 默认 `full-auto`、普通工作区仍默认 `standard`、手动降级后保持。
 - 同步更新 `wechat-bot.test.js` 授权来源断言为 `confirmedBy:'workspace-default'` 并校验工作区记录标记。
+
+
+## 16. v2.6.15 变更（系统提示注入当前调用模型标识）
+
+- `context.js` 新增纯函数 `buildModelIdentityBlock` 与 `buildSystemContent` 可选参数 `modelIdentity`（不传时输出与原来完全一致）；`loop.js` 在内置 Agent 系统提示尾部传入当前 `modelName` 与服务商显示名（provider.name + provider.id，不含 API Key）。
+- `agent-v2.5-acceptance.test.js` AC-4 原「无技能时 systemContent 与旧版严格相等」改为：去掉尾部 `[运行环境·当前调用模型]` 块后与原 `buildSystemContent({systemPrompt:'SYS'})` 字节级相等，并验证模型块包含当前模型名。
+- `agent-context.test.js` 新增 `buildModelIdentityBlock` 单测：可选注入、控制字符清理、长度上限、无 modelName 不注入、auto/ 路由别名提示。

@@ -213,7 +213,21 @@ function buildSubagentGuidanceWithLimits(limits = {}) {
     return SUBAGENT_GUIDANCE + ` 运行时配额：并发≤${mc}、累计≤${mx}。用户点名要多智能体或N个子智能体时必须用 subagent 委派独立子任务（同轮可并行多个、唯一 name），不用并发普通工具代替；超并发上限分批执行并向用户说明配额。`;
 }
 
-function buildSystemContent({ systemPrompt, agentsMd, subagentGuidance, skillsDirectory } = {}) {
+function buildModelIdentityBlock(modelIdentity) {
+    if (!modelIdentity || typeof modelIdentity !== 'object') return '';
+    const clean = (v, max) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, ' ').trim().slice(0, max);
+    const modelName = clean(modelIdentity.modelName, 160);
+    if (!modelName) return '';
+    const providerLabel = clean(modelIdentity.providerLabel, 80);
+    const aliasLike = /(^|\/)auto([/_-]|$)/i.test(modelName);
+    return '\n\n[运行环境·当前调用模型]\n本次请求使用的 API 模型标识：' + modelName
+        + (providerLabel ? '（服务商：' + providerLabel + '）' : '')
+        + '。用户询问你正在使用什么模型/是什么模型时，请按此标识如实说明这是当前调用的 API 模型标识'
+        + (aliasLike ? '；注意该标识含 auto/ 等路由或聚合前缀，可能只是网关路由别名而非底层权重型号' : '；注意 API 模型标识或网关别名与底层权重型号不一定完全一致')
+        + '，不要编造未确认的具体版本号，也不要无依据自称其他厂商的模型。';
+}
+
+function buildSystemContent({ systemPrompt, agentsMd, subagentGuidance, skillsDirectory, modelIdentity } = {}) {
     let content = appendAgentGuidance(systemPrompt);
     if (subagentGuidance === true) content += '\n' + SUBAGENT_GUIDANCE;
     else if (subagentGuidance && typeof subagentGuidance === 'object') content += '\n' + buildSubagentGuidanceWithLimits(subagentGuidance);
@@ -224,6 +238,7 @@ function buildSystemContent({ systemPrompt, agentsMd, subagentGuidance, skillsDi
     // already filtered it (enabled skill feature, builtin run, non-empty).
     // No skills -> the output is byte-for-byte identical to v2.4.0.
     if (typeof skillsDirectory === 'string' && skillsDirectory) content += '\n\n' + skillsDirectory;
+    content += buildModelIdentityBlock(modelIdentity);
     return content;
 }
 
@@ -915,6 +930,7 @@ module.exports = {
     modelContentFromStored,
     loadAgentsMd,
     buildSystemContent,
+    buildModelIdentityBlock,
     normalizeChatMessages,
     normalizeContent,
     contentToText,
