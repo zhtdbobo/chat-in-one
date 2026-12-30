@@ -586,11 +586,13 @@ describe('AC-24: todo panel live + history restore, collapse-all, no empty panel
         expect(todoPanel._walk([]).some(c => c.textContent === 'hist')).toBe(true);
         const collapse = scroll._walk([]).find(c => c.className && c.className.includes('agent-process-collapse-all'));
         expect(collapse).toBeTruthy();
+        // DSH compact feed: outer process block starts expanded for summary lines, collapse-all folds it
+        const processDetails = scroll._walk([]).find(c => String(c.className).split(/\s+/).includes('agent-process'));
+        expect(processDetails.open).toBe(true);
         expect(todoPanel.open).toBe(true);
         collapse.click();
         expect(todoPanel.open).toBe(false);
-        // PRD §3.5: history process block defaults to folded; failed tool cards auto-open
-        expect(scroll._walk([]).find(c => c.className && c.className.includes('agent-process')).open).toBe(false);
+        expect(processDetails.open).toBe(false);
         const wrapper3 = new FakeElement('div');
         const scroll3 = new FakeElement('div');
         scroll3.className = 'message-scroll';

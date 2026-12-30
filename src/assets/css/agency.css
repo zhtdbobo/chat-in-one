@@ -962,7 +962,8 @@
     width: 100% !important;
     margin: 0 !important;
     padding: 0 !important;
-    position: relative !important;
+    /* Let the popover anchor to .input-wrapper (position:relative) so it floats above the whole input card */
+    position: static !important;
 }
 .session-stats-bar,
 .session-stats-bar:hover {
@@ -995,7 +996,8 @@
 .session-stats-popover {
     left: 50% !important;
     transform: translateX(-50%) !important;
-    bottom: calc(100% + 8px) !important;
+    bottom: calc(100% + 10px) !important;
+    max-width: calc(100vw - 32px);
 }
 
 /* =============================================

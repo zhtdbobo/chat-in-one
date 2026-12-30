@@ -36,10 +36,11 @@
 
     function normalizeTodo(todos) {
         const items = todos && Array.isArray(todos.items) ? todos.items : [];
-        const cleanItems = items.filter(it => it && typeof it === 'object' && typeof it.content === 'string').slice(0, 20).map(it => ({
-            content: String(it.content).slice(0, 200),
-            status: TODO_STATUSES.includes(it.status) ? it.status : 'pending'
-        }));
+        const cleanItems = items.filter(it => it && typeof it === 'object'
+            && (typeof it.text === 'string' || typeof it.content === 'string')).slice(0, 20).map(it => ({
+                content: String(it.text != null ? it.text : it.content).slice(0, 200),
+                status: TODO_STATUSES.includes(it.status) ? it.status : 'pending'
+            }));
         const out = { items: cleanItems };
         if (todos && typeof todos.explanation === 'string' && todos.explanation.trim()) {
             out.explanation = String(todos.explanation).slice(0, 500);
@@ -210,12 +211,18 @@
         },
 
         onChatOrModelChanged() {
+            if (typeof window !== 'undefined' && window.DshWidgets) {
+                try { window.DshWidgets.refresh(true); } catch (_) {}
+            }
             if (!this._inited) return;
             this.refreshLocal();
             void this.refreshGit();
         },
 
         onAgentEvent(data) {
+            if (typeof window !== 'undefined' && window.DshWidgets && data) {
+                try { window.DshWidgets.onAgentEvent(data); } catch (_) {}
+            }
             if (!this.open || !data) return;
             if (this._refreshScheduled) return;
             this._refreshScheduled = true;

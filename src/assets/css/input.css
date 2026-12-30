@@ -9,7 +9,7 @@
 
 
 .input-wrapper {
-    max-width: 800px;
+    max-width: 960px;
     margin: 0 auto;
     background-color: var(--bg-surface);
     border: 1px solid var(--border-subtle);

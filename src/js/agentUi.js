@@ -1390,7 +1390,7 @@ const AgentUi = {
         const details = agentUiEl('details', 'agent-process');
         details.dataset.state = 'running';
         details.dataset.userToggled = 'false';
-        details.open = false; // 默认自动折叠，只有主动点击才展开
+        details.open = true; // DSH 风格：默认平铺紧凑步骤摘要行，点击头部可整体收起
         const summary = agentUiEl('summary', 'agent-process-head');
         const caret = agentUiIcon('ph-caret-right', 'agent-process-caret');
         const title = agentUiEl('span', 'agent-process-title', '执行过程');
@@ -1409,7 +1409,7 @@ const AgentUi = {
             event.preventDefault();
             event.stopPropagation();
             const scope = details.closest('.agent-timeline, .message-scroll') || details.parentNode || document;
-            for (const node of scope.querySelectorAll('details.agent-process, details.agent-tool-card, details.agent-todo-panel, details.agent-subagent-card')) {
+            for (const node of scope.querySelectorAll('details.agent-process, details.agent-tool-card, details.agent-todo-panel, details.agent-subagent-card, details.agent-step-activity')) {
                 node.open = false;
                 node.dataset.userToggled = 'true';
             }
@@ -1435,8 +1435,8 @@ const AgentUi = {
             label = engineName + ' · ' + (state === 'error' ? '失败' : label);
         }
         agentUiSetText(shell.stateText, label);
-        // 自动折叠：除非用户主动点击展开过（userToggled=true），否则保持收起。
-        if (shell.details && shell.details.dataset.userToggled !== 'true') shell.details.open = false;
+        // DSH 风格：默认保持展开以显示单行步骤摘要；用户手动收起过则尊重其选择。
+        if (shell.details && shell.details.dataset.userToggled !== 'true') shell.details.open = true;
     },
 
     applyProcessPermission(shell, mode) {
@@ -1472,21 +1472,105 @@ const AgentUi = {
         ui.processStateText = shell.stateText;
         ui.processPermission = shell.permBadge;
         ui.processBody = shell.body;
+        const activityStatus = agentUiEl('div', 'agent-activity-live-status');
+        activityStatus.hidden = true;
+        const liveIcon = agentUiIcon('ph-circle-notch', 'agent-activity-live-icon agent-spin');
+        const liveText = agentUiEl('span', 'agent-activity-live-text', '正在思考下一步…');
+        activityStatus.append(liveIcon, liveText);
+        shell.body.appendChild(activityStatus);
+        ui.activityStatus = activityStatus;
         return shell.details;
     },
 
     createStepShell(stepNumber) {
         const section = agentUiEl('div', 'agent-step');
         section.dataset.step = String(stepNumber);
-        const header = agentUiEl('div', 'agent-step-head agent-step-header');
-        const title = agentUiEl('span', 'agent-step-title agent-step-label', '第 ' + stepNumber + ' 步');
-        const meta = agentUiEl('span', 'agent-step-meta');
-        header.append(title, meta);
         const text = agentUiEl('div', 'agent-step-text');
         text.hidden = true;
+        const activity = agentUiEl('details', 'agent-step-activity');
+        activity.dataset.userToggled = 'false';
+        activity.open = false;
+        const header = agentUiEl('summary', 'agent-step-head agent-step-header agent-activity-head');
+        const caret = agentUiIcon('ph-caret-right', 'agent-activity-caret');
+        const icon = agentUiIcon('ph-wrench', 'agent-activity-icon');
+        const title = agentUiEl('span', 'agent-step-title agent-activity-label', '调用了工具');
+        const meta = agentUiEl('span', 'agent-step-meta');
+        header.append(caret, icon, title, meta);
+        const activityBody = agentUiEl('div', 'agent-step-activity-body');
         const cards = agentUiEl('div', 'agent-step-cards agent-step-tools');
-        section.append(header, text, cards);
-        return { section, header, title, meta, text, cards };
+        activityBody.appendChild(cards);
+        activity.append(header, activityBody);
+        header.addEventListener('click', () => {
+            activity.dataset.userToggled = 'true';
+            activity.dataset.desiredOpen = activity.open ? 'false' : 'true';
+        });
+        section.append(text, activity);
+        return { section, header, details: activity, activityBody, icon, title, meta, text, cards };
+    },
+
+    describeToolPhrase(toolRaw, call = {}) {
+        const tool = String(toolRaw || '');
+        const target = call.target;
+        const path = typeof target === 'string' ? target
+            : String((target && target.path) || (call.argsSummary && call.argsSummary.path)
+                || (call.args && call.args.path) || '');
+        switch (tool) {
+            case 'run_command':
+                return { key: 'cmd', done: '执行了命令', cont: '执行了命令', icon: 'ph-terminal' };
+            case 'write_file':
+            case 'edit_file':
+                return { key: 'file', done: '修改了文件', cont: '修改了文件', icon: 'ph-pencil-simple' };
+            case 'read_file':
+                return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(path)
+                    ? { key: 'image', done: '读取了图片', cont: '已读取图片', icon: 'ph-image' }
+                    : { key: 'read', done: '读取了文件', cont: '已读取文件', icon: 'ph-file-text' };
+            case 'list_dir':
+                return { key: 'list', done: '查看了目录', cont: '已查看目录', icon: 'ph-folder-open' };
+            case 'grep':
+                return { key: 'search', done: '搜索了内容', cont: '已搜索内容', icon: 'ph-magnifying-glass' };
+            case 'fetch_url':
+                return { key: 'web', done: '获取了网页', cont: '已获取网页', icon: 'ph-globe' };
+            case 'todo_write':
+                return { key: 'todo', done: '更新了计划', cont: '更新了计划', icon: 'ph-list-checks' };
+            case 'subagent':
+                return { key: 'subagent', done: '委派了子智能体', cont: '已委派子智能体', icon: 'ph-robot' };
+            case 'skill':
+                return { key: 'skill', done: '加载了技能', cont: '已加载技能', icon: 'ph-sparkle' };
+            case 'read_spill':
+                return { key: 'spill', done: '读取了完整结果', cont: '已读取完整结果', icon: 'ph-hard-drives' };
+            default:
+                if (tool.startsWith('mcp__')) return { key: 'mcp', done: '调用了工具', cont: '已调用工具', icon: 'ph-plug' };
+                if (/shell|exec|command/i.test(tool)) return { key: 'cmd', done: '执行了命令', cont: '执行了命令', icon: 'ph-terminal' };
+                return { key: 'other', done: '调用了工具', cont: '已调用工具', icon: 'ph-wrench' };
+        }
+    },
+
+    describeStepActivity(calls = [], options = {}) {
+        const list = (Array.isArray(calls) ? calls : []).filter(c => c && typeof c === 'object');
+        const phrases = [];
+        const seen = new Set();
+        let hasError = false;
+        let hasApproval = false;
+        for (const call of list) {
+            const status = String(call.status || '');
+            if (AGENT_FAILURE_OPEN_STATUSES.has(status) || status === 'expired') hasError = true;
+            if (status === 'awaiting_approval') hasApproval = true;
+            const p = this.describeToolPhrase(call.tool || call.name, call);
+            if (!seen.has(p.key)) { seen.add(p.key); phrases.push(p); }
+        }
+        let label;
+        if (!phrases.length) label = '调用了工具';
+        else if (phrases.length === 1) label = phrases[0].done;
+        else if (phrases.length === 2) label = phrases[0].done + '并' + phrases[1].cont;
+        else label = phrases[0].done + '，' + phrases.slice(1).map(p => p.cont).join('，');
+        if (options.running && !hasError && phrases.length) label += '，正在思考下一步';
+        return {
+            label,
+            icon: phrases.length ? phrases[0].icon : 'ph-wrench',
+            hasError,
+            hasApproval,
+            count: list.length
+        };
     },
 
     // ------------------------------------------------------------- M3 todo list
@@ -1494,7 +1578,7 @@ const AgentUi = {
         const source = todos && typeof todos === 'object' && Array.isArray(todos.items) ? todos.items : [];
         const items = source.slice(0, 12).map(item => ({
             id: String((item && item.id) || '').slice(0, 40),
-            text: String((item && item.text) || '').slice(0, 200),
+            text: String((item && (item.text != null ? item.text : item.content)) || '').slice(0, 200),
             status: ['pending', 'in_progress', 'completed'].includes(item && item.status) ? item.status : 'pending'
         })).filter(item => item.text);
         if (!items.length) return null;
@@ -1553,10 +1637,11 @@ const AgentUi = {
         if (node && node.section && node.section.isConnected) return node;
         if (!ui.processBody) return null;
         node = this.createStepShell(stepNumber);
-        const siblings = Array.from(ui.processBody.querySelectorAll(':scope > .agent-step'));
+        const siblings = Array.from(ui.processBody.children || []).filter(el =>
+            String(el.className || '').split(/\s+/).includes('agent-step'));
         const next = siblings.find(el => Number(el.dataset.step) > Number(stepNumber));
-        if (next) ui.processBody.insertBefore(node.section, next);
-        else ui.processBody.appendChild(node.section);
+        const anchor = next || ui.activityStatus || null;
+        ui.processBody.insertBefore(node.section, anchor);
         ui.stepNodes.set(stepNumber, node);
         return node;
     },
@@ -2431,6 +2516,9 @@ const AgentUi = {
                 const stepNode = this.ensureStepNode(ui, stepNumber);
                 if (!stepNode) continue;
                 const calls = toolSteps.get(stepNumber);
+                const endedInfo = agent.stepEnds && agent.stepEnds[stepNumber];
+                const stepRunning = !endedInfo && !agent.paused;
+                const activityInfo = this.describeStepActivity(calls, { running: stepRunning });
                 for (const call of calls) {
                     // todo_write is shown in the dedicated todo panel, never as
                     // an ordinary tool card (still counted in toolOrder).
@@ -2448,6 +2536,17 @@ const AgentUi = {
                         approvalDiff: approval && approval.diff ? approval.diff : null
                     });
                 }
+                if (stepNode.details) {
+                    if (stepNode.details.dataset.userToggled === 'true') {
+                        if (stepNode.details.dataset.desiredOpen === 'true') stepNode.details.open = true;
+                        else if (stepNode.details.dataset.desiredOpen === 'false') stepNode.details.open = false;
+                    } else {
+                        stepNode.details.open = !endedInfo || activityInfo.hasError || activityInfo.hasApproval;
+                    }
+                    stepNode.details.dataset.status = activityInfo.hasError ? 'error' : (endedInfo ? 'ok' : 'running');
+                }
+                if (stepNode.icon) stepNode.icon.className = 'ph ' + activityInfo.icon + ' agent-activity-icon';
+                agentUiSetText(stepNode.title, activityInfo.label);
                 // Step narration: only completed (or previous) steps live in the step record;
                 // the currently streaming step's text stays in the answer area.
                 let narration = '';
@@ -2465,7 +2564,6 @@ const AgentUi = {
                     agentUiSetText(stepNode.text, '');
                     stepNode.text.hidden = true;
                 }
-                const endedInfo = agent.stepEnds && agent.stepEnds[stepNumber];
                 let metaText = '';
                 if (endedInfo) {
                     const parts = [];
@@ -2498,6 +2596,15 @@ const AgentUi = {
                 stateIcon: ui.processStateIcon,
                 stateText: ui.processStateText
             }, state, !!(agent.backend && agent.backend !== 'builtin') ? { backend: agent.backend } : false);
+            if (ui.activityStatus) {
+                const runningTools = order.map(id => callsById[id]).filter(c => c && (c.status === 'running' || c.status === 'pending'));
+                const phaseText = agent.paused ? '等待你的决定…'
+                    : (runningTools.length ? '正在执行工具…' : '正在思考下一步…');
+                const textEl = ui.activityStatus.querySelector ? ui.activityStatus.querySelector('.agent-activity-live-text') : null;
+                if (textEl) agentUiSetText(textEl, phaseText);
+                else ui.activityStatus.textContent = phaseText;
+                ui.activityStatus.hidden = false;
+            }
             this.applyProcessPermission({
                 permBadge: ui.processPermission
             }, agent.permissionMode || this.getChatPermissionMode(this.currentChat()));
@@ -2988,7 +3095,7 @@ const AgentUi = {
             agentUiSetText(shell.stats, visibleSteps.length + ' 步 · ' + toolCount + ' 次工具调用' +
                 (hasSubagents ? ' · ' + historySubagents.length + ' 个子 Agent' : ''));
             const runState = runId ? this._runUiState.get(runId) : null;
-            const openHistory = !!(runState && runState.processOpen !== undefined && runState.processOpen);
+            const openHistory = !(runState && runState.processOpen === false);
             details.open = openHistory;
             shell.summary.addEventListener('click', () => {
                 details.dataset.userToggled = 'true';
@@ -3030,6 +3137,13 @@ const AgentUi = {
                     agentUiSetText(stepNode.text, trimmed);
                     stepNode.text.hidden = false;
                 }
+                const activityInfo = this.describeStepActivity(step.toolCalls, { running: false });
+                agentUiSetText(stepNode.title, activityInfo.label);
+                if (stepNode.icon) stepNode.icon.className = 'ph ' + activityInfo.icon + ' agent-activity-icon';
+                if (stepNode.details) {
+                    stepNode.details.dataset.status = activityInfo.hasError ? 'error' : 'ok';
+                    stepNode.details.open = activityInfo.hasError || activityInfo.hasApproval;
+                }
                 for (const call of (Array.isArray(step.toolCalls) ? step.toolCalls : [])) {
                     if (!call) continue;
                     if (call.tool === 'todo_write') continue;
@@ -3042,7 +3156,9 @@ const AgentUi = {
             shell.details.dataset.state = runStatus;
             this.applyProcessState(shell, runStatus, !!(agent.backend && agent.backend !== 'builtin') ? { backend: agent.backend } : false);
             this.applyProcessPermission(shell, agent.permissionMode || this.getChatPermissionMode(this.currentChat()));
-            scroll.appendChild(details);
+            const answerAnchor = Array.from(scroll.children || []).find(el =>
+                el && el.classList && el.classList.contains('agent-answer'));
+            scroll.insertBefore(details, answerAnchor || null);
         }
 
         // M3: per-run record entry. It is a collapsed <details> that loads the
@@ -4347,6 +4463,10 @@ const AgentUi = {
         let toolCount = 0;
         for (const step of steps) {
             const stepNode = this.createStepShell(step.step);
+            if (stepNode.details) stepNode.details.open = true;
+            const recordActivity = this.describeStepActivity(step.calls, { running: false });
+            agentUiSetText(stepNode.title, step.calls.length ? recordActivity.label : ('第 ' + (step.step || '') + ' 步'));
+            if (stepNode.icon) stepNode.icon.className = 'ph ' + recordActivity.icon + ' agent-activity-icon';
             const ended = step.endRecord || {};
             const parts = [];
             const durationText = this.formatDuration(ended.durationMs != null ? ended.durationMs : step.durationMs);

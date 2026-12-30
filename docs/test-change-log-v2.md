@@ -783,3 +783,11 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
   - `test/unit/workspace-panel-and-sampling.test.js`（新增 8 例）：模型温度/TopP 白名单与 `sanitizeProviders` 往返、`resolveModelInfo` 与 `buildRequestBody` 默认/显式优先级、porcelain -z 解析（重命名/空格/ahead-behind）、路径穿越拒绝、只读 git 调用与未跟踪文件预览、TODO/改动文件/子智能体聚合、`index.html` DOM 位置断言。
   - `test/electron/renderer-smoke.cjs`（改写约 40 条旧弹窗温度/推理断言为新位置断言，checks 数由 73 调整为 71，外部统计口径仍为上报值）：验证工具栏滑块按钮移除、推理/思考控件在 `.tools-right` 即时保存与按模型恢复、默认提示词跟随/覆盖/恢复默认、顶部「…」菜单打开重命名弹窗、右侧栏包含子智能体开关且 TODO 默认 JSON、模型目录温度/TopP 经 `save-settings` 白名单持久化；模型能力断言改为显式写入 p2 目录并同步 `rememberProviderModelMetadata`（不再依赖旧弹窗隐式拉取远端 /models）。
 - 验证快照：Jest 88 套件 / 1146 用例全通过；`test:electron`（71）、`test:agent`（48+1+3）、`test:agent-only`（27）、`test:subagent`（9+1+1）、`test:agency`（10）全部 exit 0。
+
+## v2.6.8 发布收尾 UI 变更台账（紧凑执行摘要 / 任务条 / 环境卡片 / 提问刻度）
+
+- `src/js/agentUi.js`：执行过程改为紧凑单行步骤摘要（`.agent-step-activity`），外层 `.agent-process` 默认 `open=true`（平铺摘要行，点击收起全部可整体折叠），已完成的正常步骤默认 `open=false` 收为单行，运行中/待审批/失败步骤自动展开；历史时间线插入在最终回答 `.agent-answer` 之前；运行记录步骤行也采用紧凑摘要。保留 `.agent-process-body`、`.agent-step`、`.agent-tool-card`、`.agent-process-stats` 等选择器钩子。
+- 新增界面挂件脚本与对应样式表：左侧提问跳转刻度条（`#question-nav-rail`）、输入框上方任务条（`#composer-task-bar`）、右上环境与后台任务卡片（`#env-tasks-card`）。
+- `src/js/rightSidebar.js`：`normalizeTodo` 同时兼容 `item.text` 与 `item.content`（修复主进程 `text` 字段导致右侧栏 TODO 为空的问题）。
+- `src/assets/css/input.css`：`.input-wrapper` `max-width` 由 800px 调整为 960px；`agency.css` 会话统计弹层锚定 `.input-wrapper` 居中并完整浮在卡片上方。
+- 测试调整：`test/unit/agent-v2.2-m3-acceptance.test.js` 中 AC-24 历史外层 `.agent-process` 断言改为「默认 open=true，点击收起全部后 open=false」；新增 `test/unit/dsh-widgets-and-activity.test.js` 覆盖步骤摘要文案、历史布局顺序、todo 统计与相对时间。
