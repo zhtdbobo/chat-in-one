@@ -115,6 +115,7 @@ describe('webBrowser tool', () => {
 
         // Security hardening wired on fake window
         const w = FakeBrowserWindow.instances[0];
+        expect(w.webContents.__webBrowseWindow).toBe(true);
         expect(w.opts.webPreferences).toMatchObject({ contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, offscreen: true });
         expect(w.openHandler()).toEqual({ action: 'deny' });
         let permitted = 'unset';

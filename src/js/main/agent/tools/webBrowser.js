@@ -259,6 +259,10 @@ async function executeWebBrowse(args, ctx = {}, deps = {}) {
             }
         });
         const wc = win.webContents;
+        // Mark internal browser windows so the main-window session-boundary hook
+        // in ipc.js does not treat our loadURL() as an app reload/navigation and
+        // abort the very Agent run that invoked web_browse.
+        if (wc) wc.__webBrowseWindow = true;
         const ses = wc.session;
         if (ses) {
             try { ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false)); } catch (_) {}

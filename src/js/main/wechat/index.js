@@ -3,8 +3,11 @@
 // Singleton lifecycle for the WeChat official iLink Bot service.
 
 const { WechatBotManager, registerWechatBotIpc } = require('./wechatBot');
+const { WechatAccountRegistry } = require('./accounts');
 
 let instance = null;
+let registryInstance = null;
+let resolvedAppUserDataDir = '';
 
 function broadcastToDesktopWindows(channel, payload) {
     try {
@@ -29,8 +32,20 @@ function getWechatBotManager(appLike = null) {
     } catch (_) {
         userDataDir = require('node:os').tmpdir();
     }
+    resolvedAppUserDataDir = userDataDir;
     instance = new WechatBotManager({ userDataDir, notifyDesktopFn: broadcastToDesktopWindows });
     return instance;
+}
+
+function getWechatAccountRegistry(appLike = null) {
+    if (registryInstance) return registryInstance;
+    getWechatBotManager(appLike);
+    registryInstance = new WechatAccountRegistry({
+        primary: instance,
+        appUserDataDir: resolvedAppUserDataDir,
+        notifyDesktopFn: broadcastToDesktopWindows
+    });
+    return registryInstance;
 }
 
 function initWechatBotService(appLike = null) {
@@ -39,16 +54,19 @@ function initWechatBotService(appLike = null) {
     if (manager.data.enabled && manager.token && !manager.polling) {
         try { manager.setEnabled(true); } catch (_) {}
     }
+    try { getWechatAccountRegistry(appLike).restore(); } catch (_) {}
     return manager;
 }
 
 function shutdownWechatBotServiceSync() {
+    if (registryInstance) { try { registryInstance.shutdownAll(); } catch (_) {} }
     if (!instance) return;
     try { instance.shutdownSync(); } catch (_) {}
 }
 
 module.exports = {
     getWechatBotManager,
+    getWechatAccountRegistry,
     initWechatBotService,
     shutdownWechatBotServiceSync,
     registerWechatBotIpc

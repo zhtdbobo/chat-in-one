@@ -921,7 +921,7 @@
                                 <button type="button" class="ui-hint-trigger" aria-label="微信连接与安全说明" data-hint-source="wechat-intro-detail,wechat-security-detail">!</button>
                             </div>
                             <p id="wechat-intro-detail" class="external-engine-note" hidden>绑定后机器人会出现在你的手机微信聊天列表里。无需公网 IP、无需服务器或内网穿透，电脑主动连接微信官方接口收发消息，手机在任何网络下都能用。</p>
-                            <p id="wechat-security-detail" class="external-engine-note" hidden>安全说明：只响应扫码本人微信号的消息，其他联系人发来的一律忽略；微信对话会同步保存并显示在电脑端对应会话里。微信专用工作区默认「完全权限」（内置写文件/命令在工作区沙箱内自动执行，桌面端切到该目录或新建会话也默认完全权限，可随时手动调低）；MCP 外部工具与单次无沙箱提权仍需你批准。</p>
+                            <p id="wechat-security-detail" class="external-engine-note" hidden>安全说明：主账号只响应扫码本人微信号的消息；添加的白名单微信账号也只响应各自扫码绑定的本人微信号消息，陌生人发来一律忽略。每个微信号有独立会话与上下文，回复各发各的互不串号。微信专用工作区默认「完全权限」（内置写文件/命令在工作区沙箱内自动执行，可随时手动调低）；单次无沙箱提权与子智能体委派仍需你批准。</p>
 
                             <div class="wxb-card">
                                 <div class="wxb-row">
@@ -937,6 +937,25 @@
                                     <button type="button" class="btn btn-primary btn-sm" id="wechat-login-btn"><i class="ph ph-wechat-logo"></i> 生成微信登录二维码</button>
                                     <button type="button" class="btn btn-subtle btn-sm" id="wechat-enable-btn">暂停微信接收</button>
                                     <button type="button" class="btn btn-ghost btn-sm" id="wechat-disconnect-btn">断开并清除绑定</button>
+                                </div>
+                            </div>
+
+                            <div class="wxb-card">
+                                <div class="ui-label-row" style="margin-top:0;">
+                                    <strong style="font-size:13px;">多微信号白名单（多个微信共用一个 LightPilot）</strong>
+                                </div>
+                                <p class="external-engine-note" style="margin:4px 0 8px;">除主账号外，可扫码添加其他微信号。每个微信号连接它自己的 Bot 通道，使用各自独立的会话与上下文，回复和审批只发回对应的本人微信，共用下方同一专用工作区。</p>
+                                <div id="wechat-accounts-list" class="wxb-meta" style="margin-top:0;"></div>
+                                <div class="wxb-btns">
+                                    <button type="button" class="btn btn-primary btn-sm" id="wechat-add-account-btn"><i class="ph ph-user-plus"></i> 扫码添加白名单微信</button>
+                                </div>
+                                <div class="wxb-qr-box" id="wechat-add-qr-panel" style="margin-top:12px;margin-bottom:0;">
+                                    <canvas class="wxb-qr-canvas" id="wechat-add-qr-canvas" width="224" height="224"></canvas>
+                                    <div style="flex:1;min-width:200px;">
+                                        <strong style="font-size:13px;">用要添加的微信号扫码</strong>
+                                        <p class="external-engine-note" id="wechat-add-qr-hint" style="margin:8px 0 10px;">请用新的微信号「扫一扫」并在手机上确认（会绑定到该微信号自己的机器人通道，不影响主账号）。</p>
+                                        <button type="button" class="btn btn-ghost btn-sm" id="wechat-cancel-add-qr-btn">取消添加</button>
+                                    </div>
                                 </div>
                             </div>
 

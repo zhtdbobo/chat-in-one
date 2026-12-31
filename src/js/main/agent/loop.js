@@ -95,6 +95,12 @@ function commandActionsFor(definition, args) {
 const activeRuns = new Map();
 // chatId -> controller: one Agent run per chat at a time (main-process guard).
 const activeChatControllers = new Map();
+// chatId -> [{ text }]: undelivered user steers shared across WeChat & desktop runs.
+const chatSteerQueues = new Map();
+// chatId -> Set<fn>: live model-interrupt callbacks registered by active root loops.
+const chatSteerListeners = new Map();
+// chatId -> number: cumulative count of steers already consumed in the current run.
+const chatSteerDeliveredCounts = new Map();
 
 function abortError() {
     const error = new Error('已停止生成');
@@ -406,12 +412,38 @@ async function runAgentLoop(ctx) {
         modelSupportStore, endpoint, resolvedApiKey, resolvedApiKeyForRedaction, startedAt,
         state,
         // v2.4 B: child-run identity + parent-to-child steer queue.
-        subagentId, subagentName, depth, parentRunId, consumeSteerMessages,
+        subagentId, subagentName, depth, parentRunId, consumeSteerMessages, steerLabel,
         // v2.4 D: shared budget pool. Absent when subagents are disabled, so
         // the default path is byte-for-byte identical to v2.3.0.
         budget
     } = ctx || {};
     const budgetPool = budget && budget.pool && typeof budget.pool === 'object' ? budget.pool : null;
+    const steerPrefix = typeof steerLabel === 'string' && steerLabel.trim()
+        ? steerLabel.trim() : '【来自父任务的补充说明】';
+    let abortInFlightModelForSteer = null;
+    const isRootSteerTarget = typeof consumeSteerMessages === 'function'
+        && (Number(depth) || 0) === 0 && typeof chatId === 'string' && !!chatId;
+    const steerWakeListener = () => {
+        try {
+            if (typeof abortInFlightModelForSteer === 'function') return abortInFlightModelForSteer();
+        } catch (_) {}
+        return false;
+    };
+    if (isRootSteerTarget) {
+        if (!chatSteerListeners.has(chatId)) chatSteerListeners.set(chatId, new Set());
+        chatSteerListeners.get(chatId).add(steerWakeListener);
+    }
+    const pushSteerList = (list, stepNum) => {
+        let pushed = 0;
+        for (const message of list || []) {
+            if (typeof message !== 'string' || !message) continue;
+            const content = steerPrefix + message;
+            history.push({ role: 'user', content });
+            runStore.appendRecord(run.runId, { type: 'steer', content, step: stepNum });
+            pushed++;
+        }
+        return pushed;
+    };
     const subagentMeta = subagentId
         ? { subagentId, name: subagentName || '', depth: Number(depth) || 1 }
         : null;
@@ -857,10 +889,7 @@ async function runAgentLoop(ctx) {
             if (typeof consumeSteerMessages === 'function') {
                 let steer = [];
                 try { steer = consumeSteerMessages() || []; } catch (_) { steer = []; }
-                for (const message of steer) {
-                    if (typeof message !== 'string' || !message) continue;
-                    history.push({ role: 'user', content: '【来自父任务的补充说明】' + message });
-                }
+                pushSteerList(steer, step);
             }
             // v2.4 D: shared budget gates. The parent records its own step in
             // the pool; a child checks its reserved token budget before
@@ -949,7 +978,23 @@ async function runAgentLoop(ctx) {
             let stepResult = null;
             let attemptsUsed = 0;
             let retriesUsed = 0;
+            const stepModelAbort = new AbortController();
+            const onOuterAbortForStep = () => { try { stepModelAbort.abort(); } catch (_) {} };
+            if (controller.signal.aborted) onOuterAbortForStep();
+            else controller.signal.addEventListener('abort', onOuterAbortForStep, { once: true });
+            let steeredModelInterrupt = false;
+            let stepStreamedText = '';
+            if (!controller.signal.aborted) {
+                abortInFlightModelForSteer = () => {
+                    if (controller.signal.aborted) return false;
+                    steeredModelInterrupt = true;
+                    try { stepModelAbort.abort(); } catch (_) {}
+                    return true;
+                };
+            }
+            try {
             for (;;) {
+                stepStreamedText = '';
                 attemptsUsed++;
                 lastAttemptsUsed = attemptsUsed;
                 const attemptMessages = attemptState.dropTools
@@ -972,11 +1017,12 @@ async function runAgentLoop(ctx) {
                 let attemptVisible = false;
                 const attemptEmit = (channel, data) => {
                     if (channel === 'stream-chunk' && data && (data.content || data.reasoning_content)) attemptVisible = true;
+                    if (channel === 'stream-chunk' && data && typeof data.content === 'string') stepStreamedText += data.content;
                     return emitter.emitText(channel, data);
                 };
                 try {
-                    const response = await fetchRoundWithFallback(endpoint, resolvedApiKey, body, controller);
-                    stepResult = await consumeResponse(response, attemptEmit, controller,
+                    const response = await fetchRoundWithFallback(endpoint, resolvedApiKey, body, stepModelAbort);
+                    stepResult = await consumeResponse(response, attemptEmit, stepModelAbort,
                         attemptState.dropThinking ? false : enableThinking, modelName, startedAt, { agent: true });
                     // v2.3 M1: an empty completion (no text, no reasoning, no
                     // tool calls) is a retryable EMPTY_RESPONSE, never a silent
@@ -1004,7 +1050,19 @@ async function runAgentLoop(ctx) {
                     }
                     break;
                 } catch (error) {
-                    if (error?.name === 'AbortError' || controller.signal.aborted) throw error;
+                    if (controller.signal.aborted) throw error;
+                    if (steeredModelInterrupt) {
+                        // Interrupted ONLY by a user steer (not /stop): keep any partial
+                        // streamed text as context and immediately re-run with the steer.
+                        stepResult = { content: stepStreamedText, reasoning: '', toolCalls: [], usage: null, model: modelName, finishReason: 'steer_interrupted' };
+                        break;
+                    }
+                    // Idle timeout aborted only stepModelAbort with a TimeoutError reason:
+                    // preserve the idle-timeout message (未返回数据) instead of generic AbortError.
+                    if (stepModelAbort.signal.aborted && stepModelAbort.signal.reason && stepModelAbort.signal.reason.name === 'TimeoutError') {
+                        throw stepModelAbort.signal.reason;
+                    }
+                    if (error?.name === 'AbortError' || stepModelAbort.signal.aborted) throw error;
                     const sawOutput = attemptVisible || !!(error && (error.partialContent || error.partialReasoning || error.partialToolCalls));
                     const llmError = llmErrors.toLlmError(error, { apiKey: resolvedApiKeyForRedaction });
                     // DSH-style context-overflow recovery: compact once and retry the step
@@ -1087,6 +1145,10 @@ async function runAgentLoop(ctx) {
                     attemptState = next;
                 }
             }
+            } finally {
+                abortInFlightModelForSteer = null;
+                try { controller.signal.removeEventListener('abort', onOuterAbortForStep); } catch (_) {}
+            }
             emitter.flush();
             throwIfAborted(controller.signal);
             if (attemptState.dropTools) degraded = true;
@@ -1144,6 +1206,22 @@ async function runAgentLoop(ctx) {
                     usage: result.usage || null, toolCallCount: 0, durationMs
                 });
                 stepSummaries.push(stepSummary);
+                // A user steer (arrived during streaming, or model-interrupted)
+                // is handled immediately in the next model round, never dropped.
+                const wasModelInterrupt = steeredModelInterrupt;
+                steeredModelInterrupt = false;
+                if (typeof consumeSteerMessages === 'function' && !controller.signal.aborted
+                    && (wasModelInterrupt || maxSteps <= 0 || step < maxSteps)) {
+                    let pendingSteer = [];
+                    try { pendingSteer = (consumeSteerMessages() || []).filter(m => typeof m === 'string' && m); } catch (_) { pendingSteer = []; }
+                    if (pendingSteer.length) {
+                        if (result.content) history.push({ role: 'assistant', content: result.content });
+                        pushSteerList(pendingSteer, step);
+                        emitter.emitText('stream-chunk', { content: '\n\n' });
+                        if (wasModelInterrupt) step = Math.max(0, step - 1); // interrupt-only round does not burn step budget
+                        continue;
+                    }
+                }
                 terminalStatus = degraded ? 'degraded' : 'completed';
                 finalText = result.content || '';
                 break;
@@ -1685,6 +1763,10 @@ async function runAgentLoop(ctx) {
 
         if (!terminalStatus) terminalStatus = 'completed';
     } finally {
+        if (isRootSteerTarget) {
+            const set = chatSteerListeners.get(chatId);
+            if (set) { set.delete(steerWakeListener); if (!set.size) chatSteerListeners.delete(chatId); }
+        }
         Object.assign(runState, {
             terminalStatus, finalText, lastWarning, lastModel, lastUsage, lastFinishReason,
             firstTokenLatency, degraded, degradedNoticeSent, sandboxFatal, lastAttemptsUsed,
@@ -1999,7 +2081,10 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
         controller.enforcement = sandboxEnforcement;
         controller.sandboxBackend = runSandbox.backend;
         controller.sandboxUnenforced = Array.isArray(runSandbox.unenforced) ? runSandbox.unenforced.slice() : [];
-        if (typeof chatId === 'string' && chatId) activeChatControllers.set(chatId, controller);
+        if (typeof chatId === 'string' && chatId) {
+            activeChatControllers.set(chatId, controller);
+            chatSteerDeliveredCounts.delete(chatId);
+        }
         if (workspace) workspaces.acquireWorkspace(workspace.id, run.runId);
 
         emitter.emit('stream-start');
@@ -2511,6 +2596,17 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             modelSupportStore, endpoint, resolvedApiKey, resolvedApiKeyForRedaction, startedAt,
             depth: 0, subagentId: null, parentRunId: null,
             budget: loopCtxBudget,
+            // Every root run consumes the chat-level steer queue so interjections
+            // from WeChat work even when the run was started from desktop.
+            consumeSteerMessages: () => {
+                const out = [];
+                if (typeof data.consumeSteerMessages === 'function') {
+                    try { out.push(...(data.consumeSteerMessages() || [])); } catch (_) {}
+                }
+                if (typeof chatId === 'string' && chatId) out.push(...consumeChatSteer(chatId));
+                return out;
+            },
+            steerLabel: typeof data.steerLabel === 'string' && data.steerLabel ? data.steerLabel : '【用户插话补充】',
             state: runState
         };
         try {
@@ -2532,14 +2628,16 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
     } catch (error) {
         emitter.flush();
         const aborted = controller.signal.aborted || error?.name === 'AbortError';
-        const timedOut = controller.signal.aborted && controller.signal.reason?.name === 'TimeoutError';
+        const timedOut = (controller.signal.aborted && controller.signal.reason?.name === 'TimeoutError') || error?.name === 'TimeoutError';
         if (aborted && !timedOut) {
             terminalStatus = 'cancelled';
             terminalError = null;
             emitStreamEnd({ cancelled: true });
         } else {
             terminalStatus = 'error';
-            const rawError = timedOut ? (controller.signal.reason?.message || '请求超时') : (error?.message || String(error));
+            const rawError = timedOut
+                ? ((controller.signal.reason && controller.signal.reason.message) || (error && error.message) || '请求超时')
+                : (error?.message || String(error));
             // V211-A4: redact the resolved provider key before the error is
             // emitted via stream-error or written to the run JSONL.
             terminalError = providerSchema.redactSecrets(rawError, [resolvedApiKeyForRedaction]);
@@ -2702,6 +2800,54 @@ function isChatControllerActive(chatId) {
     return !!(typeof chatId === 'string' && chatId && activeChatControllers.has(chatId));
 }
 
+function enqueueChatSteer(chatId, rawText) {
+    if (typeof chatId !== 'string' || !chatId) return { ok: false, code: 'invalid_chat' };
+    const text = String(rawText == null ? '' : rawText).trim();
+    if (!text) return { ok: false, code: 'empty_text' };
+    if (!chatSteerQueues.has(chatId)) chatSteerQueues.set(chatId, []);
+    const q = chatSteerQueues.get(chatId);
+    const chars = q.reduce((sum, item) => sum + item.text.length, 0);
+    if (q.length >= 8 || chars + text.length > 12000) return { ok: false, code: 'steer_queue_full', pending: q.length };
+    q.push({ text: text.slice(0, 4000), ts: Date.now() });
+    // Cumulative position in this run: already-delivered steers + queued ones.
+    const cumulative = (chatSteerDeliveredCounts.get(chatId) || 0) + q.length;
+    // Wake the active loop immediately: if a model stream is currently in flight,
+    // interrupt just that HTTP/model request so steer runs without waiting.
+    let interruptingModel = false;
+    const listeners = chatSteerListeners.get(chatId);
+    if (listeners) {
+        for (const fn of Array.from(listeners)) {
+            try { if (fn() === true) interruptingModel = true; } catch (_) {}
+        }
+    }
+    return { ok: true, pending: q.length, cumulative, interruptingModel };
+}
+
+function consumeChatSteer(chatId) {
+    const q = chatSteerQueues.get(chatId);
+    if (!q || !q.length) return [];
+    chatSteerQueues.delete(chatId);
+    if (q.length) chatSteerDeliveredCounts.set(chatId, (chatSteerDeliveredCounts.get(chatId) || 0) + q.length);
+    return q.map(item => item.text);
+}
+
+function peekChatSteer(chatId) {
+    const q = chatSteerQueues.get(chatId);
+    return q && q.length ? q.map(item => item.text) : [];
+}
+
+function clearChatSteer(chatId) {
+    chatSteerQueues.delete(chatId);
+}
+
+function stopChatAgentRun(chatId) {
+    if (typeof chatId !== 'string' || !chatId) return false;
+    const controller = activeChatControllers.get(chatId);
+    if (!controller) return false;
+    try { controller.abort(); } catch (_) { return false; }
+    return true;
+}
+
 function acquireChatController(chatId, controller) {
     if (typeof chatId !== 'string' || !chatId) return false;
     if (activeChatControllers.has(chatId)) return false;
@@ -2752,6 +2898,11 @@ module.exports = {
     shutdownAgentRuns,
     registerExternalRunShutdown,
     isChatControllerActive,
+    enqueueChatSteer,
+    consumeChatSteer,
+    peekChatSteer,
+    clearChatSteer,
+    stopChatAgentRun,
     acquireChatController,
     releaseChatController,
     getActiveAgentRunCount,

@@ -185,6 +185,10 @@ class WechatBotManager {
         this.now = options.nowFn || (() => Date.now());
         this.sleepFn = options.sleepFn || ((ms, signal) => this._defaultSleep(ms, signal));
         this.qrcodeFactory = options.qrcodeFactory || null;
+        this.accountId = typeof options.accountId === 'string' && options.accountId ? options.accountId : 'primary';
+        this.dedicatedChatOnly = options.dedicatedChatOnly === true;
+        this.slotLabel = String(options.slotLabel || '');
+        this.onConnectedFn = typeof options.onConnectedFn === 'function' ? options.onConnectedFn : null;
 
         this.deps = {
             getStore: options.getStoreFn || (() => require('../store').getStore()),
@@ -349,6 +353,7 @@ class WechatBotManager {
             login: ls ? {
                 state: ls.state,
                 expiresAt: ls.expiresAt,
+                error: ls.error || '',
                 qrText: showQr ? ls.qrContent : '',
                 qrMatrix: showQr ? ls.qrMatrix : null
             } : null
@@ -428,6 +433,22 @@ class WechatBotManager {
                     if (!res.ownerUserId) throw new Error('扫码响应缺少绑定用户标识 ilink_user_id');
                     session.state = 'done';
                     this._applyConnection(res);
+                    // Optional multi-account gate: registry checks for duplicate token/user
+                    // before this slot starts polling (never run two cursors on one token).
+                    if (this.onConnectedFn) {
+                        let verdict = null;
+                        try { verdict = this.onConnectedFn({ token: this.token, botId: this.data.botId, ownerUserId: this.data.ownerUserId }); } catch (gateErr) {
+                            session.error = cleanOneLine(gateErr && gateErr.message || gateErr, 120);
+                        }
+                        if (!verdict || verdict.accepted === false) {
+                            this.data.enabled = false;
+                            this._persistState();
+                            this.token = '';
+                            if (!session.error) session.error = '该微信账号或机器人凭证已经在白名单中，无需重复添加。';
+                            this._notify();
+                            return;
+                        }
+                    }
                     this._notify();
                     this._startPolling();
                     // Clear QR after a moment so settings modal can show success then QR disappears.
@@ -687,10 +708,22 @@ class WechatBotManager {
         const trimmed = String(text || '').length > MAX_REPLY_FOR_WECHAT
             ? String(text).slice(0, MAX_REPLY_FOR_WECHAT) + '\n…（内容较长已截取，完整结果可在电脑端查看）'
             : String(text || '');
-        return this.client.sendText(this.data.baseUrl, this.token, this.data.ownerUserId, ctx, trimmed || '（完成）', {
-            sleepFn: (ms, sig) => this.sleepFn(ms, sig),
-            signal: null // replies must not be cancelled by poll loop signal; send independently
-        });
+        const body = trimmed || '（完成）';
+        let lastErr = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                return await this.client.sendText(this.data.baseUrl, this.token, this.data.ownerUserId, ctx, body, {
+                    sleepFn: (ms, sig) => this.sleepFn(ms, sig),
+                    signal: null // replies must not be cancelled by poll loop signal; send independently
+                });
+            } catch (e) {
+                lastErr = e;
+                if (attempt === 0) await this.sleepFn(600, null);
+            }
+        }
+        this.lastError = '微信回复发送失败（已重试 1 次）: ' + cleanOneLine(lastErr && lastErr.message || lastErr, 160);
+        this._notify();
+        return { ok: false, error: this.lastError };
     }
 
     // ---------------- Approvals from WeChat-initiated runs ----------------
@@ -828,13 +861,26 @@ class WechatBotManager {
                     await this._cmdSubagentStatus(contextToken);
                     return;
                 case '/stop':
+                {
+                    const chat = this._getTargetChat({ allowCreate: false });
+                    const loopMod = this._getLoopModule();
+                    const activeChatId = this.activeRun ? this.activeRun.chatId
+                        : (chat && this._isChatRunActive(chat.id) ? chat.id : null);
+                    if (activeChatId) {
+                        try { loopMod.clearChatSteer(activeChatId); } catch (_) {}
+                    }
                     if (this.activeRun) {
                         this._abortActiveRun();
+                    } else if (activeChatId) {
+                        try { loopMod.stopChatAgentRun(activeChatId); } catch (_) {}
+                    }
+                    if (activeChatId) {
                         await this._replyToOwner('⏹ 已发送停止指令，正在终止当前 Agent 任务…', contextToken);
                     } else {
-                        await this._replyToOwner('当前没有正在运行的微信任务。', contextToken);
+                        await this._replyToOwner('当前没有正在运行的任务。', contextToken);
                     }
                     return;
+                }
                 case '/term':
                     await this._cmdTerminal(arg, contextToken);
                     return;
@@ -871,6 +917,7 @@ class WechatBotManager {
         return [
             '🤖 LightPilot 微信遥控已就绪',
             '直接发文字、图片、文件、视频或语音（按微信转文字）即可让电脑里的 Agent 执行任务，完成后回复你结果。',
+            '任务执行中直接发文字即可「插话」补充要求，会在当前步骤后插入任务；没收进本轮的插话也会在本轮结束后自动接着处理。',
             '',
             '【常用指令】',
             '/status — 当前连接、会话、模型与运行状态',
@@ -1017,7 +1064,10 @@ class WechatBotManager {
         // Keep WeChat-owned conversations grouped under this workspace in desktop sidebar.
         try {
             this._mutateStoreChats(list => list.map(c => {
-                if (c && (String(c.id).startsWith('wxchat-') || c.title === '微信遥控') && c.workspaceId !== workspaceId) {
+                const ownedByThis = this.dedicatedChatOnly
+                    ? (c && (c.wechatAccountId === this.accountId || c.id === this.data.targetChatId))
+                    : (c && (String(c.id).startsWith('wxchat-') || c.title === '微信遥控') && !c.wechatAccountId);
+                if (ownedByThis && c.workspaceId !== workspaceId) {
                     return { ...c, workspaceId };
                 }
                 return c;
@@ -1052,7 +1102,11 @@ class WechatBotManager {
         const store = this.deps.getStore();
         const chats = store && Array.isArray(store.get('chats')) ? store.get('chats') : [];
         let target = chats.find(c => c && c.id === this.data.targetChatId && !c.legacyComparison);
-        if (!target) target = chats.find(c => c && c.title === '微信遥控' && !c.legacyComparison);
+        if (!target) {
+            target = this.dedicatedChatOnly
+                ? chats.find(c => c && c.wechatAccountId === this.accountId && !c.legacyComparison)
+                : chats.find(c => c && c.title === '微信遥控' && !c.legacyComparison && !c.wechatAccountId);
+        }
         if (target && this.data.targetChatId !== target.id) {
             this.data.targetChatId = target.id;
             this._persistState();
@@ -1064,12 +1118,13 @@ class WechatBotManager {
         const model = defaultModelString(settings);
         const chat = {
             id: 'wxchat-' + crypto.randomBytes(8).toString('hex'),
-            title: '微信遥控',
+            title: this.dedicatedChatOnly ? ('微信遥控·' + (this.slotLabel || maskId(this.data.ownerUserId))) : '微信遥控',
             model,
             messages: [],
             createdAt: now,
             updatedAt: now,
-            workspaceId: this._wechatWorkspaceId()
+            workspaceId: this._wechatWorkspaceId(),
+            ...(this.dedicatedChatOnly ? { wechatAccountId: this.accountId } : {})
         };
         this._mutateStoreChats(list => [chat, ...list]);
         this.data.targetChatId = chat.id;
@@ -1089,7 +1144,8 @@ class WechatBotManager {
             messages: [],
             createdAt: now,
             updatedAt: now,
-            workspaceId: this._wechatWorkspaceId()
+            workspaceId: this._wechatWorkspaceId(),
+            ...(this.dedicatedChatOnly ? { wechatAccountId: this.accountId } : {})
         };
         this._mutateStoreChats(list => [chat, ...list]);
         this.data.targetChatId = chat.id;
@@ -1099,7 +1155,8 @@ class WechatBotManager {
 
     async _cmdListChats(contextToken) {
         const store = this.deps.getStore();
-        const chats = (store && Array.isArray(store.get('chats')) ? store.get('chats') : []).filter(c => c && !c.legacyComparison);
+        let chats = (store && Array.isArray(store.get('chats')) ? store.get('chats') : []).filter(c => c && !c.legacyComparison);
+        if (this.dedicatedChatOnly) chats = chats.filter(c => c.wechatAccountId === this.accountId || c.id === this.data.targetChatId);
         const sorted = chats.slice().sort((a, b) => Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0)).slice(0, 12);
         this.lastListedChatIds = sorted.map(c => c.id);
         if (!sorted.length) { await this._replyToOwner('还没有对话。发 /new 新建一个，或直接发任务自动创建。', contextToken); return; }
@@ -1110,7 +1167,8 @@ class WechatBotManager {
     async _cmdUseChat(arg, contextToken) {
         if (!arg) { await this._replyToOwner('用法：/use 序号（先发 /list 看序号）或 /use 关键词', contextToken); return; }
         const store = this.deps.getStore();
-        const all = (store && Array.isArray(store.get('chats')) ? store.get('chats') : []).filter(c => c && !c.legacyComparison);
+        let all = (store && Array.isArray(store.get('chats')) ? store.get('chats') : []).filter(c => c && !c.legacyComparison);
+        if (this.dedicatedChatOnly) all = all.filter(c => c.wechatAccountId === this.accountId || c.id === this.data.targetChatId);
         let target = null;
         if (/^\d+$/.test(arg) && this.lastListedChatIds.length) {
             const idx = parseInt(arg, 10) - 1;
@@ -1657,13 +1715,48 @@ class WechatBotManager {
 
     // ---------------- Run real Agent loop for WeChat prompts ----------------
 
+    _getLoopModule() {
+        return this.deps.loopModule || require('../agent/loop');
+    }
+
+    _isChatRunActive(chatId) {
+        try { return this._getLoopModule().isChatControllerActive(chatId); } catch (_) { return false; }
+    }
+
     async _runWechatPrompt(promptText, contextToken, extra = {}) {
-        if (this.activeRun) {
-            await this._replyToOwner(`⏳ 上一条微信任务还在执行中（已运行 ${Math.round((Date.now() - this.activeRun.startedAt) / 1000)} 秒）。回复 /stop 可停止，或等它完成后再发。`, contextToken);
-            return;
-        }
         const chat = this._getTargetChat({ allowCreate: true });
         if (!chat) { await this._replyToOwner('无法创建会话，请检查电脑端存储是否就绪。', contextToken); return; }
+        const ownBusy = !!(this.activeRun && this.activeRun.chatId === chat.id);
+        const otherChatBusy = !!this.activeRun && !ownBusy;
+        const chatBusy = ownBusy || otherChatBusy || this._isChatRunActive(chat.id);
+        if (chatBusy) {
+            const steerText = String(promptText || '').trim();
+            const mediaCount = Array.isArray(extra.mediaRefs) ? extra.mediaRefs.length : 0;
+            const loopMod = this._getLoopModule();
+            if (!steerText) {
+                await this._replyToOwner('⏳ 当前会话有正在执行的任务。插话请直接发文字；回复 /stop 可停止当前任务。', contextToken);
+                return;
+            }
+            if (otherChatBusy) {
+                await this._replyToOwner('⏳ 另一个微信会话还有正在运行的任务，请等它完成或先回复 /stop 停止。', contextToken);
+                return;
+            }
+            const enq = loopMod.enqueueChatSteer(chat.id, steerText);
+            if (!enq || !enq.ok) {
+                await this._replyToOwner(`⚠️ 插话队列已满或入队失败（${(enq && enq.code) || 'error'}，上限 8 条 / 1.2 万字），请稍后再发或回复 /stop。`, contextToken);
+                return;
+            }
+            const desktopRunNote = !ownBusy ? '（检测到当前是电脑端发起的任务，插话同样会注入）' : '';
+            const ackHead = enq.interruptingModel
+                ? `⚡ 本轮第 ${enq.cumulative} 条插话已实时插入（已打断正在输出的旧内容，正在带着你的新指令继续）`
+                : `📨 插话已收到：本轮第 ${enq.cumulative} 条${desktopRunNote}，当前工具步骤完成后立即插入，无需等整个任务答完`;
+            await this._replyToOwner(
+                `${ackHead}。回复 /stop 可停止任务。`
+                + (mediaCount ? '\n提示：任务执行中的插话本次只接收文字，附带图片/文件未加入插话（可等本轮结束后再发）。' : ''),
+                contextToken
+            );
+            return;
+        }
         if (chat.backend && chat.backend !== 'builtin') {
             await this._replyToOwner('当前会话绑定了外部引擎。微信遥控仅运行内置 Agent，请用 /use 选择内置会话或 /new 新建会话。', contextToken);
             return;
@@ -1772,12 +1865,16 @@ class WechatBotManager {
             enableThinking: freshChat.enableThinking !== undefined ? freshChat.enableThinking : settings.enableThinking !== false,
             ...(typeof freshChat.reasoningEffort === 'string' && freshChat.reasoningEffort ? { reasoningEffort: freshChat.reasoningEffort } : {}),
             ...(mcpServerIds.length ? { mcpServerIds } : {}),
-            ...(freshChat.agentConfig && Number.isInteger(freshChat.agentConfig.maxSteps) && freshChat.agentConfig.maxSteps >= 0 ? { agent: { maxSteps: freshChat.agentConfig.maxSteps } } : {})
+            ...(freshChat.agentConfig && Number.isInteger(freshChat.agentConfig.maxSteps) && freshChat.agentConfig.maxSteps >= 0 ? { agent: { maxSteps: freshChat.agentConfig.maxSteps } } : {}),
+            // Main-process-only steer bridge (functions never cross renderer IPC).
+            consumeSteerMessages: () => this._getLoopModule().consumeChatSteer(chat.id),
+            steerLabel: '【用户插话补充】'
         };
 
         const run = {
             requestId, chatId: chat.id, startedAt: Date.now(), accumulated: '', maxStep: 0, runId: '',
-            contextBudget: null, subagentKeys: new Set(), mediaNotices
+            contextBudget: null, subagentKeys: new Set(), mediaNotices,
+            sentProgressNotices: new Set(), progressNoticeCount: 0
         };
         this.activeRun = run;
         this._notify();
@@ -1785,10 +1882,11 @@ class WechatBotManager {
         let ackSent = false;
         const ackTimer = setTimeout(() => {
             ackSent = true;
-            if (this.activeRun === run && this.pendingApprovals.size === 0) {
-                void this._replyToOwner(`收到，Agent 正在电脑上执行（当前第 ${Math.max(1, run.maxStep)} 步）…\n完成后会把结果发给你；回复 /stop 可随时停止。`, contextToken).catch(() => {});
+            // Only ping when nothing has streamed yet; never show misleading "第 1 步" acks.
+            if (this.activeRun === run && this.pendingApprovals.size === 0 && !run.accumulated) {
+                void this._replyToOwner('⏳ 任务仍在处理中（模型思考或工具调用耗时较长）…完成后会把结果发给你；执行中直接发文字可实时插话，回复 /stop 可停止。', contextToken).catch(() => {});
             }
-        }, 6000);
+        }, 10000);
         ackTimer.unref?.();
 
         let finishDone;
@@ -1818,9 +1916,37 @@ class WechatBotManager {
                             this.chatContextBudgets.set(chat.id, run.contextBudget);
                         } else if (type.startsWith('agent-subagent-')) {
                             this._recordSubagentEvent(chat.id, payload, run);
+                        } else if (type === 'agent-notice' && !isSubagentEvent) {
+                            const code = String(payload.code || '');
+                            const shouldPush = code === 'needs_user' || code === 'retry_after_failure'
+                                || (payload.level === 'warn' && code !== 'model_tools_maybe_unsupported');
+                            const key = cleanOneLine(payload.message, 200) || code;
+                            if (shouldPush && key && !run.sentProgressNotices.has(key) && run.progressNoticeCount < 6) {
+                                run.sentProgressNotices.add(key);
+                                run.progressNoticeCount++;
+                                const icon = payload.level === 'warn' || code === 'needs_user' ? '⚠️' : 'ℹ️';
+                                void this._replyToOwner(`${icon} 任务过程提示：${cleanOneLine(payload.message || code, 300)}`, contextToken).catch(() => {});
+                            }
                         }
                     } else if (channel === 'stream-end') {
-                        settle({ ok: payload.status !== 'error' && payload.status !== 'cancelled', status: payload.status || 'complete', warning: payload.warning, content: run.accumulated });
+                        if (!run.runId && payload.agentRunId) run.runId = String(payload.agentRunId);
+                        // Agent loop stream-end carries `agentStatus` (+ `cancelled:true`),
+                        // not `status`; older callers/tests may pass `status`.
+                        let st = String(payload.agentStatus || payload.status || (payload.cancelled === true ? 'cancelled' : 'completed')).toLowerCase();
+                        if (st === 'complete') st = 'completed';
+                        if (payload.cancelled === true || st === 'cancelled') {
+                            settle({ ok: false, status: 'cancelled', error: '任务被取消中止', warning: payload.warning, content: run.accumulated || payload.finalText || '' });
+                        } else if (st === 'error') {
+                            settle({ ok: false, status: 'error', error: cleanOneLine(payload.error || payload.message, 600) || '模型请求失败', warning: payload.warning, content: run.accumulated || payload.finalText || '' });
+                        } else if (st === 'needs_user') {
+                            settle({ ok: false, status: 'needs_user', error: payload.warning || '任务已暂停并等待你的处理', warning: payload.warning, content: payload.finalText || run.accumulated || '' });
+                        } else if (st === 'budget_exceeded') {
+                            settle({ ok: false, status: 'budget_exceeded', error: payload.warning || '超出运行预算上限，任务已停止', warning: payload.warning, content: payload.finalText || run.accumulated || '' });
+                        } else if (st === 'max_steps') {
+                            settle({ ok: true, status: 'max_steps', warning: payload.warning || '已达到最大执行步数上限，任务提前结束', content: payload.finalText || run.accumulated || '' });
+                        } else {
+                            settle({ ok: true, status: st || 'completed', warning: payload.warning, content: run.accumulated || payload.finalText || '' });
+                        }
                     } else if (channel === 'stream-error') {
                         settle({ ok: false, status: 'error', error: cleanOneLine(payload.error, 600) || '模型请求失败', code: payload.code, content: run.accumulated });
                     }
@@ -1852,7 +1978,8 @@ class WechatBotManager {
         }
 
         // Persist canonical assistant message into chat history (dedup via reconcileRuns).
-        let persistedAnswer = outcome.content || '';
+        const streamedAnswer = outcome.content || '';
+        let persistedAnswer = streamedAnswer;
         try {
             try { await this.deps.reconcileRuns(); } catch (_) {}
             let latestStore = this.deps.getStore();
@@ -1870,12 +1997,16 @@ class WechatBotManager {
             } else {
                 const bodyText = outcome.ok
                     ? (persistedAnswer || '（任务已完成，未产生文字回复，可回复 /status 或在电脑查看详情）')
-                    : `处理未完成：${outcome.error || '未知错误'}${persistedAnswer ? '\n\n部分输出：\n' + persistedAnswer : ''}`;
+                    : (outcome.status === 'cancelled'
+                        ? `任务已中止（被取消），未完成。${persistedAnswer ? '\n\n中止前的部分输出：\n' + persistedAnswer : ''}`
+                        : (outcome.status === 'needs_user' && persistedAnswer)
+                            ? persistedAnswer
+                            : `处理未完成：${outcome.error || '未知错误'}${persistedAnswer ? '\n\n部分输出：\n' + persistedAnswer : ''}`);
                 const assistantMsg = {
                     role: 'assistant',
                     content: { content: bodyText, reasoning_content: '' },
                     mode: 'agent',
-                    status: outcome.ok ? (outcome.status || 'complete') : 'error',
+                    status: outcome.status === 'cancelled' ? 'cancelled' : (outcome.ok ? 'complete' : 'error'),
                     time: new Date().toISOString(),
                     timestamp: Date.now(),
                     ...(run.runId ? { agent: { runId: run.runId } } : {})
@@ -1883,8 +2014,15 @@ class WechatBotManager {
                 this._mutateStoreChats(list => list.map(c => {
                     if (!c || c.id !== chat.id) return c;
                     const curMsgs = Array.isArray(c.messages) ? c.messages : [];
-                    // Dedup by runId if already present
-                    if (run.runId && curMsgs.some(m => m && m.agent && m.agent.runId === run.runId)) return c;
+                    // Fill an empty placeholder previously created by reconcileRuns.
+                    if (run.runId) {
+                        const idx = curMsgs.findIndex(m => m && m.role === 'assistant' && m.agent && m.agent.runId === run.runId);
+                        if (idx >= 0) {
+                            const next = curMsgs.slice();
+                            next[idx] = { ...next[idx], ...assistantMsg, agent: { ...(next[idx].agent || {}), ...(assistantMsg.agent || {}) } };
+                            return { ...c, messages: next, updatedAt: Date.now() };
+                        }
+                    }
                     return { ...c, messages: [...curMsgs, assistantMsg], updatedAt: Date.now() };
                 }));
                 persistedAnswer = bodyText;
@@ -1903,11 +2041,17 @@ class WechatBotManager {
         this._rememberProducedFiles(chat.id, changedRelPaths);
 
         let wechatReply;
-        if (outcome.ok) {
-            wechatReply = persistedAnswer + (outcome.warning ? `\n\n⚠️ ${outcome.warning}` : '');
-            if (outcome.status === 'cancelled') wechatReply = '⏹ 任务已停止。\n\n' + (persistedAnswer || '');
+        if (outcome.status === 'cancelled') {
+            wechatReply = '⏹ 任务已中止（被取消），没有执行完成。' + (streamedAnswer
+                ? `\n\n中止前的部分输出：\n${streamedAnswer}`
+                : '\n（中止前没有生成最终回复，可重新发送任务或换一个执行方式。）');
+        } else if (outcome.status === 'needs_user') {
+            const extraDetail = persistedAnswer && persistedAnswer !== outcome.error ? persistedAnswer : '';
+            wechatReply = `⚠️ ${outcome.error || '任务已暂停，等待你的处理'}${extraDetail ? '\n\n' + extraDetail : ''}`;
+        } else if (!outcome.ok) {
+            wechatReply = `❌ ${outcome.error || '执行失败'}${streamedAnswer ? '\n\n已生成的部分内容：\n' + streamedAnswer : ''}`;
         } else {
-            wechatReply = `❌ ${outcome.error || '执行失败'}${persistedAnswer ? '\n\n已生成的部分内容：\n' + persistedAnswer : ''}`;
+            wechatReply = persistedAnswer + (outcome.warning ? `\n\n⚠️ ${outcome.warning}` : '');
         }
         const contextLine = this._contextSummaryLine(run.contextBudget || this._getContextBudgetForChat(chat.id));
         const footerLines = [contextLine, this._subagentRunFooter(chat.id, run), ...(run.mediaNotices || []).slice(0, 4)].filter(Boolean);
@@ -1924,16 +2068,44 @@ class WechatBotManager {
         if (changedRelPaths.length) {
             try { await this._autoSendProducedFiles(chat.id, changedRelPaths, contextToken, outcome.ok); } catch (_) {}
         }
+        // Any steer that arrived too late to be consumed by the finished loop is
+        // never dropped: continue it automatically in a follow-up turn.
+        const leftover = this._getLoopModule().peekChatSteer(chat.id);
+        if (leftover.length) {
+            if (outcome.ok && extra._steerFollowUpDepth !== true) {
+                this._getLoopModule().consumeChatSteer(chat.id); // drain before follow-up
+                // stream-end fires BEFORE loop.js finally releases activeChatControllers;
+                // wait until the chat lock is actually released to avoid a run collision.
+                for (let i = 0; i < 60 && this._isChatRunActive(chat.id); i++) {
+                    await this.sleepFn(150, null);
+                }
+                const followText = leftover.join('\n\n').slice(0, 12000);
+                await this._replyToOwner(`📨 刚才的插话在上一轮收尾前来不及插入，现在自动接着处理（共 ${leftover.length} 条）…`, contextToken).catch(() => {});
+                await this._runWechatPrompt(followText, contextToken, { _steerFollowUpDepth: true });
+            } else {
+                this._getLoopModule().consumeChatSteer(chat.id); // drain stale items
+                await this._replyToOwner(`提示：有 ${leftover.length} 条插话因当前任务结束/中止未执行，可重新发送。`, contextToken).catch(() => {});
+            }
+        }
     }
 }
 
 function registerWechatBotIpc(handleTrusted, manager, options = {}) {
-    handleTrusted('wechat-bot-get-state', () => manager.getStatus());
+    const registry = options.registry || null;
+    handleTrusted('wechat-bot-get-state', () => (registry ? registry.getCombinedStatus() : manager.getStatus()));
     handleTrusted('wechat-bot-start-login', async () => manager.startLogin());
     handleTrusted('wechat-bot-cancel-login', () => { manager.cancelLogin(); return { ok: true }; });
     handleTrusted('wechat-bot-set-enabled', async (_event, payload = {}) => manager.setEnabled(payload && payload.enabled === true));
     handleTrusted('wechat-bot-disconnect', () => manager.disconnect());
-    handleTrusted('wechat-bot-set-workspace', (_event, payload = {}) => manager.setWorkspacePath(payload && payload.workspacePath));
+    handleTrusted('wechat-bot-set-workspace', async (_event, payload = {}) => {
+        return registry ? registry.setWorkspaceForAll(payload && payload.workspacePath) : manager.setWorkspacePath(payload && payload.workspacePath);
+    });
+    if (registry) {
+        handleTrusted('wechat-bot-start-add-account-login', async () => registry.startAddAccountLogin());
+        handleTrusted('wechat-bot-cancel-add-account-login', () => registry.cancelAddAccountLogin());
+        handleTrusted('wechat-bot-set-account-enabled', async (_event, payload = {}) => registry.setAccountEnabled(payload && payload.accountId, payload && payload.enabled === true));
+        handleTrusted('wechat-bot-remove-account', (_event, payload = {}) => registry.removeAccount(payload && payload.accountId));
+    }
     handleTrusted('wechat-bot-pick-workspace', async (event) => {
         try {
             const electron = require('electron');

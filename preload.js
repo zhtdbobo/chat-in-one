@@ -116,6 +116,10 @@ contextBridge.exposeInMainWorld('api', {
     wechatBotDisconnect: () => ipcRenderer.invoke('wechat-bot-disconnect'),
     wechatBotSetWorkspace: (workspacePath) => ipcRenderer.invoke('wechat-bot-set-workspace', { workspacePath: String(workspacePath || '') }),
     wechatBotPickWorkspace: () => ipcRenderer.invoke('wechat-bot-pick-workspace'),
+    wechatBotStartAddAccountLogin: () => ipcRenderer.invoke('wechat-bot-start-add-account-login'),
+    wechatBotCancelAddAccountLogin: () => ipcRenderer.invoke('wechat-bot-cancel-add-account-login'),
+    wechatBotSetAccountEnabled: (accountId, enabled) => ipcRenderer.invoke('wechat-bot-set-account-enabled', { accountId: String(accountId || ''), enabled: enabled === true }),
+    wechatBotRemoveAccount: (accountId) => ipcRenderer.invoke('wechat-bot-remove-account', { accountId: String(accountId || '') }),
     onWechatBotStatus: (callback) => {
         const fn = (event, data) => callback(data);
         ipcRenderer.on('wechat-bot-status', fn);

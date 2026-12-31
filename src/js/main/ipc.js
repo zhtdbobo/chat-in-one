@@ -195,6 +195,7 @@ function hookAgentWebContentsLifecycle() {
             // its did-finish-load / close must not reset the chat session's grants.
             const cancel = () => {
                 if (contents.__permissionConfirmDialog) return;
+                if (contents.__webBrowseWindow) return;
                 try {
                     const currentUrl = typeof contents.getURL === 'function' ? contents.getURL() : '';
                     if (currentUrl.includes('permission-confirm.html')) return;
@@ -1771,7 +1772,7 @@ function setupIpcHandlers() {
     // Legacy silent sandbox fallback removed (DSH-style per-command approval instead).
     try { getStore()?.delete?.('sandboxLabelFallbackFullAuto'); } catch (_) {}
     const wechatModule = require('./wechat');
-    wechatModule.registerWechatBotIpc(handleTrusted, wechatModule.getWechatBotManager());
+    wechatModule.registerWechatBotIpc(handleTrusted, wechatModule.getWechatBotManager(), { registry: wechatModule.getWechatAccountRegistry() });
 }
 
 module.exports = {

@@ -34,7 +34,11 @@
     }
 
     function drawQr(matrix) {
-        const canvas = document.getElementById('wechat-qr-canvas');
+        drawQrTo('wechat-qr-canvas', matrix);
+    }
+
+    function drawQrTo(canvasId, matrix) {
+        const canvas = document.getElementById(canvasId);
         if (!canvas || !Array.isArray(matrix) || !matrix.length) return;
         const n = matrix.length;
         const quiet = 4;
@@ -52,6 +56,81 @@
                 if (matrix[r][c]) ctx.fillRect((c + quiet) * scale, (r + quiet) * scale, scale, scale);
             }
         }
+    }
+
+    function stateLabelOf(acc) {
+        if (!acc.enabled) return '已暂停';
+        if (acc.state === 'online') return '在线';
+        if (acc.state === 'expired') return '登录过期';
+        return '连接中';
+    }
+
+    function renderAccounts(list) {
+        const box = document.getElementById('wechat-accounts-list');
+        if (!box) return;
+        box.textContent = '';
+        if (!Array.isArray(list) || !list.length) {
+            const empty = document.createElement('div');
+            empty.textContent = '尚未绑定微信。';
+            box.appendChild(empty);
+            return;
+        }
+        list.forEach(acc => {
+            const row = document.createElement('div');
+            row.className = 'wxb-row';
+            row.style.cssText = 'padding:8px 0;border-top:1px solid var(--border-subtle);';
+
+            const info = document.createElement('div');
+            const title = document.createElement('div');
+            title.style.fontWeight = '600';
+            title.textContent = `${acc.label} · ${acc.ownerMasked || '未绑定'}（${stateLabelOf(acc)}${acc.hasActiveRun ? ' · 运行中' : ''}）`;
+            const sub = document.createElement('div');
+            sub.style.cssText = 'font-size:12px;color:var(--text-secondary);';
+            sub.textContent = `会话：${acc.targetTitle || '首次发任务时自动创建'}${acc.botIdShort ? ' · Bot ' + acc.botIdShort : ''}`;
+            info.appendChild(title);
+            info.appendChild(sub);
+            row.appendChild(info);
+
+            const btns = document.createElement('div');
+            btns.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;';
+            if (acc.hasToken) {
+                const toggle = document.createElement('button');
+                toggle.type = 'button';
+                toggle.className = 'btn btn-subtle btn-sm';
+                toggle.textContent = acc.enabled ? '暂停' : '开启';
+                toggle.dataset.wxAccAction = acc.enabled ? 'disable' : 'enable';
+                toggle.dataset.wxAccId = acc.accountId;
+                btns.appendChild(toggle);
+            }
+            if (!acc.isPrimary) {
+                const remove = document.createElement('button');
+                remove.type = 'button';
+                remove.className = 'btn btn-ghost btn-sm wxb-danger';
+                remove.textContent = '移除';
+                remove.dataset.wxAccAction = 'remove';
+                remove.dataset.wxAccId = acc.accountId;
+                btns.appendChild(remove);
+            }
+            row.appendChild(btns);
+            box.appendChild(row);
+        });
+    }
+
+    function renderAddQr(addLogin) {
+        const panel = document.getElementById('wechat-add-qr-panel');
+        const hint = document.getElementById('wechat-add-qr-hint');
+        const canvas = document.getElementById('wechat-add-qr-canvas');
+        if (!panel || !hint) return;
+        if (!addLogin) { panel.classList.remove('show'); return; }
+        panel.classList.add('show');
+        if (addLogin.qrMatrix) {
+            drawQrTo('wechat-add-qr-canvas', addLogin.qrMatrix);
+            if (canvas) canvas.style.opacity = addLogin.state === 'expired' ? '0.28' : '1';
+        }
+        if (addLogin.error) hint.textContent = '⚠️ ' + addLogin.error;
+        else if (addLogin.state === 'scanned') hint.textContent = '✅ 已扫码！请在新微信手机上点「确认」完成添加…';
+        else if (addLogin.state === 'expired') hint.textContent = '二维码已过期，请重新点击「扫码添加白名单微信」。';
+        else hint.textContent = '请用要添加的新微信号「扫一扫」并在手机上确认（5 分钟内有效）。添加成功不会影响主账号。';
     }
 
     function isModalOpen() {
@@ -94,6 +173,8 @@
         tokenEl.textContent = s.tokenStorage === 'safeStorage'
             ? 'Windows 系统加密（DPAPI）安全保存，不落明文'
             : (s.hasToken ? '仅保留在当前进程内存（重启需重扫）' : '无');
+        renderAccounts(s.accounts);
+        renderAddQr(s.addLogin);
 
         const wsInput = document.getElementById('wechat-workspace-input');
         const wsHint = document.getElementById('wechat-workspace-hint');
@@ -164,6 +245,42 @@
 
         document.getElementById('wechat-cancel-qr-btn')?.addEventListener('click', async () => {
             await window.api.wechatBotCancelLogin();
+            await refreshStatus(false);
+        });
+
+        document.getElementById('wechat-add-account-btn')?.addEventListener('click', async (ev) => {
+            const btn = ev.currentTarget;
+            btn.disabled = true;
+            try {
+                const r = await window.api.wechatBotStartAddAccountLogin();
+                if (r && !r.ok && typeof showNotification === 'function') showNotification(r.error || '生成添加二维码失败', 'error');
+                await refreshStatus(false);
+            } finally {
+                btn.disabled = false;
+            }
+        });
+
+        document.getElementById('wechat-cancel-add-qr-btn')?.addEventListener('click', async () => {
+            await window.api.wechatBotCancelAddAccountLogin();
+            await refreshStatus(false);
+        });
+
+        document.getElementById('wechat-accounts-list')?.addEventListener('click', async (ev) => {
+            const btn = ev.target && ev.target.closest ? ev.target.closest('button[data-wx-acc-action]') : null;
+            if (!btn) return;
+            const action = btn.dataset.wxAccAction;
+            const accountId = btn.dataset.wxAccId;
+            if (action === 'remove') {
+                if (btn.dataset.confirmRemove !== '1') {
+                    btn.dataset.confirmRemove = '1';
+                    btn.textContent = '确认移除？再点一次';
+                    setTimeout(() => { if (btn.isConnected) { btn.dataset.confirmRemove = ''; btn.textContent = '移除'; } }, 4000);
+                    return;
+                }
+                await window.api.wechatBotRemoveAccount(accountId);
+            } else if (action === 'enable' || action === 'disable') {
+                await window.api.wechatBotSetAccountEnabled(accountId, action === 'enable');
+            }
             await refreshStatus(false);
         });
 

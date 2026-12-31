@@ -1399,3 +1399,171 @@ test('v2.2 sandbox: run header / permission-mode record / summary declare sandbo
     expect(legacySummary.agent).toMatchObject({ sandboxMode: 'none', enforcement: 'none' });
     expect(getDefaultRunStore().getRun(legacy.runId).header).toMatchObject({ sandboxMode: 'none', enforcement: 'none' });
 });
+
+test('root run steer messages arriving mid-run are injected at step boundary and replayed in transcript', async () => {
+    script = [
+        { toolCalls: [{ id: 'call_steer_1', name: 'list_dir', args: '{"path":"."}' }] },
+        { content: '已结合插话完成' }
+    ];
+    const queue = [];
+    // Simulate user sending interjection while step 1's model request is in flight.
+    fetchRoundWithFallback.mockImplementationOnce(async () => {
+        queue.push('顺便检查 TLS 代理设置');
+        return { body: 'unused' };
+    });
+    const { events } = await send(makePayload({
+        requestId: 'req-steer-1',
+        steerLabel: '【用户插话补充】',
+        consumeSteerMessages: () => queue.splice(0, queue.length)
+    }));
+    const terminal = terminalOf(events);
+    expect(terminal.channel).toBe('stream-end');
+    expect(terminal.data.agentStatus).toBe('completed');
+    expect(terminal.data.finalText).toBe('已结合插话完成');
+    expect(fetchRoundWithFallback).toHaveBeenCalledTimes(2);
+    const secondBody = fetchRoundWithFallback.mock.calls[1][2];
+    const lastUser = [...secondBody.messages].reverse().find(m => m.role === 'user');
+    expect(lastUser && lastUser.content).toBe('【用户插话补充】顺便检查 TLS 代理设置');
+
+    const runId = terminal.data.agentRunId;
+    const transcript = getDefaultRunStore().buildTranscript(runId);
+    expect(transcript[transcript.length - 1]).toEqual({ role: 'assistant', content: '已结合插话完成' });
+    const steerIdx = transcript.findIndex(m => m.role === 'user' && m.content === '【用户插话补充】顺便检查 TLS 代理设置');
+    const lastToolIdx = transcript.map(m => m.role).lastIndexOf('tool');
+    expect(lastToolIdx).toBeGreaterThanOrEqual(0);
+    expect(steerIdx).toBeGreaterThan(lastToolIdx);
+    expect(steerIdx).toBeLessThan(transcript.length - 1);
+});
+
+test('steer arriving before final text finishes triggers an extra model round instead of dropping it', async () => {
+    script = [
+        { content: '第一轮先回答到这里' },
+        { content: '最终答案含插话要求' }
+    ];
+    const queue = [];
+    fetchRoundWithFallback.mockImplementationOnce(async () => {
+        queue.push('把结论压缩成三行');
+        return { body: 'unused' };
+    });
+    const { events } = await send(makePayload({
+        requestId: 'req-steer-2',
+        steerLabel: '【用户插话补充】',
+        consumeSteerMessages: () => queue.splice(0, queue.length)
+    }));
+    expect(fetchRoundWithFallback).toHaveBeenCalledTimes(2);
+    const secondBody = fetchRoundWithFallback.mock.calls[1][2];
+    const lastTwo = secondBody.messages.slice(-2);
+    expect(lastTwo[0]).toMatchObject({ role: 'assistant', content: '第一轮先回答到这里' });
+    expect(lastTwo[1]).toEqual({ role: 'user', content: '【用户插话补充】把结论压缩成三行' });
+    const terminal = terminalOf(events);
+    expect(terminal.data.agentStatus).toBe('completed');
+    expect(terminal.data.finalText).toBe('最终答案含插话要求');
+    const transcript = getDefaultRunStore().buildTranscript(terminal.data.agentRunId);
+    expect(transcript.map(m => m.role)).toEqual(['assistant', 'user', 'assistant']);
+    // Multi-turn replay via buildAgentHistory: chat-level user + expanded run transcript, no duplicates.
+    const context = require('../../src/js/main/agent/context');
+    const rebuilt = context.buildAgentHistory({
+        messages: [
+            { role: 'user', content: 'hi' },
+            { role: 'assistant', content: { content: terminal.data.finalText } }
+        ],
+        agentRunRefs: [{ index: 1, runId: terminal.data.agentRunId }],
+        chatId: 'chat-1', runStore: getDefaultRunStore()
+    });
+    expect(rebuilt.messages.map(m => m.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
+    expect(rebuilt.messages[2].content).toContain('【用户插话补充】把结论压缩成三行');
+});
+
+test('live steer interrupts an in-flight model stream immediately and re-runs without cancelling the run', async () => {
+    const loopMod = require('../../src/js/main/agent/loop');
+    const chatId = 'chat-live-steer';
+    loopMod.clearChatSteer(chatId);
+    script = [{ content: 'unused' }, { content: '实时插话后的新答案' }];
+    let abortedInFlight = false;
+    let enqResult = null;
+    const modelCalls = [];
+
+    consumeResponse.mockImplementation(async (response, reply, controller) => {
+        modelCalls.push(controller);
+        if (modelCalls.length === 1) {
+            reply('stream-chunk', { content: '旧回答才说了一半' });
+            return await new Promise((resolve, reject) => {
+                const onAbort = () => {
+                    abortedInFlight = true;
+                    const err = new Error('已停止生成');
+                    err.name = 'AbortError';
+                    reject(err);
+                };
+                if (controller.signal.aborted) onAbort();
+                else controller.signal.addEventListener('abort', onAbort, { once: true });
+            });
+        }
+        return { content: '实时插话后的新答案', reasoning: '', toolCalls: [], usage: null, model: 'agent-model', finishReason: 'stop' };
+    });
+
+    setTimeout(() => { enqResult = loopMod.enqueueChatSteer(chatId, '先别讲了，回答我别的问题'); }, 30);
+    try {
+        const { events } = await send(makePayload({ chatId, requestId: 'req-live-steer' }));
+        expect(abortedInFlight).toBe(true);
+        expect(enqResult && enqResult.interruptingModel).toBe(true);
+        expect(modelCalls).toHaveLength(2);
+        expect(modelCalls[0]).not.toBe(modelCalls[1]); // separate per-call controllers
+        // Main run controller (global activeStreamControllers) was NOT aborted: run completed normally.
+        const terminal = terminalOf(events);
+        expect(terminal.channel).toBe('stream-end');
+        expect(terminal.data.agentStatus).toBe('completed');
+        expect(terminal.data.finalText).toBe('实时插话后的新答案');
+
+        const secondBody = fetchRoundWithFallback.mock.calls[1][2];
+        const tailRoles = secondBody.messages.slice(-2).map(m => [m.role, m.content]);
+        expect(tailRoles).toEqual([
+            ['assistant', '旧回答才说了一半'],
+            ['user', '【用户插话补充】先别讲了，回答我别的问题']
+        ]);
+    } finally {
+        loopMod.clearChatSteer(chatId);
+    }
+});
+
+test('enqueueChatSteer cumulative numbering increments across consumed and queued steers', () => {
+    const loopMod = require('../../src/js/main/agent/loop');
+    const chatId = 'chat-cum-steer';
+    loopMod.clearChatSteer(chatId);
+    try {
+        const r1 = loopMod.enqueueChatSteer(chatId, '第一条');
+        expect(r1).toMatchObject({ ok: true, pending: 1, cumulative: 1 });
+        // Consume first (simulating real-time delivery), then enqueue second.
+        expect(loopMod.consumeChatSteer(chatId)).toEqual(['第一条']);
+        const r2 = loopMod.enqueueChatSteer(chatId, '第二条');
+        expect(r2).toMatchObject({ ok: true, pending: 1, cumulative: 2 });
+        // Third queued before second consumed -> pending 2, cumulative 3.
+        const r3 = loopMod.enqueueChatSteer(chatId, '第三条');
+        expect(r3).toMatchObject({ ok: true, pending: 2, cumulative: 3 });
+    } finally {
+        loopMod.clearChatSteer(chatId);
+    }
+});
+
+test('step idle timeout aborting per-call controller still emits TIMEOUT error with idle message', async () => {
+    script = [];
+    consumeResponse.mockImplementationOnce(async (response, reply, controller) => {
+        reply('stream-chunk', { content: '部分片段' });
+        return await new Promise((resolve, reject) => {
+            const onAbort = () => {
+                const e = new Error('已停止生成');
+                e.name = 'AbortError';
+                reject(e);
+            };
+            const reason = new Error('服务端连续 1 秒未返回数据，连接已停止。');
+            reason.name = 'TimeoutError';
+            setTimeout(() => { controller.abort(reason); }, 10);
+            controller.signal.addEventListener('abort', onAbort, { once: true });
+        });
+    });
+    const { events } = await send(makePayload({ requestId: 'req-idle-timeout' }));
+    const term = terminalOf(events);
+    expect(term.channel).toBe('stream-error');
+    expect(term.data.code).toBe('TIMEOUT');
+    expect(term.data.error).toContain('未返回数据');
+    expect(term.data.agentStatus).toBe('error');
+});

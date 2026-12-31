@@ -29,7 +29,8 @@ const RECORD_TYPES = new Set([
     'context-budget',
     // DSH-aligned durable compaction surface replacement (replayable).
     'context-compacted',
-    'context-pruned'
+    'context-pruned',
+    'steer'
 ]);
 const RECOVERABLE_TERMINAL_STATUSES = new Set([
     'completed', 'max_steps', 'cancelled', 'error', 'degraded', 'needs_user', 'interrupted'
@@ -1349,6 +1350,9 @@ class RunStore {
                     }
                     messages.push({ role: 'tool', tool_call_id: call.id, content });
                 }
+            }
+            else if (record.type === 'steer' && typeof record.content === 'string' && record.content) {
+                messages.push({ role: 'user', content: record.content.slice(0, MAX_STORED_RESULT_CHARS) });
             }
             else if (record.type === 'context-pruned' && Array.isArray(record.items)) {
                 // Replay durable overflow pruning (surface replacement; original

@@ -85,6 +85,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const electron = require('electron');
 const { setupIpcHandlers } = require('../../src/js/main/ipc');
+const { shutdownAgentRuns } = require('../../src/js/main/agent/loop');
 const permissionState = require('../../src/js/main/agent/permissionState');
 
 const trustedEvent = (extra = {}) => ({
@@ -173,6 +174,27 @@ test('PB-A2: a reload/navigation while the native dialog is open discards the st
     expect(result.ok).toBe(false);
     expect(result.code).toBe('confirm_stale');
     expect(permissionState.getPermissionMode('chat-a')).toBe('standard');
+});
+
+test('web_browse internal BrowserWindow navigation does NOT shut down active agent runs', () => {
+    const created = electron.__test.appHandlers.get('web-contents-created');
+    const browseHandlers = {};
+    const browseContents = {
+        __webBrowseWindow: true,
+        on: (event, handler) => { browseHandlers[event] = handler; }
+    };
+    created({}, browseContents);
+    shutdownAgentRuns.mockClear();
+
+    browseHandlers['did-start-navigation']({}, 'https://example.com/', false, true);
+    browseHandlers['did-finish-load']();
+    expect(shutdownAgentRuns).not.toHaveBeenCalled();
+
+    // Sanity: a regular window load still triggers the boundary shutdown.
+    const mainHandlers = {};
+    created({}, { on: (event, handler) => { mainHandlers[event] = handler; } });
+    mainHandlers['did-finish-load']();
+    expect(shutdownAgentRuns).toHaveBeenCalled();
 });
 
 test('concurrent full-auto requests share a single confirmation dialog (confirm only once)', async () => {

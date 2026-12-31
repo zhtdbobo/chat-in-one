@@ -942,4 +942,225 @@ describe('WechatBotManager runtime', () => {
         await manager.handleOwnerText('/send out/report.pdf', 'CTX-5');
         expect(client.sent.map(s => s.text).join('\n')).toContain('发送文件失败');
     });
+
+    test('stream-end with real agentStatus=cancelled reports abort to WeChat and fills reconcile placeholder', async () => {
+        manager.shutdownSync();
+        buildManager({
+            runAgentFn: async (event) => {
+                event.reply('stream-chunk', { content: '我按方案 1 再试一次：' });
+                event.reply('stream-end', { agentStatus: 'cancelled', cancelled: true, agentRunId: 'run-cancel-real-1' });
+            },
+            extraManagerOpts: {
+                reconcileRunsFn: () => {
+                    manager._mutateStoreChats(list => list.map(c => ({
+                        ...c,
+                        messages: [...(c.messages || []), {
+                            role: 'assistant', mode: 'agent', status: 'cancelled',
+                            content: { content: '', reasoning_content: '' },
+                            agent: { runId: 'run-cancel-real-1', status: 'cancelled' }, timestamp: Date.now()
+                        }]
+                    })));
+                    return { changed: true };
+                }
+            }
+        });
+        await pairDirectly('owner-1');
+        await manager.handleOwnerText('好的', 'CTX-CANCEL');
+        await flush(40);
+
+        const texts = client.sent.map(s => s.text).join('\n');
+        expect(texts).toContain('任务已中止（被取消），没有执行完成');
+        expect(texts).toContain('我按方案 1 再试一次：');
+        expect(texts).not.toContain('（任务已完成，未产生文字回复');
+
+        const chat = store.get('chats').find(c => c.id === manager.data.targetChatId);
+        const matches = chat.messages.filter(m => m.role === 'assistant' && m.agent && m.agent.runId === 'run-cancel-real-1');
+        expect(matches).toHaveLength(1);
+        expect(matches[0].status).toBe('cancelled');
+        expect(String(matches[0].content.content)).toContain('任务已中止');
+    });
+
+    test('stream-end with needs_user status sends distinct notice and pushes retry_after_failure once', async () => {
+        manager.shutdownSync();
+        buildManager({
+            runAgentFn: async (event) => {
+                event.reply('agent-event', { type: 'agent-notice', code: 'retry_after_failure', level: 'info', message: '上一次操作失败，Agent 正在换方案（第 2 次尝试）' });
+                event.reply('agent-event', { type: 'agent-notice', code: 'retry_after_failure', level: 'info', message: '上一次操作失败，Agent 正在换方案（第 2 次尝试）' });
+                event.reply('stream-end', {
+                    agentStatus: 'needs_user',
+                    warning: '工具「run_command」连续失败 3 次，任务已暂停并等待你的决定。',
+                    finalText: '【任务已暂停】最后错误：命令退出码 1'
+                });
+            }
+        });
+        await pairDirectly('owner-1');
+        await manager.handleOwnerText('继续', 'CTX-NU');
+        await flush(40);
+
+        const texts = client.sent.map(s => s.text).join('\n');
+        const retryHints = client.sent.filter(s => s.text.includes('任务过程提示')).length;
+        expect(retryHints).toBe(1);
+        expect(texts).toContain('连续失败 3 次');
+        expect(texts).toContain('【任务已暂停】最后错误：命令退出码 1');
+        expect(texts).not.toContain('任务已完成，未产生文字回复');
+    });
+
+    test('_replyToOwner retries once on send failure and records lastError when both attempts fail', async () => {
+        await pairDirectly('owner-1');
+        client.sendText.mockRejectedValueOnce(new Error('network reset')).mockResolvedValueOnce({ ok: true, count: 1 });
+        const r1 = await manager._replyToOwner('重试测试', 'CTX-R');
+        expect(r1.ok).toBe(true);
+
+        client.sendText.mockReset();
+        client.sendText.mockRejectedValue(new Error('HTTP 429 rate_limited'));
+        const r2 = await manager._replyToOwner('必失败消息', 'CTX-R2');
+        expect(client.sendText).toHaveBeenCalledTimes(2);
+        expect(r2.ok).toBe(false);
+        expect(manager.lastError).toContain('微信回复发送失败');
+        expect(manager.lastError).toContain('429');
+    });
+
+    test('interjection while task is running queues steer instead of rejecting or starting a parallel run', async () => {
+        manager.shutdownSync();
+        const receivedSteers = [];
+        let notifyStarted;
+        const startedPromise = new Promise(r => { notifyStarted = r; });
+        let releaseRun;
+        const runGate = new Promise(r => { releaseRun = r; });
+        buildManager({
+            runAgentFn: async (event, req) => {
+                runs.push({ event, req });
+                notifyStarted();
+                await runGate;
+                const steered = req.consumeSteerMessages();
+                receivedSteers.push(...steered);
+                event.reply('stream-chunk', { content: '已按插话完成：' + steered.join(',') });
+                event.reply('stream-end', { agentStatus: 'completed', finalText: '已按插话完成' });
+            }
+        });
+        await pairDirectly('owner-1');
+        const mainRun = manager.handleOwnerText('先跑长任务', 'CTX-1');
+        await startedPromise;
+
+        await manager.handleOwnerText('顺便看下代理配置', 'CTX-2');
+        const ackText = client.sent.map(s => s.text).join('\n');
+        expect(ackText).toContain('插话已收到');
+        expect(ackText).not.toContain('等它完成后再发');
+        expect(runs.length).toBe(1); // no parallel run
+
+        releaseRun();
+        await mainRun;
+        await flush(60);
+        expect(receivedSteers).toEqual(['顺便看下代理配置']);
+        expect(runs.length).toBe(1); // consumed steer -> no extra follow-up run
+        expect(client.sent.map(s => s.text).join('\n')).toContain('已按插话完成');
+    });
+
+    test('interjection arriving too late to be consumed auto-runs as follow-up turn', async () => {
+        manager.shutdownSync();
+        const promptsSeen = [];
+        let notifyStarted;
+        const startedPromise = new Promise(r => { notifyStarted = r; });
+        let releaseRun;
+        const runGate = new Promise(r => { releaseRun = r; });
+        buildManager({
+            runAgentFn: async (event, req) => {
+                runs.push({ event, req });
+                const lastMsg = req.messages[req.messages.length - 1].content;
+                const text = typeof lastMsg === 'string' ? lastMsg : String(lastMsg || '');
+                promptsSeen.push(text);
+                if (promptsSeen.length === 1) {
+                    notifyStarted();
+                    await runGate;
+                    // Simulate loop that never consumed steers (finished before next step).
+                    event.reply('stream-chunk', { content: '第一轮完成' });
+                    event.reply('stream-end', { agentStatus: 'completed', finalText: '第一轮完成' });
+                } else {
+                    event.reply('stream-chunk', { content: '已处理追加：' + text.slice(0, 20) });
+                    event.reply('stream-end', { agentStatus: 'completed', finalText: '已处理追加' });
+                }
+            }
+        });
+        await pairDirectly('owner-1');
+        const mainRun = manager.handleOwnerText('原始任务', 'CTX-1');
+        await startedPromise;
+        await manager.handleOwnerText('追加一个检查', 'CTX-2');
+        releaseRun();
+        await mainRun;
+        await flush(80);
+
+        expect(promptsSeen.length).toBe(2);
+        expect(promptsSeen[1]).toContain('追加一个检查');
+        const allReplies = client.sent.map(s => s.text).join('\n');
+        expect(allReplies).toContain('现在自动接着处理');
+        expect(manager.activeRun).toBeNull();
+    });
+
+    test('desktop-initiated run on the WeChat chat receives WeChat steers and /stop stops it', async () => {
+        const loopMod = require('../../src/js/main/agent/loop');
+        await pairDirectly('owner-1');
+        // Ensure target chat exists
+        const chat = manager._getTargetChat({ allowCreate: true });
+        const ac = new AbortController();
+        expect(loopMod.acquireChatController(chat.id, ac)).toBe(true);
+        try {
+            await manager.handleOwnerText('从手机插一句补充', 'CTX-D1');
+            expect(runs.length).toBe(0); // did NOT start a parallel run
+            const texts1 = client.sent.map(s => s.text).join('\n');
+            expect(texts1).toContain('插话已收到');
+            expect(texts1).toContain('电脑端发起的任务');
+            expect(loopMod.peekChatSteer(chat.id)).toEqual(['从手机插一句补充']);
+
+            await manager.handleOwnerText('/stop', 'CTX-D2');
+            expect(ac.signal.aborted).toBe(true);
+            expect(loopMod.peekChatSteer(chat.id)).toEqual([]); // cleared on stop
+            expect(client.sent.map(s => s.text).join('\n')).toContain('已发送停止指令');
+        } finally {
+            loopMod.releaseChatController(chat.id, ac);
+            loopMod.clearChatSteer(chat.id);
+        }
+    });
+
+    test('auto follow-up waits until activeChatControllers lock is released', async () => {
+        const realLoop = require('../../src/js/main/agent/loop');
+        manager.shutdownSync();
+        let activeChecks = 0;
+        let firstDone = false;
+        let notifyStarted;
+        const startedPromise = new Promise(r => { notifyStarted = r; });
+        let releaseRun;
+        const gate = new Promise(r => { releaseRun = r; });
+        buildManager({
+            runAgentFn: async (event) => {
+                if (runs.length === 0) {
+                    runs.push(1);
+                    notifyStarted();
+                    await gate;
+                    event.reply('stream-end', { agentStatus: 'completed', finalText: 'first done' });
+                    firstDone = true; // runs synchronously before donePromise continuation
+                } else {
+                    runs.push(2);
+                    event.reply('stream-end', { agentStatus: 'completed', finalText: 'follow done' });
+                }
+            }
+        });
+        manager.deps.loopModule = {
+            ...realLoop,
+            isChatControllerActive: (chatId) => {
+                if (!firstDone) return false;
+                activeChecks++;
+                return activeChecks < 4; // lock still held for first 3 checks after stream-end
+            }
+        };
+        await pairDirectly('owner-1');
+        const p = manager.handleOwnerText('原始', 'CTX-1');
+        await startedPromise;
+        await manager.handleOwnerText('迟到插话', 'CTX-2');
+        releaseRun();
+        await p;
+        await flush(80);
+        expect(runs).toEqual([1, 2]); // follow-up ran once after lock released
+        expect(activeChecks).toBeGreaterThanOrEqual(4);
+        expect(client.sent.map(s => s.text).join('\n')).not.toContain('同一对话已有运行中');
+    });
 });
