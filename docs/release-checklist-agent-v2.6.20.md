@@ -10,6 +10,6 @@
 2. [x] 新增内置浏览器工具 `web_browse`（JS 渲染、Shadow DOM 文本、actions 交互、视觉模型截图且 base64 不落 JSON/JSONL、安全隔离）；`shell.js` 准备阶段取消返回形状统一。
 3. [x] 全量 Jest（111 套件 / 1264 项，零重试）与全部 17 个 Electron E2E 套件通过；`latest.yml` 与安装包 SHA512/大小一致，`app.asar` 内为 `lightpilot@2.6.20`。
 4. [x] 发布说明不含第三方工具品牌字样与旧软件名称。
-5. [ ] 推送 `master` 与 tag `v2.6.20`，创建正式 Release（非 Draft、Latest）并上传三件产物。
-6. [ ] 官方与 `gh-proxy.com` `latest.yml` 均返回 `2.6.20` 且 Gitee 同步 Action 成功。
-7. [ ] 核对本机已安装版本仍为 `2.6.18` 且正常运行（未升级）。
+5. [x] 推送 `master` 与 tag `v2.6.20`，创建正式 Release（非 Draft、Latest）并上传三件产物。
+6. [x] 官方与 `gh-proxy.com` `latest.yml` 均返回 `2.6.20` 且 Gitee 同步 Action 成功。
+7. [x] 核对本机已安装版本仍为 `2.6.18` 且正常运行（未升级）。
