@@ -63,13 +63,26 @@ function defaultUserDataDir() {
 }
 
 function defaultAppPath() {
+    const sourceRoot = path.resolve(__dirname, '..', '..', '..', '..');
     try {
         const electron = require('electron');
         if (electron && electron.app && typeof electron.app.getAppPath === 'function') {
-            return electron.app.getAppPath();
+            const appPath = electron.app.getAppPath();
+            if (typeof appPath === 'string' && appPath) {
+                // Running `electron test/electron/foo.cjs` (or another nested
+                // entry script) makes app.getAppPath() return the script's
+                // directory. If that directory is inside this source checkout
+                // and has no package.json of its own, use the checkout root.
+                const hasManifest = fs.existsSync(path.join(appPath, 'package.json'));
+                if (!hasManifest) {
+                    const rel = path.relative(sourceRoot, path.resolve(appPath));
+                    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return sourceRoot;
+                }
+                return appPath;
+            }
         }
     } catch (_) { /* not under Electron (unit tests) */ }
-    return path.resolve(__dirname, '..', '..', '..', '..');
+    return sourceRoot;
 }
 
 // Returns the ordered discovery roots. `source` is the UI-facing value

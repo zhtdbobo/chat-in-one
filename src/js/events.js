@@ -654,14 +654,21 @@ function setupEvents() {
         const attachmentsList = document.getElementById('attachments-list');
 
         function addAttachment(file, isImage = false) {
+            if (attachmentsList.children.length >= 30) {
+                showNotification('单次最多添加 30 个附件', 'warning', 4000);
+                return;
+            }
+            const resolvedMime = (typeof guessLocalFileMime === 'function')
+                ? guessLocalFileMime(file)
+                : (file.type || (/\.(png|jpe?g|gif|webp)$/i.test(file.name || '') ? 'image/' + file.name.split('.').pop().toLowerCase().replace('jpg', 'jpeg') : 'application/octet-stream'));
             const reader = new FileReader();
             reader.onload = (event) => {
-                const previewUrl = event.target.result;
+                const previewUrl = String(event.target.result || '').replace(/^data:[^;]*;base64,/, `data:${resolvedMime};base64,`);
 
                 // Create attachment item
                 const attachmentItem = createAttachmentItem();
 
-                if (isImage) {
+                if (isImage || resolvedMime.startsWith('image/')) {
                     // Image preview
                     const img = document.createElement('img');
                     img.src = previewUrl;
@@ -684,7 +691,7 @@ function setupEvents() {
 
                 // Add file data to attachment item
                 attachmentItem.dataset.fileName = file.name;
-                attachmentItem.dataset.fileType = file.type;
+                attachmentItem.dataset.fileType = resolvedMime;
                 attachmentItem.dataset.fileSize = file.size;
                 attachmentItem.dataset.fileData = previewUrl; // Base64 data
 
@@ -765,10 +772,8 @@ function setupEvents() {
         const imageUploadInput = document.getElementById('image-upload-input');
         if (imageUploadInput) {
             imageUploadInput.addEventListener('change', (e) => {
-                const file = e.target.files[0];
-                if (file) {
-                    addAttachment(file, true);
-                }
+                const files = Array.from(e.target.files || []);
+                for (const file of files) addAttachment(file, true);
                 // 重置input，使得下一次选择同样的文件仍然能触发change事件
                 e.target.value = '';
             });
@@ -778,10 +783,8 @@ function setupEvents() {
         const fileUploadInput = document.getElementById('file-upload-input');
         if (fileUploadInput) {
             fileUploadInput.addEventListener('change', (e) => {
-                const file = e.target.files[0];
-                if (file) {
-                    addAttachment(file, false);
-                }
+                const files = Array.from(e.target.files || []);
+                for (const file of files) addAttachment(file, (file.type || '').startsWith('image/'));
                 // 重置input，使得下一次选择同样的文件仍然能触发change事件
                 e.target.value = '';
             });

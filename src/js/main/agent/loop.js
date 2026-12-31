@@ -2420,7 +2420,38 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             emitter.emit('agent-notice', notice);
             runStore.appendRecord(run.runId, { type: 'notice', ...notice });
         }
-        const history = historyResult.messages;
+        let history = historyResult.messages;
+        // Session ID cross-chat reference: if the user's prompt mentions an existing
+        // local chat.id (UUID), attach that local conversation's record to THIS model
+        // request only (stored chat bubbles and JSONL transcripts stay unchanged).
+        try {
+            const rawList = Array.isArray(messages) ? messages : [];
+            let lastRawUserText = '';
+            for (let i = rawList.length - 1; i >= 0; i--) {
+                if (rawList[i] && rawList[i].role === 'user') {
+                    const c = rawList[i].content;
+                    lastRawUserText = typeof c === 'string' ? c
+                        : (Array.isArray(c) ? c.filter(p => p && p.type === 'text').map(p => p.text || '').join('\n')
+                            : (c && typeof c.content === 'string' ? c.content : ''));
+                    break;
+                }
+            }
+            if (lastRawUserText) {
+                const allChats = getStore()?.get('chats');
+                const attached = require('./sessionRefs').attachSessionReferencesToHistory(history, lastRawUserText, {
+                    chats: allChats, currentChatId: chatId
+                });
+                if (attached.referencedIds.length) {
+                    history = attached.history;
+                    const refNotice = {
+                        level: 'info', code: 'session_refs_attached',
+                        message: '已关联本地会话记录（共 ' + attached.referencedIds.length + ' 个 Session ID）'
+                    };
+                    emitter.emit('agent-notice', refNotice);
+                    runStore.appendRecord(run.runId, { type: 'notice', ...refNotice });
+                }
+            }
+        } catch (_) { /* never block a send on session ref lookup */ }
         let currentRunStartIndex = history.length;
         const contextSurface = {
             segments: Array.isArray(historyResult.segments) ? historyResult.segments.map(s => ({ ...s })) : [],

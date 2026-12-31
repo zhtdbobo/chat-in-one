@@ -54,8 +54,8 @@ function showStyledPermissionConfirm({ parentWindow, options = {} } = {}) {
                 parent: parentWindow && !parentWindow.isDestroyed() ? parentWindow : undefined,
                 modal: !!parentWindow,
                 show: false,
-                width: 540,
-                height: 560,
+                width: (Number.isFinite(options.width) ? Math.min(680, Math.max(480, Math.round(options.width))) : 540),
+                height: (Number.isFinite(options.height) ? Math.min(720, Math.max(360, Math.round(options.height))) : 560),
                 useContentSize: true,
                 resizable: false,
                 minimizable: false,
@@ -97,6 +97,9 @@ function showStyledPermissionConfirm({ parentWindow, options = {} } = {}) {
                 confirmLabel: options.confirmLabel || '确认开启',
                 cancelLabel: options.cancelLabel || '取消',
                 isDanger: !!options.isDanger,
+                subtitle: options.subtitle != null ? String(options.subtitle) : undefined,
+                factsTitle: options.factsTitle != null ? String(options.factsTitle) : undefined,
+                badgeText: options.badgeText != null ? String(options.badgeText) : undefined,
                 isDark
             });
             dialogWin.show();

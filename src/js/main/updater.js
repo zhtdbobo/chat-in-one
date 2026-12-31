@@ -5,6 +5,18 @@ let updateSource = 'proxy';
 let checkingWithFallback = false;
 let suppressUpdaterEvents = false;
 let inFlightPublicCheck = null;
+let startupCheckTimer = null;
+
+const currentUpdateState = {
+    phase: 'idle', // idle | checking | available | progress | downloaded | not-available | error
+    version: null,
+    percent: 0,
+    releaseNotes: '',
+    message: '',
+    checkedAt: 0
+};
+const releaseNotesCache = new Map();
+const releaseNotesInFlight = new Map();
 
 // Both feeds use `generic` (latest.yml only, no GitHub API / atom feed round-trips).
 // Proxy mirror is primary so users without a proxy get fast checks by default.
@@ -29,10 +41,158 @@ function setUpdateFeed(updater, source) {
     updateSource = source;
 }
 
+function safeAppVersion() {
+    try { return typeof app.getVersion === 'function' ? app.getVersion() : ''; } catch (_) { return ''; }
+}
+
+function normalizeReleaseNotes(notes) {
+    if (!notes) return '';
+    if (Array.isArray(notes)) {
+        return notes.map(item => typeof item === 'string' ? item : (item && item.note ? String(item.note) : '')).filter(Boolean).join('\n\n').trim();
+    }
+    if (typeof notes !== 'string') return '';
+    let text = notes.trim();
+    if (!text) return '';
+    // electron-updater may supply HTML release notes; convert basic blocks to readable text.
+    if (/<[a-z][\s\S]*>/i.test(text)) {
+        text = text
+            .replace(/<li[^>]*>/gi, '\n- ')
+            .replace(/<\/(p|div|h[1-6]|ul|ol)>/gi, '\n')
+            .replace(/<br\s*\/?>/gi, '\n')
+            .replace(/<[^>]+>/g, '')
+            .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+    }
+    return text;
+}
+
+function releaseTagFor(version) {
+    const v = String(version || '').trim().replace(/^v/i, '');
+    return 'v' + v;
+}
+
+// Fetch release body (Markdown) from GitHub Release API (gh-proxy mirror first,
+// official GitHub fallback) and broadcast as { type:'release-notes' }.
+async function fetchReleaseNotes(version, fetchImpl, timeoutMs = 6000) {
+    const cleanVer = String(version || '').trim().replace(/^v/i, '');
+    if (!cleanVer || typeof fetchImpl !== 'function') return '';
+    if (releaseNotesCache.has(cleanVer)) return releaseNotesCache.get(cleanVer);
+    const tag = releaseTagFor(cleanVer);
+    const urls = [
+        `https://gh-proxy.com/https://api.github.com/repos/zhtdbobo/LightPilot/releases/tags/${tag}`,
+        `https://api.github.com/repos/zhtdbobo/LightPilot/releases/tags/${tag}`
+    ];
+    for (const url of urls) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            const res = await fetchImpl(url, { signal: controller.signal, redirect: 'follow', headers: { Accept: 'application/vnd.github+json' } });
+            if (!res || !res.ok) continue;
+            const data = await res.json();
+            const body = data && typeof data.body === 'string' ? data.body.trim() : '';
+            releaseNotesCache.set(cleanVer, body || '');
+            return body || '';
+        } catch (_) { /* try next url */ } finally {
+            clearTimeout(timer);
+        }
+    }
+    return '';
+}
+
+function ensureReleaseNotes(version) {
+    const cleanVer = String(version || '').trim().replace(/^v/i, '');
+    if (!cleanVer) return;
+    if (releaseNotesCache.has(cleanVer)) {
+        const cached = releaseNotesCache.get(cleanVer);
+        if (cached && !currentUpdateState.releaseNotes) {
+            currentUpdateState.releaseNotes = cached;
+            sendUpdateStatus({ type: 'release-notes', version: cleanVer, releaseNotes: cached });
+        }
+        return;
+    }
+    if (releaseNotesInFlight.has(cleanVer) || typeof globalThis.fetch !== 'function') return;
+    const promise = fetchReleaseNotes(cleanVer, (url, init) => globalThis.fetch(url, init))
+        .then(notes => {
+            if (notes && currentUpdateState.version === cleanVer) {
+                currentUpdateState.releaseNotes = notes;
+                sendUpdateStatus({ type: 'release-notes', version: cleanVer, releaseNotes: notes });
+            }
+            return notes;
+        })
+        .catch(() => '')
+        .finally(() => { releaseNotesInFlight.delete(cleanVer); });
+    releaseNotesInFlight.set(cleanVer, promise);
+}
+
+function recordStatusInCache(payload) {
+    if (!payload || typeof payload.type !== 'string') return;
+    switch (payload.type) {
+        case 'checking':
+            currentUpdateState.phase = currentUpdateState.phase === 'downloaded' ? 'downloaded' : 'checking';
+            currentUpdateState.message = payload.message || '正在检查更新…';
+            break;
+        case 'available': {
+            const notes = normalizeReleaseNotes(payload.releaseNotes);
+            const cleanVer = String(payload.version || '').replace(/^v/i, '');
+            if (currentUpdateState.phase !== 'progress' && currentUpdateState.phase !== 'downloaded') {
+                currentUpdateState.phase = 'available';
+                currentUpdateState.percent = 0;
+            }
+            if (currentUpdateState.phase !== 'downloaded') currentUpdateState.version = cleanVer;
+            if (notes) currentUpdateState.releaseNotes = notes;
+            else if (releaseNotesCache.get(cleanVer)) currentUpdateState.releaseNotes = releaseNotesCache.get(cleanVer);
+            currentUpdateState.message = '';
+            if (!notes) ensureReleaseNotes(cleanVer);
+            break;
+        }
+        case 'progress':
+            currentUpdateState.phase = currentUpdateState.phase === 'downloaded' ? 'downloaded' : 'progress';
+            if (Number.isFinite(Number(payload.percent))) currentUpdateState.percent = Math.max(0, Math.min(100, Number(payload.percent)));
+            break;
+        case 'downloaded':
+            currentUpdateState.phase = 'downloaded';
+            if (payload.version) currentUpdateState.version = String(payload.version).replace(/^v/i, '');
+            currentUpdateState.percent = 100;
+            ensureReleaseNotes(currentUpdateState.version);
+            break;
+        case 'not-available':
+            currentUpdateState.phase = 'not-available';
+            currentUpdateState.percent = 0;
+            currentUpdateState.message = '';
+            break;
+        case 'error':
+            if (currentUpdateState.phase !== 'downloaded' && currentUpdateState.phase !== 'progress') currentUpdateState.phase = 'error';
+            currentUpdateState.message = payload.message || '检查更新失败';
+            break;
+        case 'release-notes': {
+            const cleanVer = String(payload.version || '').replace(/^v/i, '');
+            if (currentUpdateState.version === cleanVer && payload.releaseNotes) {
+                currentUpdateState.releaseNotes = payload.releaseNotes;
+            }
+            break;
+        }
+        default:
+            break;
+    }
+    currentUpdateState.checkedAt = Date.now();
+}
+
 function sendUpdateStatus(payload) {
+    recordStatusInCache(payload);
     const { BrowserWindow } = require('electron');
-    const win = BrowserWindow.getAllWindows()[0];
-    if (win && !win.isDestroyed()) win.webContents.send('update-status', payload);
+    let windows = [];
+    try { windows = BrowserWindow.getAllWindows() || []; } catch (_) { windows = []; }
+    // Broadcast to app windows (skip isolated permission/MCP modal BrowserWindows so
+    // an open modal never swallows update-status events meant for main UI).
+    const targets = windows.filter(w => w && !w.isDestroyed() && !(w.webContents && w.webContents.__permissionConfirmDialog));
+    for (const win of targets) {
+        try { win.webContents.send('update-status', payload); } catch (_) {}
+    }
+}
+
+function getUpdateState() {
+    return { ...currentUpdateState, currentVersion: safeAppVersion() };
 }
 
 function runInstallUpdate({ quitAndInstall }) {
@@ -62,7 +222,7 @@ function initAutoUpdater() {
         });
         autoUpdater.on('update-available', (info) => {
             if (suppressUpdaterEvents) return;
-            sendUpdateStatus({ type: 'available', version: info.version, releaseNotes: info.releaseNotes });
+            sendUpdateStatus({ type: 'available', version: info.version, releaseNotes: normalizeReleaseNotes(info.releaseNotes) });
         });
         autoUpdater.on('update-not-available', () => {
             if (suppressUpdaterEvents) return;
@@ -70,7 +230,7 @@ function initAutoUpdater() {
         });
         autoUpdater.on('update-downloaded', (info) => {
             if (suppressUpdaterEvents) return;
-            sendUpdateStatus({ type: 'downloaded', version: info.version });
+            sendUpdateStatus({ type: 'downloaded', version: info.version || currentUpdateState.version });
         });
         autoUpdater.on('download-progress', (progress) => {
             if (suppressUpdaterEvents) return;
@@ -85,6 +245,16 @@ function initAutoUpdater() {
         });
     } catch (error) {
         console.warn('electron-updater not available:', error.message);
+    }
+
+    // Startup automatic silent check (a few seconds after launch so main window
+    // and renderer listeners are ready; never auto-pops any dialog on success).
+    if (!startupCheckTimer) {
+        startupCheckTimer = setTimeout(() => {
+            startupCheckTimer = null;
+            try { Promise.resolve(checkForUpdates()).catch(() => {}); } catch (_) {}
+        }, 3000);
+        if (startupCheckTimer && typeof startupCheckTimer.unref === 'function') startupCheckTimer.unref();
     }
 }
 
@@ -245,6 +415,9 @@ module.exports = {
     initAutoUpdater,
     checkForUpdates,
     installUpdate,
+    getUpdateState,
+    normalizeReleaseNotes,
+    fetchReleaseNotes,
     sendUpdateStatus,
     runInstallUpdate,
     runUpdateCheckWithFallback,

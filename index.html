@@ -49,6 +49,9 @@
                 <div class="sidebar-toolbar">
                     <span class="sidebar-section-title">工作区</span>
                     <div class="workspace-top-actions">
+                        <button type="button" id="sidebar-search-btn" class="ws-top-icon-btn" title="搜索所有对话（含已归档）" aria-label="搜索对话" aria-expanded="false">
+                            <i class="ph ph-magnifying-glass"></i>
+                        </button>
                         <button type="button" id="add-workspace-btn" class="ws-top-icon-btn" title="添加工作区（选择本地文件夹并新建对话）" aria-label="添加工作区">
                             <i class="ph ph-folder-plus"></i>
                         </button>
@@ -62,6 +65,16 @@
                         <button type="button" class="workspace-dd-item" data-ws-dd="existing"><i class="ph ph-folders"></i>选择已有工作区…</button>
                         <button type="button" class="workspace-dd-item" data-ws-dd="default"><i class="ph ph-house-line"></i>使用默认工作区</button>
                     </div>
+                </div>
+                <button type="button" id="update-available-btn" class="update-available-btn" hidden title="发现新版本，点击查看更新内容" aria-label="查看新版本更新">
+                    <i class="ph ph-arrow-circle-up update-btn-icon"></i>
+                    <span id="update-available-btn-label">发现新版本</span>
+                    <i class="ph ph-caret-right update-btn-caret"></i>
+                </button>
+                <div id="sidebar-search-bar" class="sidebar-search-bar" hidden>
+                    <i class="ph ph-magnifying-glass sidebar-search-icon"></i>
+                    <input type="text" id="sidebar-search-input" placeholder="搜索对话标题与内容（含已归档）…" autocomplete="off">
+                    <button type="button" id="sidebar-search-clear" class="sidebar-search-clear" title="清除并关闭搜索" aria-label="关闭搜索"><i class="ph ph-x"></i></button>
                 </div>
                 <div id="sidebar-actions-export" style="display: none; flex-direction: column; gap: 8px;">
                     <div style="display: flex; align-items: center; gap: 8px; padding: 0 4px;">
@@ -262,8 +275,8 @@
                                     </div>
                                 </div>
                                 <!-- Hidden file inputs for image and file uploads -->
-                                <input type="file" id="image-upload-input" accept="image/*" style="display: none;">
-                                <input type="file" id="file-upload-input" style="display: none;">
+                                <input type="file" id="image-upload-input" accept="image/*" multiple style="display: none;">
+                                <input type="file" id="file-upload-input" multiple style="display: none;">
                             </div>
                             <label class="agent-permission-control" id="agent-permission-control" for="agent-permission-mode" aria-describedby="agent-permission-hint" hidden>
                                 <i class="ph ph-shield-check" aria-hidden="true"></i>
@@ -299,9 +312,6 @@
                             </label>
 
                             <!-- 手动压缩按钮已移除：上下文占比在底部居中状态条显示，接近上限时自动压缩 -->
-
-
-                            <button class="tool-btn" title="集成知识库"><i class="ph ph-books"></i></button>
                         </div>
                         <div class="tools-right">
                             <div class="model-select-wrapper" id="model-select-wrapper" style="display: flex; align-items: center; gap: 6px; min-width: 0;"></div>
@@ -638,6 +648,10 @@
                         <i class="ph ph-wechat-logo"></i>
                         <span>微信连接</span>
                     </div>
+                    <div class="settings-tab" data-tab="tab-archived">
+                        <i class="ph ph-archive"></i>
+                        <span>已归档对话</span>
+                    </div>
                     <div class="settings-tab" data-tab="tab-about">
                         <i class="ph ph-info"></i>
                         <span>关于</span>
@@ -794,6 +808,21 @@
                                 <button type="button" id="mcp-add-server-btn" class="btn btn-primary btn-sm">
                                     <i class="ph ph-plus"></i> 添加 MCP 服务器
                                 </button>
+                                <button type="button" id="mcp-json-import-btn" class="btn btn-ghost btn-sm" style="margin-left: 8px;" title="粘贴 Claude / zcode 风格的 MCP JSON 配置批量导入">
+                                    <i class="ph ph-code"></i> JSON 导入
+                                </button>
+                            </div>
+                            <div id="mcp-json-import-panel" class="mcp-server-form" hidden>
+                                <h4>通过 JSON 导入 MCP 服务器</h4>
+                                <p class="mcp-settings-note" style="margin-top:0;">支持 <code>{"mcpServers": {...}}</code> 包裹或直接的 <code>{"名称": {...}}</code> 映射；HTTP 支持 <code>"type": "http"</code> + <code>url</code> + <code>headers</code>，本地命令支持 <code>command</code> / <code>args</code> / <code>env</code>（<code>sse</code> 旧协议不支持）。JSON 中的明文 Token / 请求头会自动转为加密凭据，以 <code>${credential:名称}</code> 引用保存，不会写进服务器配置。</p>
+                                <textarea id="mcp-json-import-text" rows="8" spellcheck="false" autocomplete="off" placeholder='{"my-mcp-server": {"type": "http", "url": "https://example.com/mcp", "headers": {"Authorization": "Bearer sk-..."}}}' style="width:100%;box-sizing:border-box;font-family:monospace;"></textarea>
+                                <div class="mcp-server-form-actions" style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
+                                    <button type="button" id="mcp-json-import-submit" class="btn btn-primary btn-sm">导入并保存</button>
+                                    <button type="button" id="mcp-json-import-preview" class="btn btn-ghost btn-sm">检查格式（不落盘）</button>
+                                    <button type="button" id="mcp-json-import-cancel" class="btn btn-ghost btn-sm">收起</button>
+                                </div>
+                                <div id="mcp-json-import-result" class="mcp-server-result" role="status" aria-live="polite"></div>
+                                <div id="mcp-json-import-list" style="font-size:12px;line-height:1.6;margin-top:6px;"></div>
                             </div>
                             <div id="mcp-server-form" class="mcp-server-form" hidden>
                                 <h4 id="mcp-server-form-title">添加 MCP 服务器</h4>
@@ -916,6 +945,16 @@
                             <p class="external-engine-note">
                                 安全说明：只响应扫码本人微信号的消息，其他联系人发来的一律忽略；微信对话会同步保存并显示在电脑端对应会话里。微信专用工作区默认「完全权限」（内置写文件/命令在工作区沙箱内自动执行，桌面端切到该目录或新建会话也默认完全权限，可随时手动调低）；MCP 外部工具与单次无沙箱提权仍需你批准。
                             </p>
+                        </div>
+
+                        <div id="tab-archived" class="tab-pane">
+                            <div class="settings-section-title">已归档对话</div>
+                            <p class="mcp-settings-note">归档的对话不会显示在左侧对话列表中，对话内容和工作区绑定都会保留。你可以在这里查看、恢复到原工作区，或永久删除。</p>
+                            <div class="archived-settings-toolbar">
+                                <input type="text" id="archived-chats-filter" placeholder="搜索已归档对话标题…" autocomplete="off">
+                                <span id="archived-chats-count" class="archived-settings-count">共 0 条</span>
+                            </div>
+                            <div id="archived-settings-list" class="archived-settings-list"></div>
                         </div>
 
                         <div id="tab-about" class="tab-pane">
@@ -1089,6 +1128,7 @@
     <script src="src/js/state.js"></script>
     <script src="src/js/init.js"></script>
     <script src="src/js/about.js"></script>
+    <script src="src/js/updateBanner.js"></script>
     <script src="src/js/companions.js"></script>
     <script src="src/js/skills.js"></script>
     <script src="src/js/messageFormatConverter.js"></script>
@@ -1097,6 +1137,7 @@
     <script src="src/js/requests.js"></script>
     <script src="src/js/sessionStats.js"></script>
     <script src="src/js/chat.js"></script>
+    <script src="src/js/sidebarSearch.js"></script>
     <script src="src/js/agentUi.js"></script>
     <script src="src/js/agent.js"></script>
     <script src="src/js/localPathChips.js"></script>
@@ -1110,6 +1151,7 @@
     <script src="src/js/mcp.js"></script>
     <script src="src/js/externalEngines.js"></script>
     <script src="src/js/export.js"></script>
+    <script src="src/js/archivedSettings.js"></script>
     <script src="src/js/wechatSettings.js"></script>
     <script src="src/js/wechatSync.js"></script>
     <script src="src/js/startupLayout.js"></script>

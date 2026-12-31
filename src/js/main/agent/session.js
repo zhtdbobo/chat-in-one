@@ -1119,6 +1119,78 @@ class RunStore {
         };
     }
 
+    // Clone existing runs belonging to sourceChatId into brand-new runIds owned by
+    // targetChatId (for forked conversations). Preserves JSONL records & final
+    // status so forked UI timelines, run detail viewer and buildAgentHistory
+    // transcripts all work natively without cross-chat run-ref mismatches.
+    cloneRunsForChat({ sourceChatId, targetChatId, runIds, maxRuns = 64 } = {}) {
+        if (typeof sourceChatId !== 'string' || !sourceChatId || typeof targetChatId !== 'string' || !targetChatId) {
+            return { ok: false, code: 'invalid_chat', error: '无效的对话 ID', runIdMap: {} };
+        }
+        const ids = Array.from(new Set((Array.isArray(runIds) ? runIds : []).filter(r => isValidRunId(r)))).slice(0, maxRuns);
+        const map = {};
+        const prepared = [];
+        for (const oldRunId of ids) {
+            let parsed;
+            try { parsed = this._parseRunFile(oldRunId); } catch (_) { parsed = null; }
+            // Never clone runs owned by a different chat.
+            if (!parsed || !parsed.exists || !parsed.header || parsed.header.chatId !== sourceChatId) continue;
+            const newRunId = generateRunId();
+            if (map[oldRunId]) continue;
+            map[oldRunId] = newRunId;
+            prepared.push({ oldRunId, newRunId, header: parsed.header, records: parsed.records });
+        }
+        if (!prepared.length) return { ok: true, runIdMap: map };
+
+        this._ensureDir();
+        const { index } = this._loadIndexInternal(false);
+        const now = Date.now();
+        for (const item of prepared) {
+            const rawParent = item.header.parentRunId || null;
+            const isChild = Number(item.header.depth) > 0 && rawParent && !!map[rawParent];
+            const newHeader = {
+                ...item.header,
+                runId: item.newRunId,
+                chatId: targetChatId,
+                requestId: String(item.header.requestId || 'req') + '-fork-' + item.newRunId.slice(-6),
+                startedAt: now,
+                parentRunId: isChild ? map[rawParent] : null,
+                rootRunId: isChild ? (map[item.header.rootRunId] || item.newRunId) : item.newRunId,
+                depth: isChild ? (Number(item.header.depth) || 1) : 0
+            };
+            if (!isChild) delete newHeader.name;
+            if (newHeader.continuationOf && map[newHeader.continuationOf]) newHeader.continuationOf = map[newHeader.continuationOf];
+            else delete newHeader.continuationOf;
+
+            const body = item.records.map(r => {
+                if (!r || typeof r !== 'object') return r;
+                const copy = { ...r };
+                if (copy.runId === item.oldRunId) copy.runId = item.newRunId;
+                if (copy.parentRunId && map[copy.parentRunId]) copy.parentRunId = map[copy.parentRunId];
+                return copy;
+            });
+            const text = [JSON.stringify(newHeader), ...body.map(r => JSON.stringify(r))].join('\n') + '\n';
+            fs.writeFileSync(this._runFile(item.newRunId), text, 'utf8');
+            this.finishedRunIds.add(item.newRunId);
+            this.activeRunIds.delete(item.newRunId);
+
+            const prevIdx = { ...(index.runs[item.oldRunId] || {}) };
+            delete prevIdx.parentRunId; delete prevIdx.rootRunId; delete prevIdx.depth; delete prevIdx.name;
+            const lastEnd = [...item.records].reverse().find(r => r.type === 'run-end');
+            const endStatus = lastEnd && lastEnd.status ? String(lastEnd.status) : (prevIdx.status && prevIdx.status !== 'running' ? prevIdx.status : 'completed');
+            index.runs[item.newRunId] = {
+                ...prevIdx,
+                chatId: targetChatId,
+                startedAt: now,
+                updatedAt: now,
+                status: endStatus,
+                ...subagentIndexFields(newHeader, item.newRunId)
+            };
+        }
+        this._writeIndex(index);
+        return { ok: true, runIdMap: map, count: prepared.length };
+    }
+
     listRuns(filter = {}) {
         const index = this.loadIndex();
         const chatId = typeof filter.chatId === 'string' && filter.chatId ? filter.chatId : null;

@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 jest.mock('electron', () => ({
-    app: { getPath: jest.fn(() => require('node:os').tmpdir()) },
+    app: { getPath: jest.fn(() => require('node:os').tmpdir()), getAppPath: jest.fn(() => require('node:path').join(require('node:os').tmpdir(), 'lp-jest-no-builtin-skills')) },
     safeStorage: { isEncryptionAvailable: jest.fn(() => false) }
 }));
 

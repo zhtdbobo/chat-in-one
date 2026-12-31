@@ -824,3 +824,25 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
 - `context.js` 新增纯函数 `buildModelIdentityBlock` 与 `buildSystemContent` 可选参数 `modelIdentity`（不传时输出与原来完全一致）；`loop.js` 在内置 Agent 系统提示尾部传入当前 `modelName` 与服务商显示名（provider.name + provider.id，不含 API Key）。
 - `agent-v2.5-acceptance.test.js` AC-4 原「无技能时 systemContent 与旧版严格相等」改为：去掉尾部 `[运行环境·当前调用模型]` 块后与原 `buildSystemContent({systemPrompt:'SYS'})` 字节级相等，并验证模型块包含当前模型名。
 - `agent-context.test.js` 新增 `buildModelIdentityBlock` 单测：可选注入、控制字符清理、长度上限、无 modelName 不注入、auto/ 路由别名提示。
+
+
+## 17. v2.6.16 本地路径附件落工作区、首行显示与多选修复（本地候选，未推送）
+
+- 新增 `src/js/main/agent/localAttachments.js`：把本地路径 chips 复制进工作区 `attachments/`（唯一命名/同内容复用/敏感凭据拒绝/50MB 上限），返回 `localPath` 与内联 `data:`。
+- `chat.js`：`renderMessageItem` 附件区放在气泡第一行（正文上方），图片缩略图 180×132 且支持点击放大；`sendMessage` 对有本地路径 chips 的情况先经 `stage-local-path-attachments` IPC 落盘生成真实附件再发送，不再拼 `本地路径：- ...` 文本；无 chips 时保持同步发送。
+- `requests.js`：带 `localPath` 的附件在非视觉模型或不支持内联的二进制格式下回落为工作区路径文本，图片视觉模型额外附带工作区路径提示；无 `localPath` 的纯 base64 附件原有抛错断言保持不变。
+- `index.html`/`events.js`：图片与文件上传 input 增加 `multiple` 并遍历全部所选文件（上限 30），修复一次选两张只进第一张的问题；`localPathChips.js` 粘贴同时合并 files 与路径文本并补 MIME 推断。
+- 新增 `test/unit/local-attachment-staging.test.js`（7 项）覆盖落盘去重/敏感文件拦截/气泡首行顺序/双图 `image_url` 与干净正文/多选属性；全量 Jest 98 套件 / 1203 项通过。
+- 新增真实 Electron E2E `test/electron/local-attachments-smoke.cjs`（npm script `test:local-attachments`）：真 preload IPC + 真 `setupIpcHandlers` + loopback HTTP 夹具验证多选一次添加 2 张图、2 个路径 chips 复制到工作区 `attachments/`、请求体含 2 个 `image_url` 与 `attachments/` 相对路径且无 `本地路径：`、气泡首行渲染 2 张真实解码缩略图、点击放大开关正常、系统提示含模型身份块；并跑全部 7 个既有 Electron E2E 回归。
+
+
+## 18. v2.6.16 内置 7 个默认技能与 MCP 传统 JSON 导入（本地候选，未推送）
+
+- 新增 `resources/skills/` 7 个内置技能（`computer-use`、`diagnose-windows-sandbox-acl`、`dsh-doc`、`dsh-upgrade-plugin`、`office`、`official-plugins`、`personalized-pages`），正文自包含并适配 LightPilot 实际工具。`skills.js` `defaultAppPath()` 兼容嵌套脚本入口。
+- 测试隔离：`agent-loop.test.js` 与 `agent-v2.5-acceptance.test.js` 的 electron mock 增加 `getAppPath` 指向空临时目录。
+- 新增 `src/js/main/mcp/jsonImport.js` 与传统 MCP JSON 导入：支持 `mcpServers`/`servers` 包裹、裸映射、`type:"http"`/`stdio`、注释与尾逗号容错；明文 `headers`/`env` 自动转 credential 引用（Bearer 前缀保留），真实密钥经 `credentials.saveCredentials` 加密存 safeStorage；复用原生确认框逐台确认后才写盘，取消时零落盘。
+- IPC：新增 `preview-mcp-servers-json` 与 `import-mcp-servers-json`（均 `handleTrusted`）及 preload 桥；设置→MCP 新增「JSON 导入」按钮、面板、「检查格式（不落盘）」与「导入并保存」。
+- 新增单测：`builtin-skills-bundle.test.js`（3 项）与 `mcp-json-import.test.js`（8 项）。全量 Jest 100 套件 / 1214 项通过。
+- 新增真实 Electron E2E：`test/electron/skills-and-mcp-import-smoke.cjs`（npm script `test:skills-mcp-import`），连同 `local-attachments-smoke.cjs` 与 7 个既有 E2E 共 9 个全部通过。
+
+- 补充验证：克隆 run 完整记录与 `completed` 状态、归属新 chatId、跨所有者克隆拒绝、`buildAgentHistory` 重放工具 transcript 零 `run_ref_` 警告；真实 Electron E2E 验证分叉后界面渲染出 `.agent-steps-block` 执行过程块。

@@ -1,9 +1,39 @@
-const { app, BrowserWindow, Tray, Menu, nativeImage, shell } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, shell, screen } = require('electron');
 const path = require('node:path');
+const { getStore } = require('./store');
+const windowState = require('./windowState');
 
 let mainWindow = null;
 let tray = null;
 let isQuitting = false;
+let windowStatePersistence = null;
+
+function loadSavedWindowState() {
+    try {
+        const store = getStore();
+        return store && typeof store.get === 'function' ? store.get(windowState.STORE_KEY) : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function saveWindowState(state) {
+    try {
+        const store = getStore();
+        if (store && typeof store.set === 'function') store.set(windowState.STORE_KEY, state);
+    } catch (_) {}
+}
+
+function getCurrentDisplays() {
+    try {
+        if (screen && typeof screen.getAllDisplays === 'function') return screen.getAllDisplays() || [];
+    } catch (_) {}
+    return [];
+}
+
+function flushWindowState() {
+    try { if (windowStatePersistence) windowStatePersistence.flush(); } catch (_) {}
+}
 
 function getTrayIcon() {
     // Prefer .ico on Windows; fall back to a small empty image if missing.
@@ -16,9 +46,12 @@ function getTrayIcon() {
 }
 
 function createWindow() {
+    const restored = windowState.resolveWindowStateForDisplays(loadSavedWindowState(), getCurrentDisplays());
     mainWindow = new BrowserWindow({
-        width: 1000,
-        height: 700,
+        width: restored.options.width,
+        height: restored.options.height,
+        ...(typeof restored.options.x === 'number' ? { x: restored.options.x } : {}),
+        ...(typeof restored.options.y === 'number' ? { y: restored.options.y } : {}),
         title: 'LightPilot',
         titleBarStyle: 'hidden',
         titleBarOverlay: {
@@ -35,6 +68,13 @@ function createWindow() {
         },
         backgroundColor: '#ffffff'
     });
+    if (restored.isMaximized) {
+        try { mainWindow.maximize(); } catch (_) {}
+    }
+    if (windowStatePersistence) {
+        try { windowStatePersistence.dispose(); } catch (_) {}
+    }
+    windowStatePersistence = windowState.attachWindowStatePersistence(mainWindow, saveWindowState);
 
     // The privileged preload bridge is intended only for the packaged local UI.
     // Never let user/model-generated links replace that UI with remote content.
@@ -59,7 +99,7 @@ function createWindow() {
         return { action: 'deny' };
     });
 
-    mainWindow.loadFile('index.html');
+    mainWindow.loadFile(path.join(__dirname, '../../../index.html'));
 
     // Open DevTools in dev mode
     // mainWindow.webContents.openDevTools();
@@ -151,6 +191,7 @@ module.exports = {
     createTray,
     getMainWindow,
     getTray,
+    flushWindowState,
     setIsQuitting,
     getIsQuitting,
     updateTitlebarTheme

@@ -34,6 +34,7 @@
         .wrap { display: flex; flex-direction: column; height: 100%; padding: 18px 24px 20px; }
         .top { display: flex; align-items: flex-start; gap: 12px; }
         .badge { width: 38px; height: 38px; border-radius: 10px; background: var(--amber-bg); color: var(--amber); display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 21px; font-weight: 700; }
+        .badge.mcp { background: rgba(59, 130, 246, 0.13); color: var(--primary); font-size: 12px; font-weight: 700; letter-spacing: 0.3px; }
         .head-text { flex: 1; min-width: 0; padding-top: 2px; }
         .title { font-size: 16px; font-weight: 600; line-height: 1.4; margin: 0; }
         .subtitle { font-size: 12px; color: var(--muted); margin: 3px 0 0; }
@@ -41,7 +42,7 @@
         .close-btn:hover { background: var(--surface-hover); color: var(--text); }
         .meta { margin: 14px 0 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; display: flex; flex-direction: column; gap: 5px; }
         .meta-row { display: flex; font-size: 12.5px; line-height: 1.45; gap: 10px; }
-        .meta-label { color: var(--muted); width: 46px; flex-shrink: 0; }
+        .meta-label { color: var(--muted); min-width: 78px; flex-shrink: 0; }
         .meta-value { color: var(--text); word-break: break-all; user-select: text; font-family: "Inter", "Microsoft YaHei", system-ui, sans-serif; }
         .meta-value.path { font-family: Consolas, "Courier New", monospace; font-size: 12px; }
         .facts-title { font-size: 12px; color: var(--muted); margin: 0 0 6px; font-weight: 500; }

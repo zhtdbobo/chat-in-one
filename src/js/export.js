@@ -67,6 +67,9 @@ function sanitizeImportedChat(chat) {
     delete chat.permissionMode;
     delete chat.workspaceSkipped;
     delete chat.mcpServerIds;
+    // Imported chats appear in the active list rather than staying hidden as archived.
+    delete chat.archivedAt;
+    delete chat.archived;
     const validWorkspaceIds = new Set((Array.isArray(state.agentWorkspaces) ? state.agentWorkspaces : [])
         .map(item => item && item.id).filter(Boolean).map(String));
     if (chat.workspaceId != null && !validWorkspaceIds.has(String(chat.workspaceId))) {
@@ -190,50 +193,78 @@ function exportSingleChat(chatId) {
     });
 }
 
-function showDeleteConfirm(chatItemEl, chatId) {
-    // Remove any existing overlays first
-    document.querySelectorAll('.delete-confirm-overlay').forEach(el => el.remove());
-
-    const overlay = document.createElement('div');
-    overlay.className = 'delete-confirm-overlay';
-    overlay.innerHTML = `
-        <button class="btn btn-danger btn-sm confirm-btn">确认删除</button>
-        <button class="btn btn-ghost btn-sm cancel-btn">取消</button>
-    `;
-
-    overlay.querySelector('.confirm-btn').onclick = (e) => {
-        e.stopPropagation();
-        executeDeleteChat(chatId);
-    };
-
-    overlay.querySelector('.cancel-btn').onclick = (e) => {
-        e.stopPropagation();
-        overlay.remove();
-    };
-
-    chatItemEl.appendChild(overlay);
-
-    // Click outside to cancel
-    const onOutsideClick = (e) => {
-        if (!overlay.contains(e.target)) {
-            overlay.remove();
-            document.removeEventListener('mousedown', onOutsideClick);
+async function exportChatRunTrajectory(chatId) {
+    if (!chatId || !window.api || typeof window.api.getChatRunTrajectory !== 'function') {
+        return { ok: false, error: '当前版本不支持导出运行轨迹' };
+    }
+    try {
+        const res = await window.api.getChatRunTrajectory({ chatId });
+        if (!res || res.ok !== true || !res.trajectory) {
+            const msg = (res && res.error) || '读取运行轨迹失败';
+            if (typeof showNotification === 'function') showNotification(msg, 'error', 5000);
+            return { ok: false, error: msg };
         }
-    };
-    setTimeout(() => document.addEventListener('mousedown', onOutsideClick), 0);
+        const title = String(res.trajectory.chat.title || chatId).replace(/[\\/:*?"<>|\r\n]+/g, '_').slice(0, 50);
+        const dateStr = new Date().toISOString().slice(0, 10);
+        const result = await window.api.saveJsonFile({
+            data: res.trajectory,
+            defaultName: `${title}_运行轨迹_${dateStr}.json`,
+            title: '导出运行轨迹日志'
+        });
+        if (result && result.canceled) return { ok: false, canceled: true };
+        if (result && result.ok) {
+            if (typeof showNotification === 'function') {
+                showNotification(`运行轨迹日志已导出（${res.trajectory.summary.runCount} 次运行记录）`, 'success', 3500);
+            }
+            return { ok: true, filePath: result.filePath };
+        }
+        const errMsg = (result && result.error) || '导出失败';
+        if (typeof showNotification === 'function') showNotification(errMsg, 'error', 5000);
+        return { ok: false, error: errMsg };
+    } catch (error) {
+        const msg = error && error.message ? error.message : String(error);
+        if (typeof showNotification === 'function') showNotification(msg, 'error', 5000);
+        return { ok: false, error: msg };
+    }
+}
+
+function showDeleteConfirm(chatItemEl, chatId) {
+    if (typeof promptDeleteChat === 'function') return promptDeleteChat(chatId);
+    executeDeleteChat(chatId);
 }
 
 function executeDeleteChat(chatId) {
-    if (isChatBusy()) return;
+    const target = (state.chats || []).find(c => c && c.id === chatId);
+    if (!target) return { ok: false, code: 'not_found' };
+    // Stop any in-flight requests belonging to THIS chat (never silently drop
+    // deletion just because another chat in the background is running).
+    const activeForChat = Object.values(state.activeRequests || {}).filter(r => r && r.chatId === chatId);
+    const requestIds = activeForChat.map(r => r.requestId);
+    if (requestIds.length) {
+        try { if (typeof Agent !== 'undefined' && typeof Agent.closeApprovalsForRequests === 'function') Agent.closeApprovalsForRequests(requestIds); } catch (_) {}
+        try { if (window.api && typeof window.api.stopStream === 'function') Promise.resolve(window.api.stopStream(requestIds)).catch(() => {}); } catch (_) {}
+        for (const r of activeForChat) {
+            if (r._stopFallbackTimer) clearTimeout(r._stopFallbackTimer);
+            if (state.activeRequests) delete state.activeRequests[r.requestId];
+        }
+    }
     state.chats = state.chats.filter(c => c.id !== chatId);
     saveChats();
     renderChatList();
+    if (typeof renderArchivedSettingsList === 'function') { try { renderArchivedSettingsList(); } catch (_) {} }
 
     if (state.currentChatId === chatId) {
-        if (state.chats.length > 0) {
-            switchChat(state.chats[0].id);
+        const isArch = c => typeof isChatArchived === 'function' && isChatArchived(c);
+        const next = state.chats.find(c => c && c.workspaceId === target.workspaceId && !isArch(c))
+            || state.chats.find(c => c && !isArch(c));
+        if (next) {
+            switchChat(next.id);
+        } else if (typeof createNewChat === 'function') {
+            createNewChat(target.workspaceId || undefined);
         } else {
-            createNewChat();
+            state.currentChatId = null;
         }
     }
+    if (typeof updateRequestControls === 'function') { try { updateRequestControls(); } catch (_) {} }
+    return { ok: true };
 }

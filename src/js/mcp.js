@@ -12,6 +12,14 @@ function bindMcpSettingsEvents() {
     mcpSettingsBound = true;
     const add = document.getElementById('mcp-add-server-btn');
     if (add) add.addEventListener('click', () => openMcpServerForm(null));
+    const jsonBtn = document.getElementById('mcp-json-import-btn');
+    if (jsonBtn) jsonBtn.addEventListener('click', toggleMcpJsonImportPanel);
+    const jsonCancel = document.getElementById('mcp-json-import-cancel');
+    if (jsonCancel) jsonCancel.addEventListener('click', closeMcpJsonImportPanel);
+    const jsonSubmit = document.getElementById('mcp-json-import-submit');
+    if (jsonSubmit) jsonSubmit.addEventListener('click', () => { void importMcpServersFromJson(); });
+    const jsonPreview = document.getElementById('mcp-json-import-preview');
+    if (jsonPreview) jsonPreview.addEventListener('click', () => { void previewMcpServersJsonImport(); });
     const save = document.getElementById('mcp-server-form-save');
     if (save) save.addEventListener('click', () => { void saveMcpServerFromForm(); });
     const test = document.getElementById('mcp-server-form-test');
@@ -280,6 +288,111 @@ function setMcpFormResult(text, ok) {
     if (!el) return;
     el.textContent = text;
     el.className = 'mcp-server-result ' + (ok ? 'ok' : 'fail');
+}
+
+function toggleMcpJsonImportPanel() {
+    const panel = document.getElementById('mcp-json-import-panel');
+    if (!panel) return;
+    panel.hidden = !panel.hidden;
+    if (!panel.hidden) {
+        closeMcpServerForm();
+        const ta = document.getElementById('mcp-json-import-text');
+        if (ta && typeof ta.focus === 'function') ta.focus();
+    }
+}
+
+function closeMcpJsonImportPanel() {
+    const panel = document.getElementById('mcp-json-import-panel');
+    if (panel) panel.hidden = true;
+}
+
+function renderMcpJsonImportRows(entries, kind) {
+    const list = document.getElementById('mcp-json-import-list');
+    if (!list) return;
+    list.innerHTML = '';
+    (entries || []).forEach(entry => {
+        const row = document.createElement('div');
+        row.style.marginTop = '4px';
+        const color = kind === 'ok' || entry.ok === true ? 'var(--success-color, #16a34a)' : (entry.code === 'confirm_cancelled' ? 'var(--text-muted)' : 'var(--danger-color, #dc2626)');
+        row.style.color = color;
+        if (kind === 'preview') {
+            const endpoint = entry.transport === 'streamable-http'
+                ? ('URL: ' + (entry.url || '') + '；请求头: ' + ((entry.headerKeys || []).join(', ') || '无'))
+                : ('命令: ' + (entry.command || '') + ' ' + (entry.args || []).join(' ') + '；环境变量: ' + ((entry.envKeys || []).join(', ') || '无'));
+            row.textContent = '• ' + (entry.name || '') + ' [' + (entry.serverName || '') + '] ' + (entry.transport === 'streamable-http' ? 'HTTP' : 'stdio') + ' — ' + endpoint
+                + (entry.plaintextCount ? ('（' + entry.plaintextCount + ' 个明文值将加密为凭据引用）') : '');
+        } else if (kind === 'ok') {
+            row.textContent = '✓ 已导入：' + entry.name + '（工具前缀 mcp__' + entry.serverName + '__）'
+                + (entry.plaintextCount ? ('，已加密保存 ' + entry.plaintextCount + ' 个凭据') : '');
+        } else {
+            row.textContent = '✗ 未导入：' + (entry.name || '未命名') + ' — ' + (entry.error || '未知原因') + (entry.code ? ' [' + entry.code + ']' : '');
+        }
+        list.appendChild(row);
+    });
+}
+
+async function previewMcpServersJsonImport() {
+    const ta = document.getElementById('mcp-json-import-text');
+    const resultEl = document.getElementById('mcp-json-import-result');
+    const json = ta ? ta.value : '';
+    if (!window.api || typeof window.api.previewMcpServersJson !== 'function') return;
+    try {
+        const res = await window.api.previewMcpServersJson({ json });
+        if (!res || res.ok !== true) {
+            if (resultEl) { resultEl.textContent = (res && res.error) || 'JSON 解析失败'; resultEl.className = 'mcp-server-result fail'; }
+            const list = document.getElementById('mcp-json-import-list'); if (list) list.innerHTML = '';
+            return;
+        }
+        const valid = (res.items || []).filter(i => i.ok);
+        const invalid = (res.items || []).filter(i => !i.ok);
+        if (resultEl) {
+            resultEl.textContent = '格式检查完成：' + valid.length + ' 个有效' + (invalid.length ? ('，' + invalid.length + ' 个有问题') : '') + '。点击「导入并保存」后逐个系统确认。';
+            resultEl.className = 'mcp-server-result ' + (invalid.length ? 'fail' : 'ok');
+        }
+        renderMcpJsonImportRows([...valid, ...invalid], 'preview');
+    } catch (error) {
+        if (resultEl) { resultEl.textContent = '检查失败：' + (error && error.message ? error.message : error); resultEl.className = 'mcp-server-result fail'; }
+    }
+}
+
+async function importMcpServersFromJson() {
+    const ta = document.getElementById('mcp-json-import-text');
+    const submitBtn = document.getElementById('mcp-json-import-submit');
+    const resultEl = document.getElementById('mcp-json-import-result');
+    const json = ta ? ta.value : '';
+    if (!json.trim()) {
+        if (resultEl) { resultEl.textContent = '请先粘贴 JSON 配置'; resultEl.className = 'mcp-server-result fail'; }
+        return;
+    }
+    if (!window.api || typeof window.api.importMcpServersJson !== 'function') return;
+    if (submitBtn) submitBtn.disabled = true;
+    if (resultEl) { resultEl.textContent = '正在导入，请在弹出的系统确认窗口中逐个确认…'; resultEl.className = 'mcp-server-result'; }
+    try {
+        const res = await window.api.importMcpServersJson({ json });
+        const imported = Array.isArray(res && res.imported) ? res.imported : [];
+        const failed = Array.isArray(res && res.failed) ? res.failed : [];
+        if (res && (res.code === 'invalid_json' || res.code === 'empty_json' || res.code === 'no_servers' || res.code === 'invalid_root') && !imported.length && !failed.length) {
+            if (resultEl) { resultEl.textContent = res.error || 'JSON 解析失败'; resultEl.className = 'mcp-server-result fail'; }
+            return;
+        }
+        if (resultEl) {
+            resultEl.textContent = '导入完成：成功 ' + imported.length + ' 个，未导入 ' + failed.length + ' 个。' + (failed.some(f => f.code === 'confirm_cancelled') ? '（取消的服务器可在文本框中修改后重新导入）' : '');
+            resultEl.className = 'mcp-server-result ' + (imported.length && !failed.length ? 'ok' : (imported.length ? 'warn' : 'fail'));
+        }
+        await initMCPSettings();
+        // Keep textarea content only when there are failed/cancelled items to retry.
+        if (!failed.length && ta) ta.value = '';
+        await refreshMcpSelectorServers();
+        syncMcpSelector();
+        if (typeof showNotification === 'function') {
+            showNotification('JSON 导入完成：新增 ' + imported.length + ' 个 MCP 服务器' + (failed.length ? ('，' + failed.length + ' 个未导入') : ''), imported.length ? 'success' : 'info', 3500);
+        }
+        renderMcpJsonImportRows([...imported.map(i => ({ ...i, ok: true })), ...failed], 'mixed');
+    } catch (error) {
+        if (resultEl) { resultEl.textContent = '导入失败：' + (error && error.message ? error.message : error); resultEl.className = 'mcp-server-result fail'; }
+    } finally {
+        if (submitBtn) submitBtn.disabled = false;
+    }
 }
 
 async function saveMcpServerFromForm() {

@@ -430,9 +430,11 @@ async function main() {
         dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [workspaceDir] });
         // 模拟用户在原生确认框点「确认开启」（不验证原生弹窗外观；打包版原生确认由 PB-A1 单测覆盖）。
         dialog.showMessageBox = async () => ({ response: 0 });
-        // 权限确认走主进程专用确认窗口模块，E2E 中默认模拟点击确认；MCP 仍走 dialog.showMessageBox
+        // 权限确认走主进程专用确认窗口模块，E2E 中默认模拟点击确认；MCP 自绘样式确认在本 E2E 中委托给 dialog.showMessageBox 桩（真实样式窗口由 test:skills-mcp-import 实测）
         global.__permConfirmCalls = 0;
         require('../../src/js/main/permissionConfirmDialog').showStyledPermissionConfirm = async () => { global.__permConfirmCalls += 1; return { response: 0 }; };
+        const mcpConfirmDialogMod = require('../../src/js/main/mcpConfirmDialog');
+        mcpConfirmDialogMod.showMcpConfirmDialog = async ({ server, action }) => dialog.showMessageBox(null, mcpConfirmDialogMod.buildNativeMcpConfirmPayload({ server, action }));
         setupIpcHandlers();
         ipcMain.on('send-message-stream', (event, requestData) => {
             try { rendererSendPayloads.push(JSON.parse(JSON.stringify(requestData))); } catch (_) { /* ignore */ }

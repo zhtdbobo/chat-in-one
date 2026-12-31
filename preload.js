@@ -5,7 +5,9 @@ contextBridge.exposeInMainWorld('api', {
     getAppVersion: () => ipcRenderer.invoke('get-app-version'),
     getFilePath: (file) => { try { return webUtils.getPathForFile(file) || ''; } catch (_) { return ''; } },
     resolveLocalPathInfo: (paths) => ipcRenderer.invoke('resolve-local-path-info', { paths: Array.isArray(paths) ? paths : [] }),
+    stageLocalPathAttachments: (payload) => ipcRenderer.invoke('stage-local-path-attachments', payload || {}),
     checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
+    getUpdateState: () => ipcRenderer.invoke('get-update-state'),
     installUpdate: () => ipcRenderer.invoke('install-update'),
     onUpdateStatus: (callback) => {
         const fn = (e, data) => callback(data);
@@ -24,6 +26,8 @@ contextBridge.exposeInMainWorld('api', {
     // v2.1.1 MCP server management API
     listMcpServers: () => ipcRenderer.invoke('list-mcp-servers'),
     saveMcpServer: (payload) => ipcRenderer.invoke('save-mcp-server', payload || {}),
+    previewMcpServersJson: (payload) => ipcRenderer.invoke('preview-mcp-servers-json', payload || {}),
+    importMcpServersJson: (payload) => ipcRenderer.invoke('import-mcp-servers-json', payload || {}),
     deleteMcpServer: (payload) => ipcRenderer.invoke('delete-mcp-server', payload || {}),
     setMcpServerEnabled: (payload) => ipcRenderer.invoke('set-mcp-server-enabled', payload || {}),
     probeMcpServer: (payload) => ipcRenderer.invoke('probe-mcp-server', payload || {}),
@@ -53,6 +57,8 @@ contextBridge.exposeInMainWorld('api', {
     // Agent API
     respondAgentApproval: (payload) => ipcRenderer.invoke('agent-approval-response', payload),
     getAgentRun: (payload) => ipcRenderer.invoke('get-agent-run', payload),
+    getChatRunTrajectory: (payload) => ipcRenderer.invoke('get-chat-run-trajectory', payload || {}),
+    cloneRunsForChat: (payload) => ipcRenderer.invoke('clone-runs-for-chat', payload || {}),
     getAgentToolResult: (payload) => ipcRenderer.invoke('get-agent-tool-result', payload),
     listAgentRuns: (payload) => ipcRenderer.invoke('list-agent-runs', payload),
     getAgentModelSupport: () => ipcRenderer.invoke('get-agent-model-support'),

@@ -242,8 +242,32 @@ function setupIpcHandlers() {
         return { ok: true, items };
     });
 
+    handleTrusted('stage-local-path-attachments', (event, payload = {}) => {
+        try {
+            const workspaces = require('./agent/workspaces');
+            const workspaceId = typeof payload?.workspaceId === 'string' ? payload.workspaceId : '';
+            const resolved = workspaces.resolveWorkspace(workspaceId);
+            if (!resolved || resolved.error || !resolved.workspace) {
+                return { ok: false, error: resolved?.error || '请先选择有效工作区后再添加本地文件', items: [] };
+            }
+            return require('./agent/localAttachments').stageLocalPathAttachments({
+                workspacePath: resolved.workspace.path,
+                paths: Array.isArray(payload?.paths) ? payload.paths : []
+            });
+        } catch (error) {
+            return { ok: false, error: error?.message || '保存本地附件失败', items: [] };
+        }
+    });
+
     // Auto-update
     handleTrusted('check-for-updates', checkForUpdates);
+    handleTrusted('get-update-state', () => {
+        try {
+            const u = require('./updater');
+            if (u && typeof u.getUpdateState === 'function') return u.getUpdateState();
+        } catch (_) {}
+        return { phase: 'idle', version: null, percent: 0, releaseNotes: '', message: '' };
+    });
     handleTrusted('install-update', () => {
         setIsQuitting(true);
         try {
@@ -926,55 +950,116 @@ function setupIpcHandlers() {
     // showing the full command + args + cwd (default focus = cancel).
     // ------------------------------------------------------------------
     const confirmMcpLocalCommand = async (event, server, action) => {
-        if (!dialog || typeof dialog.showMessageBox !== 'function') return false;
         const win = event?.sender?.getOwnerBrowserWindow?.() || null;
-        const clean = value => String(value == null ? '' : value).replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, ' ');
-        const isHttp = server.transport === 'streamable-http';
-        // v2.3 M2: the confirmation shows the full command+args+cwd for stdio,
-        // or the URL + header/env reference names for Streamable HTTP. Secret
-        // values are never printed — only `${credential:NAME}` references.
-        const lines = [
-            '服务器：' + clean(server.name || server.serverName || server.id || ''),
-            'serverName：' + clean(server.serverName || ''),
-            '传输：' + (isHttp ? 'Streamable HTTP' : '本地命令（stdio）')
-        ];
-        if (isHttp) {
-            lines.push('URL：' + clean(server.url || ''));
-            const headerKeys = server.headers && typeof server.headers === 'object' ? Object.keys(server.headers) : [];
-            lines.push('请求头：' + (headerKeys.length ? headerKeys.map(key => clean(key) + ': ' + clean(server.headers[key])).join('; ') : '（无）'));
-            lines.push('环境变量：' + (server.env && typeof server.env === 'object' && Object.keys(server.env).length
-                ? Object.keys(server.env).map(key => clean(key)).join(', ') : '（无）'));
-            lines.push('');
-            lines.push('远程 MCP 服务器会收到本客户端发出的请求（含上面列出的请求头引用解析结果）。');
-        } else {
-            const argsText = Array.isArray(server.args) && server.args.length
-                ? server.args.map(arg => JSON.stringify(clean(arg))).join(' ') : '（无参数）';
-            lines.push('命令：' + JSON.stringify(clean(server.command || '')));
-            lines.push('参数：' + argsText);
-            lines.push('工作目录：' + (server.cwd ? clean(server.cwd) : '（默认）'));
-            const envKeys = server.env && typeof server.env === 'object' ? Object.keys(server.env) : [];
-            if (envKeys.length) lines.push('环境变量引用：' + envKeys.map(key => clean(key)).join(', '));
-            lines.push('');
-            lines.push('本地命令将以你的用户权限运行，不经沙箱。');
-        }
-        lines.push('确认后才会' + (action || '保存') + '该 MCP 服务器。');
-        const detail = lines.join('\n');
-        const answer = await dialog.showMessageBox(win, {
-            type: 'warning',
-            title: isHttp ? '确认 MCP 远程连接' : '确认 MCP 本地命令',
-            message: '确认' + (action || '保存') + ' MCP 服务器「' + (server.name || server.serverName || '') + '」？',
-            detail,
-            buttons: ['确认', '取消'],
-            defaultId: 1,
-            cancelId: 1,
-            noLink: true
-        });
+        // Prefer the app-styled main-process modal confirmation (consistent with
+        // permission confirmation; never a Win32 native warning box). Falls back
+        // to native options only in bare unit-test stubs where modal window is mocked.
+        try {
+            const mcpConfirmDialog = require('./mcpConfirmDialog');
+            if (mcpConfirmDialog && typeof mcpConfirmDialog.showMcpConfirmDialog === 'function') {
+                const styled = await mcpConfirmDialog.showMcpConfirmDialog({ parentWindow: win, server, action });
+                if (styled && typeof styled.response === 'number') return styled.response === 0;
+            }
+        } catch (_) { /* fall back to dialog.showMessageBox below */ }
+        if (!dialog || typeof dialog.showMessageBox !== 'function') return false;
+        const mcpConfirmDialog = require('./mcpConfirmDialog');
+        const nativePayload = mcpConfirmDialog.buildNativeMcpConfirmPayload({ server, action });
+        const answer = await dialog.showMessageBox(win, nativePayload);
         return !!(answer && answer.response === 0);
     };
 
     handleTrusted('list-mcp-servers', () => {
         try { return require('./mcp/manager').listMcpServers(); }
         catch (error) { return { ok: false, code: 'error', error: error?.message || '读取 MCP 服务器失败', servers: [] }; }
+    });
+
+    handleTrusted('preview-mcp-servers-json', (event, payload = {}) => {
+        try {
+            const jsonImport = require('./mcp/jsonImport');
+            const schema = require('./mcp/schema');
+            const credentials = require('./mcp/credentials');
+            const parsed = jsonImport.parseMcpServersJson(payload?.json);
+            if (!parsed.ok) return parsed;
+            const current = schema.normalizeMcpServers(getStore()?.get('settings')?.mcpServers || []);
+            // Preview uses a non-decrypting stub so it never reveals whether a
+            // stored secret equals the input value; names are deduped redacted only.
+            const prepared = jsonImport.prepareImportItems(parsed.items, current, {
+                hasCredential: name => credentials.hasCredential(name),
+                resolveCredential: () => ''
+            });
+            return { ok: true, items: jsonImport.toPublicImportPreview(prepared) };
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '预览 JSON 导入失败' };
+        }
+    });
+
+    handleTrusted('import-mcp-servers-json', async (event, payload = {}) => {
+        try {
+            const jsonImport = require('./mcp/jsonImport');
+            const schema = require('./mcp/schema');
+            const manager = require('./mcp/manager');
+            const credentials = require('./mcp/credentials');
+            const parsed = jsonImport.parseMcpServersJson(payload?.json);
+            if (!parsed.ok) return parsed;
+
+            const imported = [];
+            const failed = [];
+            let current = schema.normalizeMcpServers(getStore()?.get('settings')?.mcpServers || []);
+            // Sequential preparation against the LIVE list so each confirmed
+            // server's serverName/credential allocation accounts for prior saves.
+            const prepared = jsonImport.prepareImportItems(parsed.items, current, {
+                hasCredential: name => credentials.hasCredential(name),
+                resolveCredential: name => credentials.resolveCredential(name)
+            });
+            for (const item of prepared) {
+                if (!item || !item.ok) {
+                    failed.push({ name: item?.name || item?.key || '未命名', code: item?.code || 'invalid', error: item?.error || '配置无效' });
+                    continue;
+                }
+                current = schema.normalizeMcpServers(getStore()?.get('settings')?.mcpServers || []);
+                const validated = schema.validateMcpServerInput(item.draft, null, current);
+                if (!validated.ok) {
+                    failed.push({ name: item.name, code: validated.code || 'invalid_mcp_server', error: validated.error || '配置校验未通过' });
+                    continue;
+                }
+                // Native confirmation BEFORE persisting anything (server OR secret).
+                const confirmed = await confirmMcpLocalCommand(event, validated.server, '通过 JSON 导入并保存');
+                if (!confirmed) {
+                    failed.push({ name: item.name, code: 'confirm_cancelled', error: '已取消保存' });
+                    continue;
+                }
+                // Pass item.draft (no `id` for new servers) — manager.saveMcpServer
+                // treats a non-empty `id` as an existing-record edit.
+                const saved = manager.saveMcpServer(item.draft);
+                if (!saved.ok) {
+                    failed.push({ name: item.name, code: saved.code || 'error', error: saved.error || '保存失败' });
+                    continue;
+                }
+                if (item.credentialValues && Object.keys(item.credentialValues).length) {
+                    const storedCredentials = credentials.saveCredentials(item.credentialValues);
+                    if (!storedCredentials.ok) {
+                        manager.setMcpServerStatus(saved.server.id, { status: 'waiting-credentials' });
+                        failed.push({
+                            name: item.name, code: storedCredentials.code || 'mcp_credentials_unavailable',
+                            error: '服务器已保存，但凭据加密写入失败：' + (storedCredentials.error || '未知错误')
+                        });
+                        continue;
+                    }
+                }
+                manager.setMcpServerStatus(saved.server.id, { status: 'unverified' });
+                imported.push({
+                    id: saved.server.id,
+                    name: validated.server.name,
+                    serverName: validated.server.serverName,
+                    plaintextCount: item.plaintextCount || 0,
+                    credentialNames: item.credentialNames || [],
+                    warnings: item.warnings || []
+                });
+            }
+            return { ok: failed.length === 0, imported, failed, servers: manager.listMcpServers() };
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || 'JSON 导入 MCP 服务器失败', imported: [], failed: [] };
+        }
     });
 
     handleTrusted('save-mcp-server', async (event, payload = {}) => {
@@ -1181,6 +1266,34 @@ function setupIpcHandlers() {
             return { ...result, text: result.content };
         } catch (error) {
             return { ok: false, code: 'error', error: error?.message || '读取工具结果失败' };
+        }
+    });
+
+    handleTrusted('clone-runs-for-chat', (event, payload = {}) => {
+        try {
+            const sourceChatId = typeof payload?.sourceChatId === 'string' ? payload.sourceChatId : '';
+            const targetChatId = typeof payload?.targetChatId === 'string' ? payload.targetChatId : '';
+            const runIds = Array.isArray(payload?.runIds) ? payload.runIds : [];
+            const runStore = require('./agent/session').getDefaultRunStore();
+            const res = runStore.cloneRunsForChat({ sourceChatId, targetChatId, runIds });
+            return { ok: res.ok === true, runIdMap: res.runIdMap || {} };
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '克隆运行记录失败', runIdMap: {} };
+        }
+    });
+
+    handleTrusted('get-chat-run-trajectory', (event, payload = {}) => {
+        try {
+            const chatId = typeof payload?.chatId === 'string' ? payload.chatId : '';
+            if (!chatId) return { ok: false, code: 'invalid_chat', error: '缺少对话 ID' };
+            const store = getStore();
+            const chats = store?.get('chats');
+            const chat = Array.isArray(chats) ? chats.find(c => c && c.id === chatId) : null;
+            if (!chat) return { ok: false, code: 'not_found', error: '对话不存在或已被删除' };
+            const runStore = require('./agent/session').getDefaultRunStore();
+            return require('./agent/trajectoryExport').buildChatTrajectoryExport({ chat, runStore });
+        } catch (error) {
+            return { ok: false, code: 'error', error: error?.message || '读取运行轨迹失败' };
         }
     });
 

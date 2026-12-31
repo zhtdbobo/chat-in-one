@@ -24,9 +24,17 @@
         if (payload.isDark) document.body.classList.add('dark-theme');
         document.title = payload.title || '确认权限';
         document.getElementById('title').textContent = payload.message || payload.title || '确认权限';
-        document.getElementById('subtitle').textContent = payload.isDanger
-            ? '高权限操作 · 需确认后生效（仅本会话有效）'
-            : '会话权限调整 · 确认后仅对当前对话与工作区生效';
+        document.getElementById('subtitle').textContent = payload.subtitle != null
+            ? String(payload.subtitle)
+            : (payload.isDanger
+                ? '高权限操作 · 需确认后生效（仅本会话有效）'
+                : '会话权限调整 · 确认后仅对当前对话与工作区生效');
+        if (payload.badgeText) {
+            const badge = document.querySelector('.badge');
+            if (badge) { badge.textContent = String(payload.badgeText); badge.classList.add('mcp'); }
+        }
+        const factsTitleEl = document.querySelector('.facts-title');
+        if (factsTitleEl && payload.factsTitle) factsTitleEl.textContent = String(payload.factsTitle);
 
         const meta = document.getElementById('meta');
         const facts = document.getElementById('facts');
@@ -36,10 +44,11 @@
         for (const line of lines) {
             const trimmed = line.trim();
             if (!trimmed) { if (meta.children.length) blankSeen = true; continue; }
-            const metaMatch = /^(对话|工作区)[:：]\s*(.*)$/.exec(trimmed);
+            const metaMatch = /^([^:：\n]{1,12})[:：]\s*(.*)$/.exec(trimmed);
             if (metaMatch && !blankSeen) {
                 const row = make('div', 'meta-row');
-                row.append(make('span', 'meta-label', metaMatch[1]), make('span', 'meta-value' + (metaMatch[1] === '工作区' ? ' path' : ''), metaMatch[2]));
+                const monoLabels = ['工作区', 'URL', '命令', '参数', '请求头引用', '环境变量引用', 'serverName'];
+                row.append(make('span', 'meta-label', metaMatch[1]), make('span', 'meta-value' + (monoLabels.includes(metaMatch[1]) ? ' path' : ''), metaMatch[2]));
                 meta.appendChild(row);
             } else {
                 factLines.push(trimmed);

@@ -86,6 +86,7 @@ function createNewChat(workspaceId) {
         : (workspaceId || 'ws-default');
     // Reuse an existing blank chat in the same workspace (no messages / no run).
     const blank = (state.chats || []).find(chat => chat && chat.workspaceId === targetWs
+        && !isChatArchived(chat)
         && Array.isArray(chat.messages) && chat.messages.length === 0
         && !(typeof hasActiveRequestsForChat === 'function' && hasActiveRequestsForChat(chat.id))
         && !(chat.agent && chat.agent.runId) && !chat.legacyComparison);
@@ -261,6 +262,8 @@ function createChatItemElement(chat, group = null) {
     const classes = ['chat-item'];
     if (chat.id === state.currentChatId) classes.push('active');
     if (chat.legacyComparison) classes.push('legacy-readonly');
+    if (isChatArchived(chat)) classes.push('is-archived');
+    if (typeof isChatPinned === 'function' && isChatPinned(chat)) classes.push('is-pinned');
     const chatRunning = typeof hasActiveRequestsForChat === 'function' && hasActiveRequestsForChat(chat.id);
     if (chatRunning) classes.push('is-running');
     div.className = classes.join(' ');
@@ -284,17 +287,17 @@ function createChatItemElement(chat, group = null) {
     if (chat.workspaceSkipped === true) {
         badgeHtml += '<span class="chat-item-badge" title="旧「仅对话（不用工具）」对话">仅对话</span>';
     }
+    const chatIconHtml = isChatArchived(chat) ? '<i class="ph ph-archive"></i>' : iconHtml;
+    div.title = `${chat.title}\nSession ID: ${chat.id}` + (isChatArchived(chat) ? '\n（已归档对话，发送消息会自动恢复）' : '');
     div.innerHTML = `
         <input type="checkbox" class="chat-item-checkbox" data-id="${escapeHtml(chat.id)}">
-        ${iconHtml}
+        ${chatIconHtml}
         <span class="chat-item-title">${escapeHtml(chat.title)}</span>
+        ${isChatPinned(chat) ? '<i class="ph ph-push-pin chat-pin-badge" title="已置顶"></i>' : ''}
         ${chatRunning ? '<span class="chat-running-dot" title="任务运行中" aria-label="任务运行中"></span>' : ''}
         ${badgeHtml}
         <div class="chat-actions">
-            <button class="more-btn" title="更多操作"><i class="ph ph-dots-three-outline"></i></button>
-            <div class="chat-actions-menu">
-                <button class="del-btn" title="删除"><i class="ph ph-trash"></i></button>
-            </div>
+            <button type="button" class="more-btn" title="更多操作（归档 / 导出 / 删除）" aria-haspopup="menu" aria-label="对话更多操作"><i class="ph ph-dots-three"></i></button>
         </div>
     `;
 
@@ -304,22 +307,23 @@ function createChatItemElement(chat, group = null) {
         checkbox.addEventListener('change', updateSelectedCount);
     }
     const moreBtn = div.querySelector('.more-btn');
-    const menu = div.querySelector('.chat-actions-menu');
-    if (moreBtn && menu) {
+    if (moreBtn) {
         moreBtn.addEventListener('click', (e) => {
+            e.preventDefault();
             e.stopPropagation();
-            document.querySelectorAll('.chat-actions-menu.show').forEach(m => { if (m !== menu) m.classList.remove('show'); });
-            menu.classList.toggle('show');
+            if (document.getElementById('chat-item-context-menu') && document.getElementById('chat-item-context-menu').dataset.chatId === chat.id) {
+                closeChatItemMenu();
+                return;
+            }
+            const rect = typeof moreBtn.getBoundingClientRect === 'function' ? moreBtn.getBoundingClientRect() : { right: e.clientX || 200, bottom: e.clientY || 200, left: e.clientX || 200, top: e.clientY || 200 };
+            openChatItemMenu(chat.id, Math.min(rect.right, (window.innerWidth || 1200) - 12), rect.bottom + 4, div);
         });
     }
-    const delBtn = div.querySelector('.del-btn');
-    if (delBtn) {
-        delBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            if (menu) menu.classList.remove('show');
-            executeDeleteChat(chat.id);
-        });
-    }
+    div.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openChatItemMenu(chat.id, e.clientX || 120, e.clientY || 120, div);
+    });
     div.addEventListener('click', (e) => {
         if (!e.target.closest('.chat-actions') && !e.target.closest('.chat-item-checkbox')) switchChat(chat.id);
     });
@@ -437,14 +441,25 @@ function renderSpecialGroupElement(kind, chats) {
 
 function renderChatList() {
     if (!chatListEl) return;
+    if (typeof closeChatItemMenu === 'function') closeChatItemMenu();
+    // Sidebar search mode replaces grouped list with flat matches (incl. archived).
+    if (typeof isSidebarSearchActive === 'function' && isSidebarSearchActive()
+        && typeof renderSidebarSearchResults === 'function') {
+        renderSidebarSearchResults(chatListEl);
+        return;
+    }
     const workspaces = typeof Agent !== 'undefined' && typeof Agent.getSidebarWorkspaces === 'function'
         ? Agent.getSidebarWorkspaces()
         : [];
     const groups = new Map(workspaces.map(ws => [ws.id, []]));
     const unassigned = [];
     const legacy = [];
+    const pinned = [];
     for (const chat of state.chats || []) {
         if (!chat) continue;
+        // Archived chats are managed inside Settings -> 已归档对话 (not sidebar).
+        if (isChatArchived(chat)) continue;
+        if (isChatPinned(chat)) { pinned.push(chat); continue; }
         const group = typeof Agent !== 'undefined' && typeof Agent.sidebarGroupOf === 'function'
             ? Agent.sidebarGroupOf(chat) : { kind: 'unassigned', workspaceId: '' };
         if (group.kind === 'legacy-comparison') legacy.push(chat);
@@ -452,6 +467,9 @@ function renderChatList() {
         else unassigned.push(chat);
     }
     chatListEl.innerHTML = '';
+    if (pinned.length) {
+        chatListEl.appendChild(renderPinnedGroupElement(pinned));
+    }
     for (const ws of workspaces) {
         chatListEl.appendChild(renderWorkspaceGroupElement(ws, groups.get(ws.id) || []));
     }
@@ -463,6 +481,355 @@ function renderChatList() {
     if (activeEl && typeof activeEl.scrollIntoView === 'function') {
         try { activeEl.scrollIntoView({ block: 'nearest' }); } catch (_) {}
     }
+}
+
+function renderPinnedGroupElement(pinnedChats) {
+    let collapsed = false;
+    try {
+        if (typeof localStorage !== 'undefined') collapsed = localStorage.getItem('agent-ui.pinnedCollapsed') === '1';
+    } catch (_) { collapsed = false; }
+    const section = document.createElement('section');
+    section.className = 'workspace-group pinned-chats-group';
+    section.id = 'pinned-chats-group';
+    section.dataset.kind = 'pinned';
+    section.innerHTML = `
+        <header class="workspace-group-header pinned-chats-header">
+            <button type="button" class="workspace-group-toggle pinned-chats-toggle" aria-expanded="${collapsed ? 'false' : 'true'}" title="${collapsed ? '展开置顶对话' : '收起置顶对话'}">
+                <i class="ph ph-caret-right"></i>
+            </button>
+            <span class="workspace-group-icon" aria-hidden="true"><i class="ph ph-push-pin"></i></span>
+            <span class="workspace-group-name" title="置顶的对话集中在这里显示；取消置顶后回到原工作区分组">置顶对话</span>
+            <span class="workspace-group-count" aria-label="${pinnedChats.length} 个置顶对话">${pinnedChats.length}</span>
+        </header>
+        <div class="workspace-group-chats pinned-chats-list"${collapsed ? ' hidden' : ''}></div>
+    `;
+    const body = section.querySelector('.workspace-group-chats');
+    if (body) {
+        for (const chat of pinnedChats) body.appendChild(createChatItemElement(chat, { kind: 'pinned', workspaceId: chat.workspaceId || '' }));
+    }
+    const header = section.querySelector('.pinned-chats-header');
+    if (header) {
+        header.addEventListener('click', (e) => {
+            e.stopPropagation();
+            try { localStorage.setItem('agent-ui.pinnedCollapsed', isPinnedCollapsedNow() ? '0' : '1'); } catch (_) {}
+            renderChatList();
+        });
+    }
+    return section;
+}
+
+function isPinnedCollapsedNow() {
+    try { return typeof localStorage !== 'undefined' && localStorage.getItem('agent-ui.pinnedCollapsed') === '1'; }
+    catch (_) { return false; }
+}
+
+// -----------------------------------------
+// Chat archive / restore / delete & context menu
+// -----------------------------------------
+function isChatPinned(chat) {
+    return !!(chat && chat.pinned === true);
+}
+
+function togglePinChat(chatId) {
+    const chat = (state.chats || []).find(c => c && c.id === chatId);
+    if (!chat) return { ok: false };
+    closeChatItemMenu();
+    const next = !isChatPinned(chat);
+    if (next) { chat.pinned = true; chat.pinnedAt = Date.now(); }
+    else { delete chat.pinned; delete chat.pinnedAt; }
+    if (!next && chat.workspaceId && state.collapsedWorkspaces && typeof state.collapsedWorkspaces.delete === 'function') {
+        // Expand original workspace group so restored chat is visible immediately.
+        state.collapsedWorkspaces.delete(chat.workspaceId);
+    }
+    saveChats();
+    renderChatList();
+    if (typeof showNotification === 'function') showNotification(next ? '已置顶到顶部「置顶对话」区域' : '已取消置顶并恢复到原工作区', 'info', 2200);
+    return { ok: true, pinned: next };
+}
+
+async function forkChat(chatId) {
+    const source = (state.chats || []).find(c => c && c.id === chatId);
+    if (!source) return { ok: false, error: '对话不存在' };
+    closeChatItemMenu();
+    // Keep `message.agent` summary (steps/toolCards/todos/subagents) so the forked
+    // chat renders its full execution process cards, and clone the underlying
+    // run JSONL records into new runIds owned by the forked chatId so run details
+    // and subsequent-turn tool transcript replay belong to the fork natively.
+    let clonedMessages = [];
+    try {
+        clonedMessages = JSON.parse(JSON.stringify(Array.isArray(source.messages) ? source.messages : []));
+    } catch (_) { clonedMessages = []; }
+
+    const targetChatId = generateId();
+    const runIds = [];
+    for (const m of clonedMessages) {
+        if (m && typeof m === 'object' && m.agent && typeof m.agent.runId === 'string' && m.agent.runId && !runIds.includes(m.agent.runId)) {
+            runIds.push(m.agent.runId);
+        }
+    }
+    let runIdMap = null;
+    if (runIds.length && typeof window !== 'undefined' && window.api && typeof window.api.cloneRunsForChat === 'function') {
+        try {
+            const res = await window.api.cloneRunsForChat({ sourceChatId: source.id, targetChatId, runIds });
+            if (res && res.ok === true && res.runIdMap) runIdMap = res.runIdMap;
+        } catch (_) { runIdMap = null; }
+    }
+    for (const m of clonedMessages) {
+        if (!m || typeof m !== 'object') continue;
+        delete m.agentRunRefs;
+        if (m.agent && typeof m.agent === 'object') {
+            const oldRunId = m.agent.runId;
+            if (oldRunId && runIdMap && runIdMap[oldRunId]) {
+                m.agent.runId = runIdMap[oldRunId];
+                if (Array.isArray(m.agent.subagents)) {
+                    for (const sub of m.agent.subagents) {
+                        if (sub && typeof sub.runId === 'string' && runIdMap[sub.runId]) sub.runId = runIdMap[sub.runId];
+                    }
+                }
+            } else if (oldRunId) {
+                // Run no longer on disk or clone unavailable: keep inline steps
+                // summary for UI, drop dangling runId to avoid run_ref_missing.
+                delete m.agent.runId;
+            }
+        }
+    }
+
+    const title = (String(source.title || '对话').slice(0, 56) || '对话') + '（分支）';
+    const forked = {
+        id: targetChatId,
+        title,
+        model: source.model || '',
+        workspaceId: source.workspaceId || '',
+        ...(source.systemPrompt !== undefined ? { systemPrompt: source.systemPrompt } : {}),
+        skillId: source.skillId || null,
+        ...(Array.isArray(source.mcpServerIds) ? { mcpServerIds: [...source.mcpServerIds] } : {}),
+        ...(source.enableThinking !== undefined ? { enableThinking: source.enableThinking } : {}),
+        ...(source.temperature !== undefined ? { temperature: source.temperature } : {}),
+        ...(source.top_p !== undefined ? { top_p: source.top_p } : {}),
+        messages: clonedMessages,
+        createdAt: Date.now(),
+        forkedFrom: source.id
+    };
+    const idx = state.chats.indexOf(source);
+    state.chats.splice(idx >= 0 ? idx + 1 : 0, 0, forked);
+    if (forked.workspaceId && state.collapsedWorkspaces && typeof state.collapsedWorkspaces.delete === 'function') {
+        state.collapsedWorkspaces.delete(forked.workspaceId);
+    }
+    saveChats();
+    if (typeof switchChat === 'function') switchChat(forked.id);
+    else renderChatList();
+    if (typeof showNotification === 'function') showNotification('已分叉出新对话「' + title + '」（含完整执行过程）', 'success', 2600);
+    return { ok: true, chatId: forked.id, chat: forked };
+}
+
+async function copyChatSessionId(chatId) {
+    const chat = (state.chats || []).find(c => c && c.id === chatId);
+    if (!chat) return { ok: false };
+    closeChatItemMenu();
+    const id = String(chat.id);
+    let copied = false;
+    try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(id);
+            copied = true;
+        }
+    } catch (_) { copied = false; }
+    if (!copied && typeof document !== 'undefined' && document.execCommand && typeof document.body?.appendChild === 'function') {
+        try {
+            const ta = document.createElement('textarea');
+            ta.value = id;
+            ta.style.position = 'fixed'; ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            copied = document.execCommand('copy') !== false;
+            ta.remove();
+        } catch (_) { copied = false; }
+    }
+    if (typeof showNotification === 'function') {
+        showNotification(copied ? '已复制 Session ID（粘贴到另一对话里即可让模型引用它）：' + id : '复制失败，Session ID：' + id, copied ? 'success' : 'info', 3600);
+    }
+    return { ok: copied, sessionId: id };
+}
+
+function isChatArchived(chat) {
+    return !!(chat && (chat.archived === true || Number(chat.archivedAt) > 0));
+}
+
+function toggleChatArchive(chatId, forceArchive) {
+    const chat = (state.chats || []).find(c => c && c.id === chatId);
+    if (!chat) return { ok: false };
+    closeChatItemMenu();
+    const currentlyArchived = isChatArchived(chat);
+    const archive = typeof forceArchive === 'boolean' ? forceArchive : !currentlyArchived;
+    const prevWorkspaceId = chat.workspaceId;
+    if (archive) {
+        chat.archivedAt = Date.now();
+        delete chat.archived;
+        // Ensure archived section visible-expand hint stays predictable; leave its collapse pref.
+        if (state.currentChatId === chatId) {
+            const fallback = state.chats.find(c => c && c.id !== chatId && !isChatArchived(c) && c.workspaceId === prevWorkspaceId)
+                || state.chats.find(c => c && c.id !== chatId && !isChatArchived(c));
+            saveChats();
+            if (fallback && typeof switchChat === 'function') switchChat(fallback.id);
+            else {
+                renderChatList();
+                if (typeof createNewChat === 'function') createNewChat(prevWorkspaceId || undefined);
+            }
+        } else {
+            saveChats();
+            renderChatList();
+        }
+        if (typeof renderArchivedSettingsList === 'function') { try { renderArchivedSettingsList(); } catch (_) {} }
+        if (typeof showNotification === 'function') showNotification('已归档对话「' + (chat.title || '') + '」，可在「设置 → 已归档对话」或左侧搜索中查看恢复', 'info', 3200);
+        return { ok: true, archived: true };
+    }
+    delete chat.archivedAt;
+    delete chat.archived;
+    // Restore visibility of its workspace group if collapsed.
+    if (chat.workspaceId && state.collapsedWorkspaces && typeof state.collapsedWorkspaces.delete === 'function') {
+        state.collapsedWorkspaces.delete(chat.workspaceId);
+    }
+    saveChats();
+    renderChatList();
+    if (typeof renderArchivedSettingsList === 'function') { try { renderArchivedSettingsList(); } catch (_) {} }
+    if (typeof showNotification === 'function') showNotification('已恢复对话「' + (chat.title || '') + '」', 'success', 2400);
+    return { ok: true, archived: false };
+}
+
+let chatContextMenuBound = false;
+function ensureChatContextMenuHandlers() {
+    if (chatContextMenuBound) return;
+    chatContextMenuBound = true;
+    document.addEventListener('mousedown', (e) => {
+        const menu = document.getElementById('chat-item-context-menu');
+        if (!menu) return;
+        if (e.target && typeof e.target.closest === 'function' && (e.target.closest('#chat-item-context-menu') || e.target.closest('.chat-actions .more-btn'))) return;
+        closeChatItemMenu();
+    }, true);
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') closeChatItemMenu();
+    });
+    if (typeof window !== 'undefined' && window.addEventListener) {
+        window.addEventListener('resize', () => closeChatItemMenu());
+        window.addEventListener('blur', () => closeChatItemMenu());
+    }
+}
+
+function closeChatItemMenu() {
+    if (typeof document === 'undefined') return;
+    const existing = typeof document.getElementById === 'function' ? document.getElementById('chat-item-context-menu') : null;
+    if (existing && typeof existing.remove === 'function') existing.remove();
+    if (typeof document.querySelectorAll === 'function') {
+        document.querySelectorAll('.chat-item.menu-open').forEach(el => { try { el.classList.remove('menu-open'); } catch (_) {} });
+    }
+}
+
+function openChatItemMenu(chatId, x, y, itemEl) {
+    closeChatItemMenu();
+    ensureChatContextMenuHandlers();
+    const chat = (state.chats || []).find(c => c && c.id === chatId);
+    if (!chat) return null;
+    const archived = isChatArchived(chat);
+    const menu = document.createElement('div');
+    menu.id = 'chat-item-context-menu';
+    menu.className = 'chat-context-menu';
+    menu.dataset.chatId = chatId;
+    menu.setAttribute('role', 'menu');
+    menu.innerHTML = `
+        <button type="button" role="menuitem" class="chat-context-item" data-action="pin">
+            <i class="ph ph-push-pin"></i><span>${isChatPinned(chat) ? '取消置顶' : '置顶对话'}</span>
+        </button>
+        <button type="button" role="menuitem" class="chat-context-item" data-action="fork">
+            <i class="ph ph-git-branch"></i><span>分叉对话</span>
+        </button>
+        <button type="button" role="menuitem" class="chat-context-item" data-action="archive">
+            <i class="ph ${archived ? 'ph-arrow-counter-clockwise' : 'ph-archive'}"></i><span>${archived ? '恢复对话' : '归档对话'}</span>
+        </button>
+        <button type="button" role="menuitem" class="chat-context-item" data-action="export-trajectory">
+            <i class="ph ph-list-bullets"></i><span>导出运行轨迹日志</span>
+        </button>
+        <button type="button" role="menuitem" class="chat-context-item" data-action="copy-session-id">
+            <i class="ph ph-hash"></i><span>复制 Session ID</span>
+        </button>
+        <button type="button" role="menuitem" class="chat-context-item" data-action="export">
+            <i class="ph ph-download-simple"></i><span>导出对话记录</span>
+        </button>
+        <div class="chat-context-divider" role="separator"></div>
+        <button type="button" role="menuitem" class="chat-context-item danger" data-action="delete">
+            <i class="ph ph-trash"></i><span>删除对话</span>
+        </button>
+    `;
+    if (itemEl && typeof itemEl.classList !== 'undefined') itemEl.classList.add('menu-open');
+    (document.body || document.documentElement).appendChild(menu);
+    const vw = (typeof window !== 'undefined' && window.innerWidth) || 1200;
+    const vh = (typeof window !== 'undefined' && window.innerHeight) || 800;
+    const mw = menu.offsetWidth || 156;
+    const mh = menu.offsetHeight || 128;
+    menu.style.left = Math.max(8, Math.min(Number(x) || 8, vw - mw - 8)) + 'px';
+    menu.style.top = Math.max(8, Math.min(Number(y) || 8, vh - mh - 8)) + 'px';
+
+    menu.querySelectorAll('.chat-context-item').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const action = btn.dataset.action;
+            closeChatItemMenu();
+            if (action === 'pin') togglePinChat(chatId);
+            else if (action === 'fork') void forkChat(chatId);
+            else if (action === 'archive') toggleChatArchive(chatId);
+            else if (action === 'export-trajectory' && typeof exportChatRunTrajectory === 'function') void exportChatRunTrajectory(chatId);
+            else if (action === 'copy-session-id') void copyChatSessionId(chatId);
+            else if (action === 'export' && typeof exportSingleChat === 'function') exportSingleChat(chatId);
+            else if (action === 'delete') promptDeleteChat(chatId);
+        });
+    });
+    return menu;
+}
+
+function promptDeleteChat(chatId) {
+    closeChatItemMenu();
+    const chat = (state.chats || []).find(c => c && c.id === chatId);
+    if (!chat) return null;
+    const existing = document.getElementById('chat-delete-modal');
+    if (existing && typeof existing.remove === 'function') existing.remove();
+    const running = typeof hasActiveRequestsForChat === 'function' && hasActiveRequestsForChat(chatId);
+    const backdrop = document.createElement('div');
+    backdrop.id = 'chat-delete-modal';
+    backdrop.className = 'chat-delete-backdrop';
+    backdrop.innerHTML = `
+        <div class="chat-delete-card" role="dialog" aria-modal="true" aria-labelledby="chat-delete-title">
+            <h3 class="chat-delete-title" id="chat-delete-title">删除对话</h3>
+            <p class="chat-delete-desc">确定要永久删除对话「<span class="chat-delete-name"></span>」吗？</p>
+            <p class="chat-delete-sub">该对话及其本地运行记录将被删除，此操作不可撤销。${running ? '（该对话正在运行，删除将同时停止它的任务）' : ''}</p>
+            <div class="chat-delete-actions">
+                <button type="button" class="btn btn-ghost chat-delete-cancel-btn">取消</button>
+                <button type="button" class="chat-delete-confirm-btn" style="background:#ef4444;color:#fff;border:none;border-radius:8px;padding:7px 18px;font-size:13px;font-weight:500;cursor:pointer;">删除</button>
+            </div>
+        </div>
+    `;
+    const nameSpan = backdrop.querySelector('.chat-delete-name');
+    if (nameSpan) nameSpan.textContent = chat.title || '未命名对话';
+    const onKey = (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeModal(); }
+    };
+    const closeModal = () => {
+        backdrop.remove();
+        try { document.removeEventListener('keydown', onKey, true); } catch (_) {}
+    };
+    backdrop.addEventListener('click', (e) => {
+        if (e.target === backdrop) closeModal();
+    });
+    const cancelBtn = backdrop.querySelector('.chat-delete-cancel-btn');
+    const confirmBtn = backdrop.querySelector('.chat-delete-confirm-btn');
+    if (cancelBtn) cancelBtn.addEventListener('click', (e) => { e.stopPropagation(); closeModal(); });
+    if (confirmBtn) confirmBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeModal();
+        if (typeof executeDeleteChat === 'function') executeDeleteChat(chatId);
+    });
+    try { document.addEventListener('keydown', onKey, true); } catch (_) {}
+    (document.body || document.documentElement).appendChild(backdrop);
+    if (cancelBtn && typeof cancelBtn.focus === 'function') cancelBtn.focus();
+    return backdrop;
 }
 
 let chatMenuCloseHandlerInitialized = false;
@@ -739,6 +1106,48 @@ function renderMessageItem(role, content, fullMsgObj = null) {
         const rawContent = (content && typeof content === 'object' && content.content !== undefined) ? content.content : content;
         const rawReasoning = (content && typeof content === 'object' && content.reasoning_content) ? content.reasoning_content : '';
 
+        // Attachments (images, files, folders) render on the FIRST line of the
+        // bubble, above the text body.
+        const attachments = (content && typeof content === 'object' && content.attachments) ? content.attachments : [];
+        if (attachments.length > 0) {
+            htmlContent += '<div class="attachments-container" style="margin: 0 0 10px 0; display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-start;">';
+            attachments.forEach(attachment => {
+                const attachmentType = String(attachment?.type || '');
+                const attachmentName = escapeHtml(attachment?.name || '附件');
+                const localPathLabel = attachment?.localPath ? escapeHtml(String(attachment.localPath)) : '';
+                const titleText = escapeHtml(attachment?.localPath ? `${attachment?.name || '附件'}\n工作区路径：${attachment.localPath}` : String(attachment?.name || '附件'));
+                const attachmentData = String(attachment?.data || '');
+                const isDirectory = !!attachment?.isDirectory || attachmentType === 'inode/directory';
+                const isImage = attachmentType.startsWith('image/');
+                const safeImageData = /^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(attachmentData)
+                    ? escapeHtml(attachmentData)
+                    : '';
+                if (isImage && safeImageData) {
+                    htmlContent += `
+                        <div title="${titleText}" style="position: relative; width: 180px; height: 132px; border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--border-subtle); background: var(--bg-surface-elevated);">
+                            <img class="msg-attachment-image" src="${safeImageData}" alt="${attachmentName}" style="width: 100%; height: 100%; object-fit: cover; display: block; cursor: zoom-in;">
+                            <div style="position: absolute; bottom: 0; left: 0; right: 0; background: rgba(0, 0, 0, 0.62); color: white; font-size: 10px; padding: 2px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none;">
+                                ${attachmentName}
+                            </div>
+                        </div>
+                    `;
+                } else {
+                    const iconClass = isDirectory ? 'ph-folder' : (isImage ? 'ph-image' : 'ph-file');
+                    const iconColor = isDirectory ? '#f59e0b' : (isImage ? '#3b82f6' : 'var(--text-muted)');
+                    htmlContent += `
+                        <div title="${titleText}" style="display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); background: var(--bg-surface-elevated); max-width: 260px;">
+                            <i class="ph ${iconClass}" style="font-size: 22px; color: ${iconColor}; flex-shrink: 0;"></i>
+                            <div style="min-width: 0;">
+                                <div style="font-size: 12px; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${attachmentName}</div>
+                                ${localPathLabel ? `<div style="font-size: 10px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${localPathLabel}</div>` : ''}
+                            </div>
+                        </div>
+                    `;
+                }
+            });
+            htmlContent += '</div>';
+        }
+
         if (rawReasoning && state.settings.enableThinking !== false) {
             htmlContent += `
                 <details class="thinking-block">
@@ -749,41 +1158,6 @@ function renderMessageItem(role, content, fullMsgObj = null) {
         }
         if (rawContent != null && rawContent !== '') {
             htmlContent += rawContent.length > RICH_TEXT_LIMIT ? '<div class="long-content-slot"></div>' : `<div class="markdown-body">${renderMarkdownSafe(rawContent)}</div>`;
-        }
-
-        // Add attachments
-        const attachments = (content && typeof content === 'object' && content.attachments) ? content.attachments : [];
-        if (attachments.length > 0) {
-            htmlContent += '<div class="attachments-container" style="margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap;">';
-            attachments.forEach(attachment => {
-                const attachmentType = String(attachment?.type || '');
-                const attachmentName = escapeHtml(attachment?.name || '附件');
-                const attachmentData = String(attachment?.data || '');
-                const isImage = attachmentType.startsWith('image/');
-                const safeImageData = /^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(attachmentData)
-                    ? escapeHtml(attachmentData)
-                    : '';
-                if (isImage) {
-                    htmlContent += `
-                        <div style="position: relative; width: 80px; height: 80px; border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--border-subtle);">
-                            ${safeImageData ? `<img src="${safeImageData}" style="width: 100%; height: 100%; object-fit: cover;">` : '<i class="ph ph-image-broken"></i>'}
-                            <div style="position: absolute; bottom: 0; left: 0; right: 0; background: rgba(0, 0, 0, 0.6); color: white; font-size: 10px; padding: 2px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-                                ${attachmentName}
-                            </div>
-                        </div>
-                    `;
-                } else {
-                    htmlContent += `
-                        <div style="position: relative; width: 80px; height: 80px; border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--border-subtle); background: var(--bg-surface-elevated); display: flex; flex-direction: column; align-items: center; justify-content: center;">
-                            <i class="ph ph-file" style="font-size: 24px; color: var(--text-muted);"></i>
-                            <div style="font-size: 10px; color: var(--text-secondary); text-align: center; padding: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 90%;">
-                                ${attachmentName}
-                            </div>
-                        </div>
-                    `;
-                }
-            });
-            htmlContent += '</div>';
         }
     }
 
@@ -826,6 +1200,13 @@ function renderMessageItem(role, content, fullMsgObj = null) {
 
     wrapper.querySelector('.long-content-slot')?.append(createLongTextView(String(dataRaw)).element);
     wrapper.querySelector('.long-reasoning-slot')?.append(createLongTextView(String(dataReasoning)).element);
+
+    wrapper.querySelectorAll('.msg-attachment-image').forEach(img => {
+        img.addEventListener('click', event => {
+            event.stopPropagation();
+            openAttachmentImageOverlay(img.getAttribute('src') || '', img.getAttribute('alt') || '');
+        });
+    });
 
     // Agent replies keep the final answer first; tool steps live in a collapsible block.
     if (fullMsgObj && fullMsgObj.agent && typeof AgentUi !== 'undefined' && typeof AgentUi.appendHistoryTimeline === 'function') {
@@ -1008,6 +1389,30 @@ function renderMessageItem(role, content, fullMsgObj = null) {
     return wrapper;
 }
 
+function openAttachmentImageOverlay(src, alt) {
+    if (!src || typeof document === 'undefined') return;
+    const overlay = document.createElement('div');
+    overlay.className = 'msg-image-overlay';
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,0.82);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;cursor:zoom-out;';
+    const img = document.createElement('img');
+    img.src = src;
+    img.alt = alt || '图片预览';
+    img.style.cssText = 'max-width:92vw;max-height:86vh;object-fit:contain;border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,0.4);';
+    overlay.appendChild(img);
+    if (alt) {
+        const cap = document.createElement('div');
+        cap.textContent = alt + '（点击任意处关闭）';
+        cap.style.cssText = 'margin-top:12px;color:#eee;font-size:13px;';
+        overlay.appendChild(cap);
+    }
+    const close = () => { try { overlay.remove(); } catch (_) {} };
+    overlay.addEventListener('click', close);
+    document.addEventListener('keydown', function escClose(e) {
+        if (e.key === 'Escape') { close(); document.removeEventListener('keydown', escClose); }
+    });
+    (document.body || document.documentElement).appendChild(overlay);
+}
+
 function sendMessage() {
     if (typeof isCurrentChatBusy === 'function' ? isCurrentChatBusy() : (typeof isChatBusy === 'function' && isChatBusy())) return;
     const chat = state.chats.find(c => c.id === state.currentChatId);
@@ -1030,9 +1435,53 @@ function sendMessage() {
         size: parseInt(item.dataset.fileSize, 10), data: item.dataset.fileData
     }));
     const pendingPathChips = typeof getLocalPathChips === 'function' ? getLocalPathChips() : [];
-    const NL = String.fromCharCode(10);
-    const pathLines = pendingPathChips.map(p => '- ' + p.path).join(NL);
-    const finalMessageText = text + (pathLines ? (text ? NL + NL : '') + '本地路径：' + NL + pathLines : '');
+    const canStagePaths = pendingPathChips.length > 0 && !!workspace?.id && typeof window !== 'undefined'
+        && window.api && typeof window.api.stageLocalPathAttachments === 'function';
+    if (canStagePaths) {
+        if (sendMessage._stagingPaths) return;
+        sendMessage._stagingPaths = true;
+        Promise.resolve().then(() => window.api.stageLocalPathAttachments({
+            workspaceId: workspace.id,
+            paths: pendingPathChips.map(c => c.path)
+        })).then(res => {
+            sendMessage._stagingPaths = false;
+            const liveChat = state.chats.find(c => c.id === chat.id);
+            if (!liveChat) return;
+            const items = (res && res.ok && Array.isArray(res.items)) ? res.items : [];
+            const stagedAttachments = [];
+            const skipped = [];
+            for (const it of items) {
+                if (it && it.ok && it.isDirectory) {
+                    stagedAttachments.push({ name: it.name || '目录', type: 'inode/directory', size: 0, isDirectory: true, path: it.path });
+                } else if (it && it.ok) {
+                    stagedAttachments.push({
+                        name: it.name || '文件', type: it.type || 'application/octet-stream', size: Number(it.size) || 0,
+                        ...(it.data ? { data: it.data } : {}),
+                        ...(it.localPath ? { localPath: it.localPath } : {})
+                    });
+                } else if (it && it.reason) {
+                    skipped.push(`${it.name || '路径'}（${it.reason}）`);
+                }
+            }
+            if (!res || !res.ok) skipped.unshift(res?.error || '本地附件保存失败');
+            const mergedAttachments = [...attachments, ...stagedAttachments];
+            if (!text && mergedAttachments.length === 0) {
+                showNotification('未能添加所选路径：' + (skipped.join('；') || '文件不可读取'), 'warning', 6500);
+                return;
+            }
+            if (skipped.length) showNotification('部分路径未附加：' + skipped.join('；'), 'warning', 7000);
+            completeSendMessage(liveChat, workspace, text, mergedAttachments);
+        }, error => {
+            sendMessage._stagingPaths = false;
+            showNotification('保存本地附件失败：' + (error?.message || String(error)), 'error', 6000);
+        });
+        return;
+    }
+    return completeSendMessage(chat, workspace, text, attachments);
+}
+
+function completeSendMessage(chat, workspace, text, attachments) {
+    const finalMessageText = String(text || '');
     if (!finalMessageText && attachments.length === 0) return;
     const messageContent = { content: finalMessageText, ...(attachments.length ? { attachments } : {}) };
     let finalSystemPrompt = chat.systemPrompt ?? state.settings.systemPrompt ?? '';
@@ -1100,6 +1549,12 @@ function sendMessage() {
     const timeStr = String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 
     const userMsgObj = { role: 'user', content: messageContent, time: timeStr };
+    // Replying to an archived chat automatically restores it to the active list.
+    if (typeof isChatArchived === 'function' && isChatArchived(chat)) {
+        delete chat.archivedAt;
+        delete chat.archived;
+        renderChatList();
+    }
     chat.messages.push(userMsgObj);
     const userMsgEl = renderMessageItem('user', messageContent, userMsgObj);
     if (messagesList) {
@@ -1130,8 +1585,9 @@ function sendMessage() {
     saveChats();
 
 
-    if (attachmentsList) attachmentsList.innerHTML = '';
-        if (typeof clearLocalPathChips === 'function') clearLocalPathChips();
+    const attachmentsListEl = document.getElementById('attachments-list');
+    if (attachmentsListEl) attachmentsListEl.innerHTML = '';
+    if (typeof clearLocalPathChips === 'function') clearLocalPathChips();
     const attachmentsPreview = document.getElementById('attachments-preview');
     if (attachmentsPreview) attachmentsPreview.style.display = 'none';
     for (const id of ['image-upload-input', 'file-upload-input']) {

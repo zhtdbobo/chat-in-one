@@ -234,16 +234,28 @@ function attachmentContentPart(attachment) {
     const type = String(attachment.type || '').toLowerCase();
     const data = String(attachment.data || '');
     const base64 = data.includes(',') ? data.slice(data.indexOf(',') + 1) : data;
-    if (/^image\/(png|jpe?g|gif|webp)$/.test(type)) {
+    const hasBase64 = base64.length > 0;
+    if (hasBase64 && /^image\/(png|jpe?g|gif|webp)$/.test(type)) {
         return { type: 'image', source: { type: 'base64', media_type: type, data: base64 } };
     }
-    if (type === 'application/pdf' || /\.pdf$/i.test(attachment.name || '')) {
+    if (hasBase64 && (type === 'application/pdf' || /\.pdf$/i.test(attachment.name || ''))) {
         return { type: 'file', file: { filename: attachment.name || 'attachment.pdf', file_data: `data:application/pdf;base64,${base64}` } };
     }
-    if (type.startsWith('text/') || /^(application\/(json|xml|javascript|x-yaml))$/.test(type) || /\.(txt|md|csv|tsv|json|jsonl|xml|yaml|yml|js|ts|py|java|c|cpp|h|css|html|sql|log)$/i.test(attachment.name || '')) {
+    if (hasBase64 && (type.startsWith('text/') || /^(application\/(json|xml|javascript|x-yaml))$/.test(type) || /\.(txt|md|csv|tsv|json|jsonl|xml|yaml|yml|js|ts|py|java|c|cpp|h|css|html|sql|log)$/i.test(attachment.name || ''))) {
         const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-        return { type: 'text', text: `[附件: ${attachment.name || '文本文件'}]\n${text}` };
+        let text;
+        try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+        catch (_) { text = new TextDecoder('utf-8', { fatal: false }).decode(bytes); }
+        const pathHint = attachment.localPath ? `\n（完整文件已保存到工作区 ${attachment.localPath}）` : '';
+        return { type: 'text', text: `[附件: ${attachment.name || '文本文件'}]\n${text}${pathHint}` };
+    }
+    // Files staged into the current workspace can always be referenced by their
+    // workspace-relative path for Agent tools (scripts, converters, etc.).
+    if (attachment.isDirectory || type === 'inode/directory') {
+        return { type: 'text', text: `[目录附件: ${attachment.name || '目录'}]（原始路径：${attachment.path || attachment.localPath || ''}）` };
+    }
+    if (attachment.localPath) {
+        return { type: 'text', text: `[文件附件: ${attachment.name || '文件'}] 已保存到当前工作区 ${attachment.localPath}（${type || '未知类型'}，${Number(attachment.size) || 0} 字节），可用工作区工具或 run_command 脚本读取/处理。` };
     }
     throw new Error(`暂不支持附件「${attachment.name || type}」的格式，请转换为图片、PDF 或 UTF-8 文本。`);
 }
@@ -277,13 +289,23 @@ function prepareMessagesForModelWithRefs(messages, provider, modelName) {
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { role: message.role, content: payload };
         const parts = [];
         if (payload.content) parts.push({ type: 'text', text: payload.content });
+        const stagedImagePaths = [];
         for (const attachment of payload.attachments || []) {
             const part = attachmentContentPart(attachment);
             if ((part.type === 'image' || part.type === 'file') && !capabilities.vision) {
+                if (attachment && attachment.localPath) {
+                    parts.push({ type: 'text', text: `[图片/文档附件: ${attachment.name || '附件'}] 当前模型不支持直接识别图片/PDF 画面，文件已保存到当前工作区 ${attachment.localPath}，可用 run_command 运行脚本查看尺寸、像素或转换格式。` });
+                    continue;
+                }
                 throw new Error(`模型「${modelName}」不支持图片或 PDF，请选择支持视觉能力的模型。`);
             }
             parts.push(part);
+            if (part.type === 'image' && attachment && attachment.localPath) stagedImagePaths.push(attachment.localPath);
         }
+        if (stagedImagePaths.length) {
+            parts.push({ type: 'text', text: `[运行环境提示] 以上图片已同时复制保存到当前工作区：${stagedImagePaths.join('、')}。需要裁剪、对比文件、格式转换或用脚本分析时可直接使用这些工作区相对路径，文件在工作区内可以正常读取。` });
+        }
+        if (!parts.length) parts.push({ type: 'text', text: '' });
         // Text attachments also work with text-only models and APIs expecting a string.
         const content = parts.every(part => part.type === 'text')
             ? parts.map(part => part.text).join('\n\n') : parts;

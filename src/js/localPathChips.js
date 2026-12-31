@@ -21,8 +21,23 @@
         return { icon: 'ph-file', color: '#64748b' };
     }
 
+    const MIME_BY_EXT = {
+        '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
+        '.webp': 'image/webp', '.bmp': 'image/bmp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf',
+        '.txt': 'text/plain', '.md': 'text/markdown', '.csv': 'text/csv', '.json': 'application/json',
+        '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css', '.zip': 'application/zip', '.mp4': 'video/mp4'
+    };
+
+    function guessLocalFileMime(file) {
+        if (file && file.type) return String(file.type);
+        const name = String(file && file.name || '').toLowerCase();
+        const dot = name.lastIndexOf('.');
+        const ext = dot >= 0 ? name.slice(dot) : '';
+        return MIME_BY_EXT[ext] || 'application/octet-stream';
+    }
+
     if (typeof module !== 'undefined' && module.exports) {
-        module.exports = { iconForLocalItem };
+        module.exports = { iconForLocalItem, guessLocalFileMime };
     }
     if (typeof document === 'undefined' || typeof window === 'undefined') return;
 
@@ -113,7 +128,7 @@
         reader.onload = ev => {
             const item = document.createElement('div');
             item.style.cssText = 'position:relative;width:48px;height:48px;border-radius:var(--radius-sm);overflow:hidden;border:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:center;background:var(--bg-surface-elevated);';
-            const isImg = file.type && file.type.startsWith('image/');
+            const isImg = guessLocalFileMime(file).startsWith('image/');
             if (isImg) {
                 const img = document.createElement('img');
                 img.src = ev.target.result;
@@ -126,9 +141,13 @@
                 item.appendChild(icon);
             }
             item.dataset.fileName = file.name || 'clipboard-image.png';
-            item.dataset.fileType = file.type || 'application/octet-stream';
+            item.dataset.fileType = guessLocalFileMime(file);
             item.dataset.fileSize = String(file.size || 0);
-            item.dataset.fileData = String(ev.target.result || '');
+            // Normalise data URL prefix to match the resolved MIME type (some
+            // Windows files report empty MIME in FileReader -> application/octet-stream).
+            const rawResult = String(ev.target.result || '');
+            const mime = guessLocalFileMime(file);
+            item.dataset.fileData = rawResult.replace(/^data:[^;]*;base64,/, `data:${mime};base64,`);
             const del = document.createElement('button');
             del.type = 'button';
             del.innerHTML = '<i class="ph ph-trash"></i>';
@@ -225,7 +244,10 @@
                 const files = Array.from(cd.files || []);
                 if (files.length) {
                     e.preventDefault();
-                    void handleDroppedFiles(files, '');
+                    // Some apps put file refs on clipboard.files AND additional
+                    // file paths in text/plain: merge both (deduped downstream).
+                    const text = cd.getData('text/plain') || '';
+                    void handleDroppedFiles(files, looksLikePathsText(text) ? text : '');
                     return;
                 }
                 const text = cd.getData('text/plain') || '';
@@ -245,6 +267,7 @@
     }
 
     root.iconForLocalItem = iconForLocalItem;
+    root.guessLocalFileMime = guessLocalFileMime;
     root.getLocalPathChips = getLocalPathChips;
     root.clearLocalPathChips = clearLocalPathChips;
     root.addLocalPaths = addLocalPaths;

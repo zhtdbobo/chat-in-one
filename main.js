@@ -92,6 +92,7 @@ function boundedStep(promise, timeoutMs) {
 // (< 2s), then let the real quit proceed. Idempotent and failure tolerant.
 app.on('before-quit', (event) => {
     setIsQuitting(true);
+    try { require('./src/js/main/window').flushWindowState(); } catch (_) {}
     if (quitCleanupPhase === 'ready') return;
     if (event && typeof event.preventDefault === 'function') event.preventDefault();
     if (quitCleanupPhase === 'cleaning') return;
