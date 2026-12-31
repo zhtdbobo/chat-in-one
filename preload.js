@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('api', {
     stageLocalPathAttachments: (payload) => ipcRenderer.invoke('stage-local-path-attachments', payload || {}),
     checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
     getUpdateState: () => ipcRenderer.invoke('get-update-state'),
+    writeClipboardText: (text) => ipcRenderer.invoke('write-clipboard-text', text),
     installUpdate: () => ipcRenderer.invoke('install-update'),
     onUpdateStatus: (callback) => {
         const fn = (e, data) => callback(data);

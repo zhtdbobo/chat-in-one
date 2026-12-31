@@ -1,5 +1,5 @@
 /*
-  chat-in-one Global Stylesheet
+  LightPilot Global Stylesheet
   This file serves as the main entry point for all CSS.
   Styles are split into multiple files for better maintainability.
 */
@@ -17,3 +17,4 @@
 @import 'sidebar-v21.css';
 @import 'agency.css';
 @import 'dsh-widgets.css';
+@import 'ui-hints.css';

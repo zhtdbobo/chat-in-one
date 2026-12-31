@@ -75,7 +75,7 @@ function createAcpClient(options = {}) {
                 fs: { readTextFile: false, writeTextFile: false },
                 terminal: false
             },
-            clientInfo: (clientInfo && typeof clientInfo === 'object') ? clientInfo : { name: 'chat-in-one', version: '2.3.0' }
+            clientInfo: (clientInfo && typeof clientInfo === 'object') ? clientInfo : { name: 'lightpilot', version: '2.3.0' }
         }, options.initializeTimeoutMs || INITIALIZE_TIMEOUT_MS);
         protocolVersion = result && Number.isFinite(Number(result.protocolVersion)) ? Number(result.protocolVersion) : 1;
         agentCapabilities = (result && result.agentCapabilities && typeof result.agentCapabilities === 'object') ? result.agentCapabilities : {};

@@ -851,9 +851,16 @@ class WechatBotManager {
                 case '/file':
                     await this._cmdSend(arg, contextToken);
                     return;
-                default:
-                    await this._replyToOwner(`未知指令「${cleanOneLine(cmd, 40)}」，发 /help 查看支持的指令。`, contextToken);
+                default: {
+                    // Bare "/" or partial command prefix (e.g. /mo): immediately reply with menu / matching commands
+                    const helpReply = require('./slashHelp').resolveSlashHelp(text);
+                    if (helpReply) {
+                        await this._replyToOwner(helpReply, contextToken);
+                        return;
+                    }
+                    await this._replyToOwner(`未知指令「${cleanOneLine(cmd, 40)}」，发 / 查看指令菜单，或发 /help 查看详细说明。`, contextToken);
                     return;
+                }
             }
         } catch (e) {
             await this._replyToOwner('指令执行失败：' + cleanOneLine(e && e.message || e, 160), contextToken);
@@ -884,6 +891,7 @@ class WechatBotManager {
             '/cat 文件路径 — 读取文本文件内容',
             '/send 文件路径 — 把工作区文件/图片作为附件发回微信（/send 查看最近产物编号）',
             '提示：Agent 每次任务新增或修改的文件（最多 4 个/次）会自动作为图片/文件卡片发回微信。',
+            '快捷查指令：只发一个「/」打开简洁指令菜单；发「/」加字母前缀（如 /mo）只看匹配指令。',
             '',
             '【审批】',
             '任务遇到需要授权的步骤时，微信会推送详情：回复 y 允许、n 拒绝（n 后面可直接写原因）。',

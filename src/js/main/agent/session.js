@@ -44,12 +44,13 @@ function isValidRunId(runId) {
 }
 
 function resolveRunsDir() {
-    if (process.env.CHAT_IN_ONE_AGENT_RUNS_DIR) return path.resolve(process.env.CHAT_IN_ONE_AGENT_RUNS_DIR);
+    const runsDirEnv = process.env.LIGHTPILOT_AGENT_RUNS_DIR || process.env.CHAT_IN_ONE_AGENT_RUNS_DIR;
+    if (runsDirEnv) return path.resolve(runsDirEnv);
     try {
         const { app } = require('electron');
         if (app && typeof app.getPath === 'function') return path.join(app.getPath('userData'), 'agent-runs');
     } catch (_) { /* not running under Electron (unit tests) */ }
-    return path.join(os.tmpdir(), 'chat-in-one-agent-runs');
+    return path.join(os.tmpdir(), 'lightpilot-agent-runs');
 }
 
 function cloneWorkspace(workspace) {

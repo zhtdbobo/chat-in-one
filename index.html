@@ -513,6 +513,7 @@
                         <div class="agency-count-line">
                             <span>已启用 <strong id="agency-enabled-count">0</strong> / <span id="agency-total-count">0</span></span>
                             <span class="agency-source-text" id="agency-source-label">当前使用内置基线角色库</span>
+                            <button type="button" class="ui-hint-trigger" aria-label="角色库来源说明" data-hint="角色提示词来源：开源项目 msitarzewski/agency-agents（MIT License）。启用后可在对话顶部「角色」下拉选用，或直接点卡片上的「用于当前对话」。">!</button>
                         </div>
                         <div class="agency-status-actions">
                             <button type="button" id="agency-reset-btn" class="btn btn-ghost btn-sm" hidden>恢复内置版本</button>
@@ -524,7 +525,6 @@
                         <div id="agency-empty-tip" class="agency-empty-tip" hidden>没有匹配的角色，试试调整搜索词或分类筛选。</div>
                     </div>
                 </div>
-                <div class="agency-footer-note">角色提示词来源：开源项目 msitarzewski/agency-agents（MIT License）· 启用后可在对话顶部「角色」下拉选用，或直接点卡片上的「用于当前对话」。</div>
                 </div>
             </div>
 
@@ -669,8 +669,9 @@
                                 <textarea id="system-prompt" rows="5" placeholder="你是一个智能、高效且有帮助的助理。"></textarea>
                             </div>
                             <div class="form-group">
-                                <div class="external-engine-note" style="line-height: 1.65;">
-                                    命令沙箱策略：命令默认在工作区沙箱内执行，不会因「完全权限」或目录权限受限而静默绕过沙箱。当目录 ACL/沙箱受限导致命令无法运行时，模型可申请单次无沙箱提权（danger-full-access）——每次都会弹出审批框说明理由，只有经你逐次批准后才对那一条命令解除沙箱；你也可以先用管理员权限修复目录 ACL。
+                                <div class="ui-label-row">
+                                    <span class="ui-label-text">命令沙箱策略</span>
+                                    <button type="button" class="ui-hint-trigger" aria-label="命令沙箱策略说明" data-hint="命令默认在工作区沙箱内执行，不会因「完全权限」或目录权限受限而静默绕过沙箱。当目录 ACL/沙箱受限导致命令无法运行时，模型可申请单次无沙箱提权（danger-full-access）——每次都会弹出审批框说明理由，只有经你逐次批准后才对那一条命令解除沙箱；你也可以先用管理员权限修复目录 ACL。">!</button>
                                 </div>
                             </div>
                             <div class="form-group" style="display: flex; align-items: center; gap: 10px;">
@@ -678,21 +679,23 @@
                                     style="width: 16px; height: 16px; flex-shrink: 0;">
                                 <label for="enable-thinking" style="margin-bottom: 0; cursor: pointer;">
                                     显示模型的思考过程
-                                    <span
-                                        style="color: var(--text-muted); font-size: 12px; display: block; margin-top: 2px;">针对支持
-                                        reasoning 的模型（如 DeepSeek-R1）有效</span>
                                 </label>
+                                <button type="button" class="ui-hint-trigger" aria-label="显示思考过程说明" data-hint="针对支持 reasoning（深度思考）的模型有效；开启后在回复上方展示模型的思考过程。">!</button>
                             </div>
                             <div class="settings-section-title" style="margin-top: 24px;">Agent 设置</div>
                             <div class="form-group">
-                                <label for="agent-max-steps">最大步数（0–500，0 = 不限步数）</label>
+                                <div class="ui-label-row">
+                                    <label for="agent-max-steps">最大步数</label>
+                                    <button type="button" class="ui-hint-trigger" aria-label="最大步数说明" data-hint="范围 0–500，默认 0（不限步数）：一直执行到模型自己完成回答，或手动停止/出错为止；如需自设上限可填 1–500。子 Agent 步数在「子智能体」页单独限制。">!</button>
+                                </div>
                                 <input type="number" id="agent-max-steps" min="0" max="500" step="1" value="0">
-                                <p style="color: var(--text-muted); font-size: 12px; margin-top: 4px;">默认 0（不限步数），与 DSH / Codex 对齐：一直执行到模型自己完成回答，或手动停止/出错为止；如需自设上限可填 1–500。子 Agent 步数在「子智能体」页单独限制。</p>
                             </div>
                             <div class="form-group">
-                                <label for="agent-llm-retry-max">模型请求重试次数（0–5）</label>
+                                <div class="ui-label-row">
+                                    <label for="agent-llm-retry-max">模型请求重试次数</label>
+                                    <button type="button" class="ui-hint-trigger" aria-label="模型请求重试次数说明" data-hint="范围 0–5，默认 2 次。仅在本次尝试尚未产生可见输出时重试（限流、服务端错误、超时、网络异常、空响应）。">!</button>
+                                </div>
                                 <input type="number" id="agent-llm-retry-max" min="0" max="5" step="1" value="2">
-                                <p style="color: var(--text-muted); font-size: 12px; margin-top: 4px;">仅在本次尝试尚未产生可见输出时重试（限流/服务端错误/超时/网络/空响应）；默认 2 次。</p>
                             </div>
                             <div class="settings-section-title" style="margin-top: 24px;">对话数据（导入与导出）</div>
                             <div class="settings-data-actions">
@@ -704,58 +707,80 @@
                         </div>
 
                         <div id="tab-subagents" class="tab-pane">
-                            <div class="settings-section-title">子智能体（Subagents）</div>
-                            <p class="agent-subagents-hint" style="margin-bottom: 14px;">开启后，内置 Agent 可把独立子任务委派给子 Agent 处理。下方可设置<strong>同时运行数量</strong>与<strong>单次任务累计创建数量上限</strong>；子 Agent 卡片会显示在执行过程中。</p>
+                            <div class="settings-section-title">子智能体（Subagents）
+                                <button type="button" class="ui-hint-trigger" aria-label="子智能体功能说明" data-hint-source="subagents-intro-detail,agent-subagents-token-note">!</button>
+                            </div>
+                            <p id="subagents-intro-detail" class="agent-subagents-hint" hidden>开启后，内置 Agent 可把独立子任务委派给子 Agent 处理。下方可设置同时运行数量与单次任务累计创建数量上限；子 Agent 卡片会显示在执行过程中。</p>
+                            <p id="agent-subagents-token-note" class="agent-subagents-hint" hidden>子 Agent 的 token 预算默认取父剩余预算的 50%；子 Agent 用量计入父 run 的用量汇总。</p>
                             <!-- v2.4 C: subagent settings (default off; off = v2.3.0 behaviour) -->
                             <div class="agent-subagents-settings" id="agent-subagents-settings">
                                 
                                 <div class="form-group">
-                                    <label class="agent-subagents-toggle-label" for="agent-subagents-enabled">
-                                        <input type="checkbox" id="agent-subagents-enabled" aria-describedby="agent-subagents-hint" style="width: 16px; height: 16px; flex-shrink: 0;">
-                                        <span>新会话默认开启子智能体（仅作新建会话初始值）</span>
-                                    </label>
-                                    <p id="agent-subagents-hint" class="agent-subagents-hint">每个会话的子智能体开关互相独立且默认关闭：请在模型选择菜单或右侧「子智能体」面板对当前会话开启。此处勾选只决定之后新建会话的默认开关（默认不勾），下方设置各会话共用的数量配额。</p>
+                                    <div class="ui-label-row">
+                                        <label class="agent-subagents-toggle-label" for="agent-subagents-enabled">
+                                            <input type="checkbox" id="agent-subagents-enabled" aria-describedby="agent-subagents-hint" style="width: 16px; height: 16px; flex-shrink: 0;">
+                                            <span>新会话默认开启子智能体</span>
+                                        </label>
+                                        <button type="button" class="ui-hint-trigger" aria-label="子智能体开关说明" data-hint-source="agent-subagents-hint">!</button>
+                                    </div>
+                                    <p id="agent-subagents-hint" class="agent-subagents-hint" hidden>每个会话的子智能体开关互相独立且默认关闭：请在模型选择菜单或右侧「子智能体」面板对当前会话开启。此处勾选只决定之后新建会话的默认开关（默认不勾），下方设置各会话共用的数量配额。</p>
                                 </div>
                                 <div class="form-group">
-                                    <label for="agent-subagents-max-concurrent">子 Agent 并发上限（1–32）</label>
+                                    <div class="ui-label-row">
+                                        <label for="agent-subagents-max-concurrent">子 Agent 并发上限</label>
+                                        <button type="button" class="ui-hint-trigger" aria-label="并发上限说明" data-hint="范围 1–32，默认 8。同一任务内同时运行的子 Agent 数量上限；超限直接拒绝，不排队。">!</button>
+                                    </div>
                                     <input type="number" id="agent-subagents-max-concurrent" min="1" max="32" step="1" value="8">
-                                    <p class="agent-subagents-hint">同一任务内同时运行的子 Agent 数，默认 8（与 DSH 默认并行数量上限一致）；超限直接拒绝，不排队。</p>
                                 </div>
                                 <div class="form-group">
-                                    <label for="agent-subagents-max-subagents">单次任务累计子 Agent 上限（1–32）</label>
+                                    <div class="ui-label-row">
+                                        <label for="agent-subagents-max-subagents">单次任务累计上限</label>
+                                        <button type="button" class="ui-hint-trigger" aria-label="累计上限说明" data-hint="范围 1–32，默认 8。同一个任务内最多可累计启动的子 Agent 数量；达到上限后继续委派会被拒绝（subagent_limit）。">!</button>
+                                    </div>
                                     <input type="number" id="agent-subagents-max-subagents" min="1" max="32" step="1" value="8">
-                                    <p class="agent-subagents-hint">同一个任务（根 run）内最多可累计启动的子 Agent 数量，默认 8；达到上限后继续委派会被拒绝（subagent_limit）。</p>
                                 </div>
                                 <div class="form-group">
-                                    <label for="agent-subagents-max-depth">子 Agent 深度上限（1–2）</label>
+                                    <div class="ui-label-row">
+                                        <label for="agent-subagents-max-depth">子 Agent 深度上限</label>
+                                        <button type="button" class="ui-hint-trigger" aria-label="深度上限说明" data-hint="范围 1–2，默认 1。1 = 只允许一层子 Agent；2 = 允许子 Agent 再委派。">!</button>
+                                    </div>
                                     <input type="number" id="agent-subagents-max-depth" min="1" max="2" step="1" value="1">
-                                    <p class="agent-subagents-hint">1 = 只允许一层子 Agent；2 = 允许子 Agent 再委派。默认 1。</p>
                                 </div>
                                 <div class="form-group">
-                                    <label for="agent-subagents-max-steps">子 Agent 步数上限（1–50）</label>
+                                    <div class="ui-label-row">
+                                        <label for="agent-subagents-max-steps">子 Agent 步数上限</label>
+                                        <button type="button" class="ui-hint-trigger" aria-label="步数上限说明" data-hint="范围 1–50，默认 12。每个子 Agent 单次任务最多执行的模型步数。">!</button>
+                                    </div>
                                     <input type="number" id="agent-subagents-max-steps" min="1" max="50" step="1" value="12">
                                 </div>
                                 <div class="form-group">
-                                    <label for="agent-subagents-tool-budget">子 Agent 工具调用上限（1–200）</label>
+                                    <div class="ui-label-row">
+                                        <label for="agent-subagents-tool-budget">子 Agent 工具调用上限</label>
+                                        <button type="button" class="ui-hint-trigger" aria-label="工具调用上限说明" data-hint="范围 1–200，默认 60。每个子 Agent 单次任务最多发起的工具调用次数。">!</button>
+                                    </div>
                                     <input type="number" id="agent-subagents-tool-budget" min="1" max="200" step="1" value="60">
                                 </div>
-                                <p class="agent-subagents-hint" id="agent-subagents-token-note">子 Agent 的 token 预算默认取父剩余预算的 50%；子 Agent 用量计入父 run 的用量汇总。</p>
                             </div>
                         </div>
 
                         <!-- v2.5 A: Skills tab -->
                         <div id="tab-skills" class="tab-pane" data-skills-enabled="true">
-                            <div class="settings-section-title">技能（Skills）</div>
-                            <p class="skills-intro">技能是放在项目（工作区）或用户目录的 <code>SKILL.md</code> 指令包：模型只看到名称与描述，需要时调用 <code>skill</code> 加载正文。项目技能（工作区 <code>.chat-in-one/skills</code> 或 <code>.agents/skills</code>）会自动进入模型可见的技能目录，运行时会在时间线提示「已加载 N 个项目技能」。技能是可选指令，默认不执行脚本，不改变安全约束、审批与工作区规则。</p>
-                            <div class="form-group">
-                                <label class="skills-toggle-label" for="skills-enabled"><input type="checkbox" id="skills-enabled" aria-describedby="skills-enabled-hint" style="width:16px;height:16px;flex-shrink:0;"><span>启用技能（Skills）</span></label>
-                                <p id="skills-enabled-hint" class="skills-hint">开启后模型可在系统提示看到技能目录并按需加载；关闭后不注入目录、无 skill 工具。默认开启。</p>
+                            <div class="settings-section-title">技能（Skills）
+                                <button type="button" class="ui-hint-trigger" aria-label="技能说明" data-hint-source="skills-intro-detail">!</button>
                             </div>
-                            <p id="skills-global-off-note" class="skills-global-off-note" hidden>技能已全局关闭：不注入技能目录，模型无法调用 skill 工具；列表与停用状态保留。</p>
-                            <div class="skills-toolbar"><button type="button" id="skills-refresh-btn" class="btn btn-ghost btn-sm"><i class="ph ph-arrows-clockwise" aria-hidden="true"></i><span class="skills-refresh-label">刷新技能</span></button><span id="skills-list-status" class="skills-list-status" role="status" aria-live="polite">尚未读取技能。</span></div>
-                            <p id="skills-roots" class="skills-roots"></p>
+                            <p id="skills-intro-detail" class="skills-intro" hidden>技能是放在项目（工作区）或用户目录的 <code>SKILL.md</code> 指令包：模型只看到名称与描述，需要时调用 <code>skill</code> 加载正文。项目技能（工作区 <code>.lightpilot/skills</code> 或 <code>.agents/skills</code>）会自动进入模型可见的技能目录，运行时会在时间线提示「已加载 N 个项目技能」。技能是可选指令，默认不执行脚本，不改变安全约束、审批与工作区规则。</p>
+                            <div class="form-group">
+                                <div class="ui-label-row">
+                                    <label class="skills-toggle-label" for="skills-enabled"><input type="checkbox" id="skills-enabled" aria-describedby="skills-enabled-hint" style="width:16px;height:16px;flex-shrink:0;"><span>启用技能（Skills）</span></label>
+                                    <button type="button" class="ui-hint-trigger" aria-label="启用技能说明" data-hint-source="skills-enabled-hint">!</button>
+                                </div>
+                                <p id="skills-enabled-hint" class="skills-hint" hidden>开启后模型可在系统提示看到技能目录并按需加载；关闭后不注入目录、无 skill 工具。默认开启。</p>
+                            </div>
+                            <p id="skills-global-off-note" class="skills-global-off-note" hidden>技能已全局关闭（列表与停用状态保留）</p>
+                            <div class="skills-toolbar"><button type="button" id="skills-refresh-btn" class="btn btn-ghost btn-sm"><i class="ph ph-arrows-clockwise" aria-hidden="true"></i><span class="skills-refresh-label">刷新技能</span></button><button type="button" class="ui-hint-trigger" aria-label="查看技能发现目录" data-hint-source="skills-roots">!</button><span id="skills-list-status" class="skills-list-status" role="status" aria-live="polite">尚未读取技能。</span></div>
+                            <p id="skills-roots" class="skills-roots" hidden></p>
                             <div id="skills-list" class="skills-list" role="list" aria-label="技能列表"></div>
-                            <p id="skills-empty" class="skills-empty" hidden>未发现技能。把 SKILL.md 放到工作区 .chat-in-one/skills/（或 .agents/skills/）或用户技能目录后，点「刷新技能」。</p>
+                            <p id="skills-empty" class="skills-empty" hidden>未发现技能。把 SKILL.md 放到工作区 .lightpilot/skills/（或 .agents/skills/）或用户技能目录后，点「刷新技能」。</p>
                             <div id="skills-invalid" class="skills-invalid" role="status" aria-live="polite" hidden></div>
                             <details class="skills-legacy" id="skills-legacy">
                                 <summary class="skills-legacy-head"><span class="skills-legacy-title">已启用的专家角色</span><span class="skills-legacy-count" id="skills-legacy-count"></span></summary>
@@ -802,8 +827,10 @@
                         </div>
                         <!-- MCP Tab -->
                         <div id="tab-mcp" class="tab-pane">
-                            <div class="settings-section-title">MCP (Model Context Protocol) 配置</div>
-                            <p class="mcp-settings-note">MCP 服务器由主进程统一管理。本地命令将以你的用户权限运行，不经沙箱，保存/启用前需用户确认。</p>
+                            <div class="settings-section-title">MCP 服务器
+                                <button type="button" class="ui-hint-trigger" aria-label="MCP 说明" data-hint-source="mcp-intro-detail">!</button>
+                            </div>
+                            <p id="mcp-intro-detail" class="mcp-settings-note" hidden>MCP（Model Context Protocol）服务器由主进程统一管理。本地命令将以你的用户权限运行，不经沙箱，保存/启用前需用户确认。</p>
                             <div class="mcp-toolbar">
                                 <button type="button" id="mcp-add-server-btn" class="btn btn-primary btn-sm">
                                     <i class="ph ph-plus"></i> 添加 MCP 服务器
@@ -813,8 +840,11 @@
                                 </button>
                             </div>
                             <div id="mcp-json-import-panel" class="mcp-server-form" hidden>
-                                <h4>通过 JSON 导入 MCP 服务器</h4>
-                                <p class="mcp-settings-note" style="margin-top:0;">支持 <code>{"mcpServers": {...}}</code> 包裹或直接的 <code>{"名称": {...}}</code> 映射；HTTP 支持 <code>"type": "http"</code> + <code>url</code> + <code>headers</code>，本地命令支持 <code>command</code> / <code>args</code> / <code>env</code>（<code>sse</code> 旧协议不支持）。JSON 中的明文 Token / 请求头会自动转为加密凭据，以 <code>${credential:名称}</code> 引用保存，不会写进服务器配置。</p>
+                                <div class="ui-label-row">
+                                    <h4 style="margin:0;">通过 JSON 导入 MCP 服务器</h4>
+                                    <button type="button" class="ui-hint-trigger" aria-label="JSON 导入格式说明" data-hint-source="mcp-json-import-help">!</button>
+                                </div>
+                                <p id="mcp-json-import-help" class="mcp-settings-note" hidden>支持 <code>{"mcpServers": {...}}</code> 包裹或直接的 <code>{"名称": {...}}</code> 映射；HTTP 支持 <code>"type": "http"</code> + <code>url</code> + <code>headers</code>，本地命令支持 <code>command</code> / <code>args</code> / <code>env</code>（<code>sse</code> 旧协议不支持）。JSON 中的明文 Token / 请求头会自动转为加密凭据，以 <code>${credential:名称}</code> 引用保存，不会写进服务器配置。</p>
                                 <textarea id="mcp-json-import-text" rows="8" spellcheck="false" autocomplete="off" placeholder='{"my-mcp-server": {"type": "http", "url": "https://example.com/mcp", "headers": {"Authorization": "Bearer sk-..."}}}' style="width:100%;box-sizing:border-box;font-family:monospace;"></textarea>
                                 <div class="mcp-server-form-actions" style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
                                     <button type="button" id="mcp-json-import-submit" class="btn btn-primary btn-sm">导入并保存</button>
@@ -827,7 +857,10 @@
                             <div id="mcp-server-form" class="mcp-server-form" hidden>
                                 <h4 id="mcp-server-form-title">添加 MCP 服务器</h4>
                                 <div class="form-group"><label for="mcp-server-form-name">名称</label><input type="text" id="mcp-server-form-name" maxlength="80" placeholder="例如：GitHub"></div>
-                                <div class="form-group"><label for="mcp-server-form-serverName">serverName（工具命名空间，1–32 位字母数字_-，留空自动生成）</label><input type="text" id="mcp-server-form-serverName" maxlength="32" placeholder="github"></div>
+                                <div class="form-group">
+                                    <div class="ui-label-row"><label for="mcp-server-form-serverName">serverName</label><button type="button" class="ui-hint-trigger" aria-label="serverName 说明" data-hint="工具命名空间：1–32 位字母、数字、下划线或短横线（-）；留空自动生成，保存后不可修改。">!</button></div>
+                                    <input type="text" id="mcp-server-form-serverName" maxlength="32" placeholder="github">
+                                </div>
                                 <div class="form-group"><label for="mcp-server-form-transport">传输类型</label>
                                     <select id="mcp-server-form-transport">
                                         <option value="stdio">本地命令（stdio）</option>
@@ -838,14 +871,23 @@
                                     <div class="form-group"><label for="mcp-server-form-command">命令</label><input type="text" id="mcp-server-form-command" placeholder="例如：node"></div>
                                     <div class="form-group"><label for="mcp-server-form-args">参数（每行一个）</label><textarea id="mcp-server-form-args" rows="4" placeholder="server.js"></textarea></div>
                                     <div class="form-group"><label for="mcp-server-form-cwd">工作目录（可选）</label><input type="text" id="mcp-server-form-cwd"></div>
-                                    <div class="form-group"><label for="mcp-server-form-env">环境变量引用（每行一个 KEY=${credential:名称}，仅 stdio）</label><textarea id="mcp-server-form-env" rows="3" placeholder="GITHUB_TOKEN=${credential:GITHUB_TOKEN}"></textarea></div>
+                                    <div class="form-group">
+                                        <div class="ui-label-row"><label for="mcp-server-form-env">环境变量引用</label><button type="button" class="ui-hint-trigger" aria-label="环境变量引用说明" data-hint="每行一个 KEY=${credential:名称} 引用格式，仅本地命令（stdio）生效。敏感值请在下方「凭据值」中填写对应名称的真实值。">!</button></div>
+                                        <textarea id="mcp-server-form-env" rows="3" placeholder="GITHUB_TOKEN=${credential:GITHUB_TOKEN}"></textarea>
+                                    </div>
                                 </div>
                                 <div id="mcp-server-form-http-fields" hidden>
-                                    <div class="form-group"><label for="mcp-server-form-url">URL（仅 Streamable HTTP，需 http/https）</label><input type="text" id="mcp-server-form-url" placeholder="https://mcp.example.com/mcp"></div>
-                                    <div class="form-group"><label for="mcp-server-form-headers">请求头引用（每行一个 Name: Bearer ${credential:名称}，仅 Streamable HTTP）</label><textarea id="mcp-server-form-headers" rows="3" placeholder="Authorization: Bearer ${credential:MCP_TOKEN}"></textarea></div>
+                                    <div class="form-group">
+                                        <div class="ui-label-row"><label for="mcp-server-form-url">URL</label><button type="button" class="ui-hint-trigger" aria-label="URL 说明" data-hint="仅支持远程 Streamable HTTP 服务，地址需以 http:// 或 https:// 开头。">!</button></div>
+                                        <input type="text" id="mcp-server-form-url" placeholder="https://mcp.example.com/mcp">
+                                    </div>
+                                    <div class="form-group">
+                                        <div class="ui-label-row"><label for="mcp-server-form-headers">请求头引用</label><button type="button" class="ui-hint-trigger" aria-label="请求头引用说明" data-hint="每行一个 Name: Value 格式，仅远程（Streamable HTTP）生效；Token 建议用引用写法，例如：Authorization: Bearer ${credential:MCP_TOKEN}">!</button></div>
+                                        <textarea id="mcp-server-form-headers" rows="3" placeholder="Authorization: Bearer ${credential:MCP_TOKEN}"></textarea>
+                                    </div>
                                 </div>
                                 <div class="form-group">
-                                    <label for="mcp-server-form-credentials">凭据值（每行一个 名称=值；只写不读，保存后不可查看，只能更换或清除）</label>
+                                    <div class="ui-label-row"><label for="mcp-server-form-credentials">凭据值</label><button type="button" class="ui-hint-trigger" aria-label="凭据值说明" data-hint="每行一个 名称=值（对应上方 ${credential:名称} 中的名称）。凭据加密保存、只写不读，保存后不可查看明文，只能更换或清除。">!</button></div>
                                     <textarea id="mcp-server-form-credentials" rows="3" autocomplete="off" spellcheck="false" placeholder="GITHUB_TOKEN=ghp_xxx"></textarea>
                                 </div>
                                 <div id="mcp-server-form-credential-status" class="mcp-server-credential-status"></div>
@@ -857,7 +899,10 @@
                                         <div class="form-group"><label for="mcp-server-form-closeTimeoutMs">关闭超时</label><input type="number" id="mcp-server-form-closeTimeoutMs" min="50" max="60000" placeholder="5000"></div>
                                     </div>
                                 </details>
-                                <label class="mcp-server-form-enabled"><input type="checkbox" id="mcp-server-form-enabled" checked> 启用（保存后如启用会再次确认）</label>
+                                <div class="ui-label-row">
+                                    <label class="mcp-server-form-enabled" style="margin-bottom:0;"><input type="checkbox" id="mcp-server-form-enabled" checked> 启用</label>
+                                    <button type="button" class="ui-hint-trigger" aria-label="启用 MCP 说明" data-hint="勾选后保存为启用状态；启用 MCP 服务器前会再次弹出确认框。">!</button>
+                                </div>
                                 <div class="mcp-server-form-actions">
                                     <button type="button" id="mcp-server-form-save" class="btn btn-primary btn-sm">保存</button>
                                     <button type="button" id="mcp-server-form-test" class="btn btn-ghost btn-sm">测试连接</button>
@@ -872,25 +917,25 @@
 
                         <!-- v2.2 M1: external engine tab -->
                         <div id="tab-external" class="tab-pane">
-                            <div class="settings-section-title">外部引擎（实验性）</div>
-                            <p class="external-engine-note">
-                                外部引擎是本机独立程序（支持 Codex CLI、DSH ACP），使用它自己的模型登录与配置，
-                                不使用本客户端的服务商 API Key。请仅在可信工作区使用。
-                            </p>
+                            <div class="settings-section-title">外部引擎（实验性）
+                                <button type="button" class="ui-hint-trigger" aria-label="外部引擎说明" data-hint-source="external-intro-detail,external-limit-detail">!</button>
+                            </div>
+                            <p id="external-intro-detail" class="external-engine-note" hidden>外部引擎是本机独立程序（支持 Codex CLI、ACP 协议引擎），使用它自己的模型登录与配置，不使用本客户端的服务商 API Key。请仅在可信工作区使用。</p>
                             <div class="external-engine-toolbar">
                                 <button type="button" id="auto-detect-external-btn" class="btn btn-subtle btn-sm"><i class="ph ph-magnifying-glass"></i> 自动检测本机引擎</button>
                                 <span id="external-detect-status" class="external-engine-detect-status" role="status" aria-live="polite"></span>
                             </div>
                             <div id="external-engine-list" class="external-engine-list"></div>
-                            <p class="external-engine-note">外部模式暂只开放只读权限；工具与审批由外部引擎自行管理，不支持断点续跑，也不注入本客户端的全局 MCP、技能或子 Agent。</p>
+                            <p id="external-limit-detail" class="external-engine-note" hidden>外部模式暂只开放只读权限；工具与审批由外部引擎自行管理，不支持断点续跑，也不注入本客户端的全局 MCP、技能或子 Agent。</p>
                         </div>
 
                         <!-- WeChat official iLink Bot remote control -->
                         <div id="tab-wechat" class="tab-pane">
-                            <div class="settings-section-title">微信官方 Bot 遥控（iLink）</div>
-                            <p class="external-engine-note">
-                                绑定后机器人会出现在你的手机微信聊天列表里。无需公网 IP、无需服务器或内网穿透，电脑主动连接微信官方接口收发消息，手机在任何网络下都能用。
-                            </p>
+                            <div class="settings-section-title">微信连接（官方 Bot）
+                                <button type="button" class="ui-hint-trigger" aria-label="微信连接与安全说明" data-hint-source="wechat-intro-detail,wechat-security-detail">!</button>
+                            </div>
+                            <p id="wechat-intro-detail" class="external-engine-note" hidden>绑定后机器人会出现在你的手机微信聊天列表里。无需公网 IP、无需服务器或内网穿透，电脑主动连接微信官方接口收发消息，手机在任何网络下都能用。</p>
+                            <p id="wechat-security-detail" class="external-engine-note" hidden>安全说明：只响应扫码本人微信号的消息，其他联系人发来的一律忽略；微信对话会同步保存并显示在电脑端对应会话里。微信专用工作区默认「完全权限」（内置写文件/命令在工作区沙箱内自动执行，桌面端切到该目录或新建会话也默认完全权限，可随时手动调低）；MCP 外部工具与单次无沙箱提权仍需你批准。</p>
 
                             <div class="wxb-card">
                                 <div class="wxb-row">
@@ -910,10 +955,10 @@
                             </div>
 
                             <div class="wxb-card">
-                                <strong style="font-size:13px;">微信专用工作区目录（固定）</strong>
-                                <p class="external-engine-note" style="margin:6px 0 8px;">
-                                    微信里发起的 Agent 工具操作、<code>/term</code>、<code>/ls</code>、<code>/cat</code> 都固定在这个文件夹下执行，不跟随被切换会话原来的目录。
-                                </p>
+                                <div class="ui-label-row" style="margin-top:2px;">
+                                    <strong style="font-size:13px;">微信专用工作区目录</strong>
+                                    <button type="button" class="ui-hint-trigger" aria-label="微信工作区说明" data-hint="微信里发起的 Agent 工具操作、/term、/ls、/cat 都固定在这个文件夹下执行，不跟随被切换会话原来的目录。目录不存在时会自动创建。">!</button>
+                                </div>
                                 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
                                     <div class="form-group" style="margin:0;flex:1;min-width:260px;">
                                         <input type="text" id="wechat-workspace-input" placeholder="D:\Program\Compiler\GitFile\LightPilot-app" autocomplete="off" spellcheck="false">
@@ -933,23 +978,25 @@
                                 </div>
                             </div>
 
-                            <div class="settings-section-title" style="font-size:14px;">手机上怎么用（直接在微信里发消息）</div>
-                            <ul class="wxb-cmds">
-                                <li><strong>直接发消息</strong>：支持文字、图片（视觉模型直接看图并保存原图）、文本/普通文件、视频（保存到工作区 <code>wechat-inbox/</code> 交给 Agent）和语音（优先用微信转文字）；回复末尾附上下文占用。<strong>模型产出或修改的文件/图片会自动作为原生附件发回微信</strong>（每次最多 4 个）。</li>
-                                <li><strong>审批回复</strong>：需要授权写文件或执行命令时，微信收到详情，回复 <code>y</code> 允许一次，<code>n</code> 拒绝（也可写「n 原因」指导模型换一种做法）。</li>
+                            <details class="wxb-cmds-details">
+                                <summary>手机上怎么用 / 指令速查</summary>
+                                <p class="external-engine-note" style="margin:0 12px 8px;font-size:12px;">💡 在微信里只发一个 <code>/</code> 回车发送，机器人会立刻回复简洁指令菜单；发 <code>/</code> 加部分字母（如 <code>/mo</code>）会自动列出匹配的指令。</p>
+                                <ul class="wxb-cmds">
+                                    <li><strong>直接发消息</strong>：支持文字、图片、文本/普通文件、视频（保存到工作区 <code>wechat-inbox/</code>）和语音；模型产出或修改的文件/图片会自动作为原生附件发回微信（每次最多 4 个）。</li>
+                                    <li><strong>审批回复</strong>：需要授权写文件或执行命令时，微信收到详情，回复 <code>y</code> 允许一次，<code>n</code> 拒绝（也可写「n 原因」指导模型换一种做法）。</li>
                                 <li><code>/help</code> 查看全部指令 · <code>/status</code> 状态 · <code>/new</code> 新对话 · <code>/list</code> + <code>/use 序号</code> 切换会话</li>
                                 <li><code>/model</code> 查看/切换模型 · <code>/effort 档位</code> 思考强度 · <code>/think on|off</code> 开关思考</li>
                                 <li><code>/context</code> 查看上下文占用 · <code>/subagent</code> 或 <code>/agents</code> 查看子智能体情况 · <code>/subagent on|off</code> 开关子智能体（创建仍需批准） · <code>/stop</code> 停止任务</li>
                                 <li><code>/term 命令</code> 跑终端命令 · <code>/ls 子目录</code> 看文件 · <code>/cat 文件</code> 读文本 · <code>/send 路径或序号</code> 把文件发回微信</li>
-                            </ul>
-                            <p class="external-engine-note">
-                                安全说明：只响应扫码本人微信号的消息，其他联系人发来的一律忽略；微信对话会同步保存并显示在电脑端对应会话里。微信专用工作区默认「完全权限」（内置写文件/命令在工作区沙箱内自动执行，桌面端切到该目录或新建会话也默认完全权限，可随时手动调低）；MCP 外部工具与单次无沙箱提权仍需你批准。
-                            </p>
+                                </ul>
+                            </details>
                         </div>
 
                         <div id="tab-archived" class="tab-pane">
-                            <div class="settings-section-title">已归档对话</div>
-                            <p class="mcp-settings-note">归档的对话不会显示在左侧对话列表中，对话内容和工作区绑定都会保留。你可以在这里查看、恢复到原工作区，或永久删除。</p>
+                            <div class="settings-section-title">已归档对话
+                                <button type="button" class="ui-hint-trigger" aria-label="已归档对话说明" data-hint-source="archived-intro-detail">!</button>
+                            </div>
+                            <p id="archived-intro-detail" class="mcp-settings-note" hidden>归档的对话不会显示在左侧对话列表中，对话内容和工作区绑定都会保留。你可以在这里查看、恢复到原工作区，或永久删除。</p>
                             <div class="archived-settings-toolbar">
                                 <input type="text" id="archived-chats-filter" placeholder="搜索已归档对话标题…" autocomplete="off">
                                 <span id="archived-chats-count" class="archived-settings-count">共 0 条</span>
@@ -981,7 +1028,7 @@
                                         <i class="ph ph-chat-circle"></i> 反馈与建议
                                     </a>
                                 </div>
-                                <p class="about-license">© chat-in-one Dev Team · MIT License</p>
+                <p class="about-license">© LightPilot · MIT License</p>
                             </div>
                         </div>
 
@@ -1154,6 +1201,7 @@
     <script src="src/js/archivedSettings.js"></script>
     <script src="src/js/wechatSettings.js"></script>
     <script src="src/js/wechatSync.js"></script>
+    <script src="src/js/uiHints.js"></script>
     <script src="src/js/startupLayout.js"></script>
     <script src="renderer.js"></script>
 </body>

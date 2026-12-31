@@ -1893,9 +1893,19 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
             permissionSnapshotMode = 'standard';
             permissionModeDowngraded = true;
         }
-        const getEffectivePermissionMode = () => permissionState.stricterPermissionMode(
-            permissionState.getEffectiveAuthoritativeState(chatId, workspace ? workspace.id : null).mode,
-            permissionSnapshotMode);
+        // Apply live mid-run permission switches immediately: when main-process
+        // permission state changed since this run started (user switched grade
+        // through the trusted set-agent-permission-mode IPC, which already did
+        // token confirmation for full-auto), use the live grade in both directions.
+        // When main-process state did not change, keep permissionSnapshotMode so
+        // payload-only readonly tightening and PB-B1 anti-forgery still hold.
+        // Sandbox escalation (danger-full-access) is still never auto-skipped.
+        const initialMainPermissionMode = permissionSnapshot.mode;
+        const getEffectivePermissionMode = () => {
+            const liveMode = permissionState.getEffectiveAuthoritativeState(chatId, workspace ? workspace.id : null).mode;
+            if (liveMode !== initialMainPermissionMode) return liveMode;
+            return permissionSnapshotMode;
+        };
         // v2.3 M4 (S2): project the permission preset onto sandboxMode ×
         // approvalPolicy. full-auto = workspace-write + never; danger-full-access
         // is only reachable through its own explicit confirmation grant.
@@ -2127,7 +2137,7 @@ const { chatId, requestId, providerId, modelName, systemPrompt, messages,
                 if (projectSkillCount > 0) {
                     const notice = {
                         level: 'info', code: 'project_skills_loaded',
-                        message: '已加载 ' + projectSkillCount + ' 个项目技能（来自工作区 .chat-in-one/skills 或 .agents/skills）；模型只看到名称与描述，需要时才会加载正文。'
+                        message: '已加载 ' + projectSkillCount + ' 个项目技能（来自工作区 .lightpilot/skills 或 .agents/skills）；模型只看到名称与描述，需要时才会加载正文。'
                     };
                     emitter.emit('agent-notice', notice);
                     runStore.appendRecord(run.runId, { type: 'notice', ...notice });

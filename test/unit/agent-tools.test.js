@@ -463,7 +463,7 @@ describe('write_file / edit_file', () => {
         const result = await editTool.execute(prepared.args, context, prepared);
         return { prepared, result };
     };
-    const listTempFiles = () => fs.readdirSync(workspaceDir).filter(name => name.startsWith('.chat-in-one-'));
+    const listTempFiles = () => fs.readdirSync(workspaceDir).filter(name => name.startsWith('.lightpilot-'));
 
     test('write_file creates a new file with operation/impact/diff metadata and atomic write', async () => {
         const { prepared, result } = await runWrite({ path: 'notes/hello.txt', content: 'line-1\nline-2\n' });
@@ -506,7 +506,7 @@ describe('write_file / edit_file', () => {
         expect(overwritten.ok).toBe(true);
         expect(overwritten.operation).toBe('overwrite');
         expect(fs.readFileSync(path.join(workspaceDir, 'README.md'), 'utf8')).toBe('replaced\n');
-        expect(fs.readdirSync(workspaceDir).filter(name => name.startsWith('.chat-in-one-'))).toEqual([]);
+        expect(fs.readdirSync(workspaceDir).filter(name => name.startsWith('.lightpilot-'))).toEqual([]);
     });
 
     test('write_file rejects protected git paths, oversized content and missing parents when create_dirs=false', async () => {

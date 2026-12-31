@@ -629,7 +629,14 @@ async function copyChatSessionId(chatId) {
     const id = String(chat.id);
     let copied = false;
     try {
-        if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        // Prefer main-process clipboard (reliable regardless of renderer focus state)
+        if (typeof window !== 'undefined' && window.api && typeof window.api.writeClipboardText === 'function') {
+            const res = await window.api.writeClipboardText(id);
+            copied = !!(res && res.ok === true);
+        }
+    } catch (_) { copied = false; }
+    try {
+        if (!copied && typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
             await navigator.clipboard.writeText(id);
             copied = true;
         }

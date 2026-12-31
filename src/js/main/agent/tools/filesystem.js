@@ -343,7 +343,7 @@ async function readExistingText(absolutePath, relativePath) {
 async function atomicWriteFile(absolutePath, content, options = {}) {
     const directory = path.dirname(absolutePath);
     if (options.createDirs !== false) await fsp.mkdir(directory, { recursive: true });
-    const tempPath = path.join(directory, '.chat-in-one-' + crypto.randomUUID() + '.tmp');
+    const tempPath = path.join(directory, '.lightpilot-' + crypto.randomUUID() + '.tmp');
     let handle = null;
     try {
         // wx = O_CREAT|O_EXCL: never follows/reuses a pre-existing name or symlink.

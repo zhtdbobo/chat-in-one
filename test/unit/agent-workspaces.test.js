@@ -37,19 +37,34 @@ beforeEach(() => {
     mockFailChatsSet = false;
     permissionState.clearAllPermissionStates();
     delete process.env.CHAT_IN_ONE_DEFAULT_WORKSPACE_DIR;
+    delete process.env.LIGHTPILOT_DEFAULT_WORKSPACE_DIR;
 });
 afterEach(() => {
     delete process.env.CHAT_IN_ONE_DEFAULT_WORKSPACE_DIR;
+    delete process.env.LIGHTPILOT_DEFAULT_WORKSPACE_DIR;
     fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('ensureDefaultWorkspace creates and registers ws-default idempotently under documents/chat-in-one/workspace', () => {
+test('ensureDefaultWorkspace relocates an existing legacy default workspace folder into documents/LightPilot/workspace', () => {
+    const legacyDir = path.join(documents, 'chat-in-one', 'workspace');
+    fs.mkdirSync(path.join(legacyDir, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(legacyDir, 'keep.txt'), 'precious user file');
+    mockData.agentWorkspaces = [{ id: 'ws-default', name: '默认工作区', path: legacyDir, addedAt: 1 }];
+    const r = workspaces.ensureDefaultWorkspace();
+    expect(r.ok).toBe(true);
+    expect(r.workspace.path).toBe(fs.realpathSync.native(path.join(documents, 'LightPilot', 'workspace')));
+    expect(fs.readFileSync(path.join(r.workspace.path, 'keep.txt'), 'utf8')).toBe('precious user file');
+    expect(fs.existsSync(path.join(r.workspace.path, 'sub'))).toBe(true); // relative tree preserved
+    expect(fs.existsSync(legacyDir)).toBe(false);
+});
+
+test('ensureDefaultWorkspace creates and registers ws-default idempotently under documents/LightPilot/workspace', () => {
     const first = workspaces.ensureDefaultWorkspace();
     expect(first.ok).toBe(true);
     expect(first.created).toBe(true);
     expect(first.workspace.id).toBe('ws-default');
     expect(first.workspace.name).toBe('默认工作区');
-    expect(first.workspace.path).toBe(fs.realpathSync.native(path.join(documents, 'chat-in-one', 'workspace')));
+    expect(first.workspace.path).toBe(fs.realpathSync.native(path.join(documents, 'LightPilot', 'workspace')));
     expect(fs.statSync(first.workspace.path).isDirectory()).toBe(true);
     expect(mockData.agentWorkspaces).toHaveLength(1);
     const second = workspaces.ensureDefaultWorkspace();
@@ -76,7 +91,7 @@ test('packaged build ignores CHAT_IN_ONE_DEFAULT_WORKSPACE_DIR override', () => 
     const result = workspaces.ensureDefaultWorkspace();
     expect(result.ok).toBe(true);
     expect(result.workspace.path).not.toContain('override-workspace');
-    expect(result.workspace.path).toContain(path.join('chat-in-one', 'workspace'));
+    expect(result.workspace.path).toContain(path.join('LightPilot', 'workspace'));
 });
 
 test('renameWorkspace validates name and never touches the path', () => {

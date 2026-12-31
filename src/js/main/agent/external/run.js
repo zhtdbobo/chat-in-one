@@ -435,7 +435,7 @@ async function handleExternalAgentRequest(event, requestData = {}) {
                 },
                 onServerRequest: (method, params) => {
                     if (method === 'session/request_permission') return acpAdapter.handlePermissionRequest(params);
-                    return { error: { code: -32601, message: 'chat-in-one external does not support ' + String(method || '').slice(0, 120) } };
+                    return { error: { code: -32601, message: 'lightpilot external does not support ' + String(method || '').slice(0, 120) } };
                 },
                 onProtocolError: error => failFatal('external_protocol_error', '外部引擎协议错误：' + (error?.message || error)),
                 onProcessError: error => {
@@ -456,7 +456,7 @@ async function handleExternalAgentRequest(event, requestData = {}) {
             resetIdleTimer();
 
             throwIfAborted();
-            await server.initialize({ name: 'chat-in-one', version: '2.3.0' });
+            await server.initialize({ name: 'lightpilot', version: '2.3.0' });
             throwIfAborted();
             // DSH's ACP authenticate resolves immediately; ignore failures so a
             // server that does not implement it still works.
@@ -736,7 +736,7 @@ async function handleExternalAgentRequest(event, requestData = {}) {
         resetIdleTimer();
 
         throwIfAborted();
-        await server.initialize({ name: 'chat-in-one', version: '2.2.0' });
+        await server.initialize({ name: 'lightpilot', version: '2.2.0' });
         throwIfAborted();
 
         const threadParams = { cwd: resolved.workspace.path, approvalPolicy: policy.approvalPolicy, sandbox: policy.sandbox };

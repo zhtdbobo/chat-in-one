@@ -46,7 +46,7 @@ function defaultHelperDir() {
             if (userData) return path.join(userData, 'sandbox-helper');
         }
     } catch (_) { /* not running under Electron (unit tests) */ }
-    return path.join(os.tmpdir(), 'chat-in-one-sandbox-helper');
+    return path.join(os.tmpdir(), 'lightpilot-sandbox-helper');
 }
 
 function helperDir() {

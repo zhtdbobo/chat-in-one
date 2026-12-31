@@ -119,7 +119,7 @@ async function getMcpToolsOneShot(servers, signal, options = {}) {
             let entry;
             let connected = false;
             try {
-                const client = new Client({ name: 'chat-in-one-client', version: '1.0.0' }, { capabilities: {} });
+                const client = new Client({ name: 'lightpilot-client', version: '1.0.0' }, { capabilities: {} });
                 const entryCloseTimeoutMs = positiveNumber(server.closeTimeoutMs) || closeBudgetMs;
                 entry = {
                     id: serverId,

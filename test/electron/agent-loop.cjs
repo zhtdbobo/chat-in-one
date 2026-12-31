@@ -1784,7 +1784,7 @@ async function runMainPhase() {
         const m2Files = () => fs.readdirSync(m2Dir).sort();
         const removeIfExists = (file) => { try { fs.rmSync(file, { force: true }); } catch (_) { /* ignore */ } };
         const assertNoTempFiles = (dir, label) => {
-            const leftovers = fs.readdirSync(dir).filter(name => /\.tmp$/i.test(name) || name.startsWith('.chat-in-one-'));
+            const leftovers = fs.readdirSync(dir).filter(name => /\.tmp$/i.test(name) || name.startsWith('.lightpilot-'));
             assert.deepEqual(leftovers, [], label + ' 存在残留临时文件: ' + JSON.stringify(fs.readdirSync(dir)));
         };
         const decisionRecordsOf = (runId) => runRecordsFor(runId).filter(record => record.type === 'approval-decision');
@@ -1811,7 +1811,7 @@ async function runMainPhase() {
             const targetAbs = path.join(m2Dir, 'allowed.txt');
             removeIfExists(targetAbs);
             for (const name of fs.readdirSync(m2Dir)) {
-                if (/\.tmp$/i.test(name) || name.startsWith('.chat-in-one-')) removeIfExists(path.join(m2Dir, name));
+                if (/\.tmp$/i.test(name) || name.startsWith('.lightpilot-')) removeIfExists(path.join(m2Dir, name));
             }
             const beforeEntries = m2Files();
             const started = await startUIAgentRun({ scenario: 'approve-allow', workspaceId });
@@ -2031,7 +2031,7 @@ async function runMainPhase() {
             const staleFile = path.join(m2Dir, 'stale.txt');
             fs.writeFileSync(staleFile, 'ORIGINAL-STALE-CONTENT\n');
             for (const name of fs.readdirSync(m2Dir)) {
-                if (/\.tmp$/i.test(name) || name.startsWith('.chat-in-one-')) removeIfExists(path.join(m2Dir, name));
+                if (/\.tmp$/i.test(name) || name.startsWith('.lightpilot-')) removeIfExists(path.join(m2Dir, name));
             }
             const started = await startUIAgentRun({ scenario: 'approval-stale', workspaceId });
             const requestId = started.requestId;

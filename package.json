@@ -1,6 +1,6 @@
 {
-  "name": "chat-in-one",
-  "version": "2.6.16",
+  "name": "lightpilot",
+  "version": "2.6.17",
   "description": "LightPilot — 轻量本地优先的桌面 AI Agent 工作台：多模型接入、工作区工具执行、权限审批、子智能体协作、专家角色与 MCP 扩展",
   "main": "main.js",
   "scripts": {
@@ -36,7 +36,8 @@
     "test:chat-tools-trajectory": "electron test/electron/chat-tools-trajectory-smoke.cjs",
     "test:session-ref": "electron test/electron/session-ref-smoke.cjs",
     "test:sidebar-search": "electron test/electron/sidebar-search-smoke.cjs",
-    "test:update-banner": "electron test/electron/update-banner-smoke.cjs"
+    "test:update-banner": "electron test/electron/update-banner-smoke.cjs",
+    "test:ui-hints": "electron test/electron/ui-hints-smoke.cjs"
   },
   "keywords": [
     "ai-agent",
@@ -48,7 +49,7 @@
     "subagents",
     "openai-compatible"
   ],
-  "author": "chat-in-one Dev Team",
+  "author": "LightPilot",
   "license": "MIT",
   "devDependencies": {
     "electron": "^43.2.0",
@@ -66,7 +67,7 @@
     "node-fetch": "^3.3.2"
   },
   "build": {
-    "appId": "com.chatinone.app",
+    "appId": "com.lightpilot.app",
     "productName": "LightPilot",
     "artifactName": "${productName}-Setup-${version}.${ext}",
     "publish": [
@@ -98,7 +99,8 @@
       "shortcutName": "LightPilot",
       "installerIcon": "src/assets/icon.ico",
       "uninstallerIcon": "src/assets/icon.ico",
-      "installerHeaderIcon": "src/assets/icon.ico"
+      "installerHeaderIcon": "src/assets/icon.ico",
+      "guid": "f7b9344f-faf1-57bf-a278-c4d1f35bd2e3"
     },
     "asar": true,
     "asarUnpack": [
@@ -115,7 +117,7 @@
   },
   "type": "commonjs",
   "bugs": {
-    "url": "https://github.com/zhtdbobo/chat-in-one/issues"
+    "url": "https://github.com/zhtdbobo/LightPilot/issues"
   },
   "homepage": "https://github.com/zhtdbobo/LightPilot#readme"
 }

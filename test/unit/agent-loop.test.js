@@ -438,7 +438,7 @@ describe('write / edit / command approvals', () => {
         expect(records.filter(record => record.type === 'approval-decision')[0]).toMatchObject({ decision: 'allow_once', by: 'user' });
         expect(records.filter(record => record.type === 'tool-start')).toHaveLength(1);
         expect(records.at(-1)).toMatchObject({ type: 'run-end', status: 'completed' });
-        expect(fs.readdirSync(path.dirname(path.join(workspaceDir, 'new', 'out.txt'))).filter(name => name.startsWith('.chat-in-one-'))).toEqual([]);
+        expect(fs.readdirSync(path.dirname(path.join(workspaceDir, 'new', 'out.txt'))).filter(name => name.startsWith('.lightpilot-'))).toEqual([]);
     });
 
     test('deny prevents any file change, returns permission_denied to the model and lets the run finish', async () => {

@@ -1,4 +1,4 @@
-// chat-in-one v2.3 M4: Windows sandbox helper (windows-acl-run).
+// LightPilot v2.3 M4: Windows sandbox helper (windows-acl-run).
 //
 // Runs a command under a WRITE_RESTRICTED restricted token with Low integrity
 // level and per-workspace / per-temp capability SIDs:

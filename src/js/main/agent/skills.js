@@ -7,7 +7,7 @@
 // permissions, approvals, workspace rules or the security guidance.
 //
 // Discovery priority (first wins for a duplicate name):
-//   workspace/.chat-in-one/skills  >  workspace/.agents/skills
+//   workspace/.lightpilot/skills  >  (legacy .chat-in-one/skills)  >  workspace/.agents/skills
 //   >  <userData>/skills  >  <appPath>/resources/skills
 'use strict';
 
@@ -94,14 +94,19 @@ function resolveSkillRoots(options = {}) {
     const appPath = opts.appPath != null ? opts.appPath : defaultAppPath();
     const roots = [];
     if (workspacePath) {
-        roots.push({ source: 'workspace', label: '工作区 .chat-in-one/skills', path: path.join(workspacePath, '.chat-in-one', 'skills'), priority: 1 });
-        roots.push({ source: 'workspace', label: '工作区 .agents/skills', path: path.join(workspacePath, '.agents', 'skills'), priority: 2 });
+        roots.push({ source: 'workspace', label: '工作区 .lightpilot/skills', path: path.join(workspacePath, '.lightpilot', 'skills'), priority: 1 });
+        // Legacy skill folder still discovered for existing projects; hidden from
+        // discovery roots list when it does not exist on disk.
+        if (fs.existsSync(path.join(workspacePath, '.chat-in-one', 'skills'))) {
+            roots.push({ source: 'workspace', label: '工作区兼容技能目录', path: path.join(workspacePath, '.chat-in-one', 'skills'), priority: 2 });
+        }
+        roots.push({ source: 'workspace', label: '工作区 .agents/skills', path: path.join(workspacePath, '.agents', 'skills'), priority: 3 });
     }
     if (typeof userDataDir === 'string' && userDataDir) {
-        roots.push({ source: 'user', label: '用户技能目录', path: path.join(userDataDir, 'skills'), priority: 3 });
+        roots.push({ source: 'user', label: '用户技能目录', path: path.join(userDataDir, 'skills'), priority: 4 });
     }
     if (typeof appPath === 'string' && appPath) {
-        roots.push({ source: 'builtin', label: '随包内置技能目录', path: path.join(appPath, 'resources', 'skills'), priority: 4 });
+        roots.push({ source: 'builtin', label: '随包内置技能目录', path: path.join(appPath, 'resources', 'skills'), priority: 5 });
     }
     return roots;
 }

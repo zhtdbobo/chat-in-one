@@ -10,7 +10,7 @@ const https = require('node:https');
 const tls = require('node:tls');
 const { execFile } = require('node:child_process');
 
-const USER_AGENT = 'chat-in-one-agent/1.0';
+const USER_AGENT = 'LightPilot-Agent/1.0';
 const ACCEPT_HEADER = 'text/html,application/xhtml+xml,application/json,application/xml,text/plain;q=0.9,*/*;q=0.5';
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_REDIRECTS = 5;

@@ -271,7 +271,7 @@ function createApprovalBridge(options = {}) {
         if (method === FILE_CHANGE_APPROVAL_METHOD) return handleFileChangeApproval(args);
         if (UNSUPPORTED_METHODS.has(method) || typeof method === 'string') {
             emitNoticeSafe('external_approval_unsupported', '外部引擎请求了当前版本不支持的交互类型（' + cleanText(method, 120) + '），已自动拒绝。', 'warn');
-            return { error: { code: -32601, message: 'chat-in-one external does not support ' + cleanText(method, 120) } };
+            return { error: { code: -32601, message: 'lightpilot external does not support ' + cleanText(method, 120) } };
         }
         return { error: { code: -32601, message: 'unsupported server request' } };
     }

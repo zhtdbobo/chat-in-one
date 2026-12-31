@@ -25,7 +25,7 @@ function argValue(flag) {
 function downloadZip(url, redirects = 0) {
     return new Promise((resolve, reject) => {
         if (redirects > 5) return reject(new Error('重定向次数过多'));
-        const req = https.get(url, { headers: { 'User-Agent': 'chat-in-one-agency-sync/1.0' } }, res => {
+        const req = https.get(url, { headers: { 'User-Agent': 'LightPilot-agency-sync/1.0' } }, res => {
             const status = res.statusCode || 0;
             if (status >= 301 && status <= 308 && res.headers.location) {
                 res.resume();

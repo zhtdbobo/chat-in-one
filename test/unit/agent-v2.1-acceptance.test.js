@@ -197,7 +197,7 @@ describe('v2.1 主进程 defaults/rename/remove（独立）', () => {
         expect(first.created).toBe(true);
         expect(first.workspace.id).toBe('ws-default');
         expect(first.workspace.name).toBe('默认工作区');
-        expect(first.workspace.path).toBe(fs.realpathSync.native(path.join(documents, 'chat-in-one', 'workspace')));
+        expect(first.workspace.path).toBe(fs.realpathSync.native(path.join(documents, 'LightPilot', 'workspace')));
         expect(fs.statSync(first.workspace.path).isDirectory()).toBe(true);
         const second = workspaces.ensureDefaultWorkspace();
         expect(second.created).toBe(false);

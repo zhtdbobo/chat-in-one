@@ -260,6 +260,14 @@ function setupIpcHandlers() {
     });
 
     // Auto-update
+    handleTrusted('write-clipboard-text', (_event, text) => {
+        try {
+            if (typeof text !== 'string' || text.length > 8192) return { ok: false, error: 'invalid_text' };
+            const { clipboard } = require('electron');
+            clipboard.writeText(text);
+            return { ok: true };
+        } catch (e) { return { ok: false, error: e?.message || 'clipboard_failed' }; }
+    });
     handleTrusted('check-for-updates', checkForUpdates);
     handleTrusted('get-update-state', () => {
         try {
@@ -760,7 +768,7 @@ function setupIpcHandlers() {
                     onServerRequest: () => ({ error: { code: -32601, message: 'handshake only' } })
                 });
             try {
-                await server.initialize({ name: 'chat-in-one', version: '2.2.0' });
+                await server.initialize({ name: 'lightpilot', version: '2.2.0' });
                 return { ok: true, available: true, version: probeResult.version, stage: 'initialize' };
             } finally {
                 try { await server.close(3000); } catch (_) { try { await server.killTree(); } catch (__) { /* ignore */ } }

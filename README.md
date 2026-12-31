@@ -136,7 +136,7 @@ npm start
 
 ### 工作区与侧边栏
 
-- 默认工作区 `ws-default`（目录默认为 `文档\chat-in-one\workspace`，不可移除）始终置顶，其他工作区按最近对话活动排序。
+- 默认工作区 `ws-default`（目录默认为 `文档\LightPilot\workspace`，不可移除）始终置顶，其他工作区按最近对话活动排序。
 - 侧边栏顶部「工作区」右侧提供两个紧凑按钮：
   - **文件夹加号图标**：选择本地文件夹后立即在该工作区新建并打开对话；
   - **`▾` 下拉箭头**：
@@ -179,7 +179,7 @@ npm start
 ### 专家角色与技能（Skills）
 
 - **专家角色**：左侧底部「专家角色」打开 269 角色库（`msitarzewski/agency-agents` MIT License，中文化名称与简介，默认启用 5 个研发角色）。可开关启用角色、「预览提示词」查看/复制完整提示词、「启用并使用」一键绑定当前对话；顶部右侧角色下拉切换当前会话角色，「更新角色库」在线拉取上游最新库（官方源失败自动回退 `gh-proxy.com` 镜像，本地缓存跨重启保留，可一键恢复内置基线）。
-- **技能（Skills）**：在「设置 → 技能」管理。按优先级从 `<工作区>/.chat-in-one/skills`、`<工作区>/.agents/skills`、`<用户目录>/skills`、应用内置目录发现 `<name>/SKILL.md` 或 `<name>.md`。采用渐进披露：系统提示只注入名称与一句话描述目录，模型需要时调用 `skill({name})` 加载正文（≤64KB），技能本身**不执行脚本**。支持全局开关与按技能启停；路径做了 realpath 包含校验、拒绝符号链接逃逸。
+- **技能（Skills）**：在「设置 → 技能」管理。按优先级从 `<工作区>/.lightpilot/skills`、`<工作区>/.agents/skills`、`<用户目录>/skills`、应用内置目录发现 `<name>/SKILL.md` 或 `<name>.md`。采用渐进披露：系统提示只注入名称与一句话描述目录，模型需要时调用 `skill({name})` 加载正文（≤64KB），技能本身**不执行脚本**。支持全局开关与按技能启停；路径做了 realpath 包含校验、拒绝符号链接逃逸。
 
 ### MCP 服务器
 
@@ -219,7 +219,7 @@ npm start
 进程模型：Electron 主进程 + Preload 桥（`contextIsolation: true`、`sandbox: true`）+ 原生 HTML/CSS/JS 渲染层（无前端框架、无打包器），全部通过 `<script>` 顺序加载并共享全局 `state`。
 
 ```text
-LightPilot/                  # 克隆目录（npm 内部包名保留 chat-in-one）
+LightPilot/                  # 克隆目录（npm 包名为 lightpilot）
 ├─ main.js                   # Electron 主进程入口：窗口/托盘、生命周期、模块装配
 ├─ preload.js                # contextBridge 暴露白名单 window.api 给渲染层
 ├─ index.html                # 主窗口 DOM 骨架与脚本加载顺序
@@ -294,9 +294,9 @@ LightPilot/                  # 克隆目录（npm 内部包名保留 chat-in-one
 
 ## 数据存储与兼容性
 
-- **用户数据目录**：Windows 下位于 `%APPDATA%\chat-in-one`（对话、设置、`agent-runs` 运行记录、凭据）。默认工作区目录为 `文档\chat-in-one\workspace`（缺失时回退到 userData 下 `workspace`）。
+- **用户数据目录**：Windows 下位于 `%APPDATA%\LightPilot`（对话、设置、`agent-runs` 运行记录、凭据）。默认工作区目录为 `文档\LightPilot\workspace`（缺失时回退到 userData 下 `workspace`）。
 - **密钥与服务商安全**：API Key 经系统 `safeStorage` 加密落盘；密钥不通过界面明文回传，不使用环境变量后备（`apiKeyEnv` 被拒绝）；错误信息输出前统一脱敏。
-- **更名与平滑升级说明**：软件已整体更名为 **LightPilot**——安装包 `LightPilot-Setup-*.exe`、可执行文件 `LightPilot.exe`、默认安装目录 `%LOCALAPPDATA%\Programs\LightPilot`、桌面/开始菜单快捷方式与托盘提示均为 LightPilot。为保证老用户无缝升级，**用户数据目录显式固定沿用 `%APPDATA%\chat-in-one`、默认工作区沿用 `文档\chat-in-one\workspace`**（`main.js` 启动首行固定 `userData`），对话、密钥、技能与运行记录原样继承；NSIS `appId` 保持 `com.chatinone.app` 不变，Windows 安装注册与升级识别连续。GitHub 自动把旧仓库 `zhtdbobo/chat-in-one` 链接重定向到新仓库，老客户端更新源仍可命中新 Release。
+- **更名与平滑升级说明**：软件内部包名（`lightpilot`）、`appId`（`com.lightpilot.app`）、用户数据目录（`%APPDATA%\LightPilot`）与默认工作区（`文档\LightPilot\workspace`）已统一为 LightPilot 品牌。从旧版首次升级启动时，`main.js` 调用 `src/js/main/migrateUserData.js` 将旧数据目录中的配置、密钥、运行记录、微信状态与界面偏好原子移动到 `%APPDATA%\LightPilot` 并清理旧目录（旧默认工作区文件夹也自动迁移到 `文档\LightPilot\workspace`）。NSIS 固定 `nsis.guid`（沿用历史卸载注册表 GUID），因此 Windows 原位覆盖升级连续、不会出现重复卸载项。GitHub 自动把旧仓库链接重定向到新仓库。
 - **旧数据兼容**：`schemaVersion` 保持为 `2`；旧版对话、旧导出 JSON 与旧运行记录均可正常读取续聊（旧对比会话只读展示），缺失运行文件时自动退化为最终文本展示。
 
 ## 许可证与致谢

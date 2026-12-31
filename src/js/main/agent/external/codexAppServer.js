@@ -39,7 +39,7 @@ function createCodexAppServer(options = {}) {
 
     async function initialize(clientInfo) {
         const result = await client.request('initialize', {
-            clientInfo: clientInfo && typeof clientInfo === 'object' ? clientInfo : { name: 'chat-in-one', version: '2.2.0' },
+            clientInfo: clientInfo && typeof clientInfo === 'object' ? clientInfo : { name: 'lightpilot', version: '2.2.0' },
             capabilities: {}
         }, options.initializeTimeoutMs || INITIALIZE_TIMEOUT_MS);
         return result || {};

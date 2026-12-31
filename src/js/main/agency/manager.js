@@ -42,7 +42,7 @@ function defaultDownloadZip(url, timeoutMs = 60000, maxBytes = 64 * 1024 * 1024)
             try { req.abort(); } catch (_) {}
             finish(reject, new Error('下载角色库超时，请检查网络后重试'));
         }, timeoutMs);
-        req.setHeader('User-Agent', 'chat-in-one-agency-updater/1.0');
+        req.setHeader('User-Agent', 'LightPilot-agency-updater/1.0');
         req.on('error', error => finish(reject, new Error('网络请求失败：' + (error?.message || error))));
         req.on('response', res => {
             const status = res.statusCode || 0;

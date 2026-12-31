@@ -1,0 +1,136 @@
+/* Reusable exclamation-mark ("!") hover/focus info tooltip */
+.ui-hint-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    min-width: 15px;
+    padding: 0;
+    margin: 0;
+    box-sizing: border-box;
+    border-radius: 50%;
+    border: 1px solid var(--text-muted, #94a3b8);
+    background: transparent;
+    color: var(--text-muted, #64748b);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1;
+    font-family: inherit;
+    cursor: help;
+    vertical-align: middle;
+    flex-shrink: 0;
+    user-select: none;
+    -webkit-app-region: no-drag;
+}
+.ui-hint-trigger:hover,
+.ui-hint-trigger:focus-visible {
+    color: #3b82f6;
+    border-color: #3b82f6;
+    background: rgba(59, 130, 246, 0.1);
+    outline: none;
+}
+
+.settings-section-title .ui-hint-trigger {
+    margin-left: 7px;
+    width: 16px;
+    height: 16px;
+    min-width: 16px;
+    font-size: 11px;
+    font-weight: 600;
+    opacity: 0.85;
+}
+.settings-section-title .ui-hint-trigger:hover { opacity: 1; }
+
+.ui-label-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 8px;
+}
+.ui-label-row > label,
+.ui-label-row > .ui-label-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 0 !important;
+}
+.form-group .ui-label-row > label {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-secondary);
+}
+
+.ui-hint-bubble {
+    position: fixed;
+    z-index: 300000;
+    width: max-content;
+    max-width: min(380px, calc(100vw - 20px));
+    padding: 10px 13px;
+    border-radius: 8px;
+    border: 1px solid var(--border-subtle, rgba(100, 116, 139, 0.25));
+    background: var(--bg-surface-elevated, #ffffff);
+    color: var(--text-primary, #1e293b);
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.2), 0 2px 6px rgba(15, 23, 42, 0.08);
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 1.65;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    pointer-events: auto;
+    animation: uiHintFadeIn 0.12s ease-out;
+}
+.ui-hint-bubble[hidden] { display: none !important; }
+.ui-hint-bubble.ui-hint-plain { white-space: pre-line; }
+.ui-hint-bubble strong { color: var(--text-primary); font-weight: 600; }
+.ui-hint-bubble code {
+    font-family: Consolas, 'Courier New', monospace;
+    font-size: 11px;
+    background: rgba(100, 116, 139, 0.12);
+    padding: 1px 4px;
+    border-radius: 4px;
+    overflow-wrap: anywhere;
+}
+.ui-hint-divider {
+    border-top: 1px solid var(--border-subtle, rgba(100, 116, 139, 0.2));
+    margin: 7px 0;
+}
+
+@keyframes uiHintFadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+/* WeChat commands collapsible reference */
+.wxb-cmds-details {
+    margin: 10px 0 4px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    background: var(--bg-surface-elevated);
+}
+.wxb-cmds-details > summary {
+    cursor: pointer;
+    padding: 9px 12px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    user-select: none;
+}
+.wxb-cmds-details > summary::-webkit-details-marker { display: none; }
+.wxb-cmds-details > summary::after {
+    content: '›';
+    font-size: 16px;
+    color: var(--text-muted);
+    transition: transform 0.15s ease;
+}
+.wxb-cmds-details[open] > summary::after { transform: rotate(90deg); }
+.wxb-cmds-details > .wxb-cmds { margin: 0; padding: 0 12px 10px 28px; }
+
+/* Agency roles footer note icon inline in status bar */
+.agency-count-line .ui-hint-trigger { margin-left: 2px; }

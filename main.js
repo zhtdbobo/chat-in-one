@@ -9,14 +9,22 @@ const { initAutoUpdater } = require('./src/js/main/updater');
 const { setupIpcHandlers } = require('./src/js/main/ipc');
 const { cleanupMcpClients } = require('./src/js/main/stream');
 
-// Software renamed chat-in-one -> LightPilot: pin userData to the legacy folder so
-// Electron does NOT default to %APPDATA%\LightPilot when productName changes.
-// Existing chats, encrypted keys, skills and run records stay in place (zero data migration).
+// Pin app name & userData to LightPilot. On first launch after upgrade from an
+// older build that still used the legacy data folder, atomically move all state
+// (config.json with encrypted keys, agent-runs, wechat-bot state, Local Storage,
+// updater .updaterId, skills) into %APPDATA%\LightPilot before initStore().
 try {
     app.setName('LightPilot');
-    const legacyUserData = path.join(app.getPath('appData'), 'chat-in-one');
-    if (!fs.existsSync(legacyUserData)) fs.mkdirSync(legacyUserData, { recursive: true });
-    app.setPath('userData', legacyUserData);
+    const { migrateLegacyUserData, cleanupLegacyUpdaterCache } = require('./src/js/main/migrateUserData');
+    const migrated = migrateLegacyUserData({ appDataDir: app.getPath('appData') });
+    if (migrated.userDataDir) app.setPath('userData', migrated.userDataDir);
+    setTimeout(() => {
+        try {
+            const localDir = process.env.LOCALAPPDATA || path.resolve(app.getPath('appData'), '..', 'Local');
+            cleanupLegacyUpdaterCache(localDir);
+        } catch (_) {}
+    }, 5000);
+
 } catch (_) { /* minimal test mocks may omit setName/setPath; use default userData */ }
 
 // Work around Windows cache permission issues (0x5).

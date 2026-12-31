@@ -204,18 +204,19 @@ function isDirectory(target) {
 }
 
 // Resolve and create the default workspace directory. Only a non-packaged
-// build may override it through CHAT_IN_ONE_DEFAULT_WORKSPACE_DIR (tests/dev).
+// build may override it through LIGHTPILOT_DEFAULT_WORKSPACE_DIR (or legacy env).
 function resolveDefaultWorkspacePath() {
     const candidates = [];
     try {
-        if (!(electronApp && electronApp.isPackaged === true) && process.env.CHAT_IN_ONE_DEFAULT_WORKSPACE_DIR) {
-            candidates.push({ path: path.resolve(process.env.CHAT_IN_ONE_DEFAULT_WORKSPACE_DIR), base: 'env' });
+        const envDir = process.env.LIGHTPILOT_DEFAULT_WORKSPACE_DIR || process.env.CHAT_IN_ONE_DEFAULT_WORKSPACE_DIR;
+        if (!(electronApp && electronApp.isPackaged === true) && envDir) {
+            candidates.push({ path: path.resolve(envDir), base: 'env' });
         }
     } catch (_) { /* ignore */ }
     try {
         const documents = electronApp?.getPath?.('documents');
         if (typeof documents === 'string' && documents) {
-            candidates.push({ path: path.join(documents, 'chat-in-one', 'workspace'), base: 'documents' });
+            candidates.push({ path: path.join(documents, 'LightPilot', 'workspace'), base: 'documents' });
         }
     } catch (_) { /* ignore */ }
     try {
@@ -245,6 +246,28 @@ function ensureDefaultWorkspace() {
         const stored = Array.isArray(store.get('agentWorkspaces')) ? store.get('agentWorkspaces') : [];
         const existingDefault = stored.find(item => item && item.id === DEFAULT_WORKSPACE_ID);
         if (existingDefault) {
+            // Seamless relocation: if the default workspace still points at the
+            // legacy <Documents>/<legacy-brand>/workspace folder, move it to
+            // <Documents>/LightPilot/workspace so branding is consistent.
+            try {
+                const documents = electronApp?.getPath?.('documents');
+                if (typeof documents === 'string' && documents && isDirectory(existingDefault.path)) {
+                    const legacyDir = path.join(documents, 'chat-in-one', 'workspace');
+                    const newDir = path.join(documents, 'LightPilot', 'workspace');
+                    if (normalizeForCompare(existingDefault.path) === normalizeForCompare(legacyDir)
+                        && normalizeForCompare(legacyDir) !== normalizeForCompare(newDir)) {
+                        const targetReady = !fs.existsSync(newDir)
+                            || (isDirectory(newDir) && fs.readdirSync(newDir).length === 0);
+                        if (targetReady) {
+                            fs.mkdirSync(path.dirname(newDir), { recursive: true });
+                            if (fs.existsSync(newDir)) fs.rmdirSync(newDir);
+                            fs.renameSync(existingDefault.path, newDir);
+                            existingDefault.path = fs.realpathSync.native(newDir);
+                            store.set('agentWorkspaces', stored);
+                        }
+                    }
+                }
+            } catch (_) { /* if move fails (locked file), keep existing valid path */ }
             if (isDirectory(existingDefault.path)) {
                 return {
                     ok: true, workspace: { ...existingDefault }, workspaces: listWorkspaces(),

@@ -560,12 +560,12 @@ function setupEvents() {
     // Delegation for Dynamically Created Buttons in Code Blocks
     if (messageContainer) {
         messageContainer.addEventListener('click', (e) => {
-            if (e.__chatInOneCodeActionHandled) return;
+            if (e.__lightPilotCodeActionHandled) return;
 
             // Handle Preview button
             const previewBtn = e.target.closest('.code-preview-btn');
             if (previewBtn) {
-                e.__chatInOneCodeActionHandled = true;
+                e.__lightPilotCodeActionHandled = true;
                 const codeEl = getCodeElementFromActionButton(previewBtn);
                 if (!codeEl) return;
                 const codeText = codeEl?.dataset?.rawB64 ? decodeBase64Utf8(codeEl.dataset.rawB64) : (codeEl?.innerText || '');
@@ -579,7 +579,7 @@ function setupEvents() {
             // Handle Copy button
             const copyBtn = e.target.closest('.code-copy-btn');
             if (copyBtn) {
-                e.__chatInOneCodeActionHandled = true;
+                e.__lightPilotCodeActionHandled = true;
                 const codeEl = getCodeElementFromActionButton(copyBtn);
                 if (!codeEl) return;
                 const codeText = codeEl?.dataset?.rawB64 ? decodeBase64Utf8(codeEl.dataset.rawB64) : (codeEl?.innerText || '');

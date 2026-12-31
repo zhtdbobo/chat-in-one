@@ -118,7 +118,7 @@ function deriveTempSid(tempDir) {
 }
 
 function createTempRootPath() {
-    return path.join(os.tmpdir(), 'chat-in-one-sbx-' + crypto.randomBytes(8).toString('hex'));
+    return path.join(os.tmpdir(), 'lightpilot-sbx-' + crypto.randomBytes(8).toString('hex'));
 }
 
 // Resolve and validate a sandbox policy. Pure with respect to the filesystem

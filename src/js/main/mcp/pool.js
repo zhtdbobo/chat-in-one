@@ -268,7 +268,7 @@ async function connectEntry(entry, options = {}) {
             entry.connectPromise = null;
             return { ok: false, ...entry.error, entry };
         }
-        const client = new Client({ name: 'chat-in-one-client', version: '1.0.0' }, {
+        const client = new Client({ name: 'lightpilot-client', version: '1.0.0' }, {
             capabilities: {},
             onclose: () => handleClientClose(entry, client),
             onerror: () => { /* connection errors surface through call/list failures */ }

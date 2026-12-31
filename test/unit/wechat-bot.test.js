@@ -649,6 +649,40 @@ describe('WechatBotManager runtime', () => {
         expect(await cmd('/unknown-cmd')).toContain('未知指令');
     });
 
+    test('slash menu & prefix lookup: bare / shows menu, /mo and /st show matching commands, /y friendly hint', async () => {
+        await pairDirectly('owner-1');
+        const cmd = async (text) => { client.sent.length = 0; await manager.handleOwnerText(text, 'CTX'); return client.sent.map(s => s.text).join('\n'); };
+
+        const menu = await cmd('/');
+        expect(menu).toContain('微信遥控指令菜单');
+        expect(menu).toContain('/model');
+        expect(menu).toContain('/send');
+        expect(menu).not.toContain('未知指令');
+        expect(menu.length).toBeLessThan(1800); // fits single WeChat message without chunking
+        expect(client.sent.length).toBe(1);
+
+        expect(await cmd('/mo')).toContain('/model');
+        expect(await cmd('/mo')).toContain('匹配的指令');
+        expect(await cmd('/mo')).not.toContain('未知指令');
+
+        const st = await cmd('/st');
+        expect(st).toContain('/status');
+        expect(st).toContain('/stop');
+
+        expect(await cmd('/termst')).toContain('/termstop');
+        expect(await cmd('/y')).toContain('当前没有等待你审批的请求');
+        expect(await cmd('/unknown-cmd')).toContain('未知指令');
+        expect(await cmd('/unknown-cmd')).toContain('发 / 查看指令菜单');
+        expect(await cmd('/help')).toContain('快捷查指令');
+        // Exact commands still dispatch to real handlers, not search
+        expect(await cmd('/status')).toContain('微信连接');
+
+        const pure = require('../../src/js/main/wechat/slashHelp');
+        expect(pure.resolveSlashHelp('hello')).toBeNull();
+        expect(pure.resolveSlashHelp('/ctx')).toBeNull(); // exact alias handled by switch
+        expect(pure.resolveSlashHelp('/ 模')).toBeNull(); // non-ascii query after space falls back gracefully
+    });
+
     test('approval flow: pushes prompt to WeChat, y allows once, n with reason denies, stale approval handled', async () => {
         manager.shutdownSync();
         buildManager({

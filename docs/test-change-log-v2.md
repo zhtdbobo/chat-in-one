@@ -846,3 +846,15 @@ v2.1 结项：**27 套件 / 308 项**、test:electron 60、test:agent main 48+3�
 - 新增真实 Electron E2E：`test/electron/skills-and-mcp-import-smoke.cjs`（npm script `test:skills-mcp-import`），连同 `local-attachments-smoke.cjs` 与 7 个既有 E2E 共 9 个全部通过。
 
 - 补充验证：克隆 run 完整记录与 `completed` 状态、归属新 chatId、跨所有者克隆拒绝、`buildAgentHistory` 重放工具 transcript 零 `run_ref_` 警告；真实 Electron E2E 验证分叉后界面渲染出 `.agent-steps-block` 执行过程块。
+
+## 24. 说明文字感叹号悬浮精简（v2.6.16 发布后本地候选，未推送）
+
+- 新增通用悬浮说明组件 `src/js/uiHints.js` + `src/assets/css/ui-hints.css`：标题/标签旁的圆圈感叹号 `.ui-hint-trigger`（`data-hint` 纯文本或 `data-hint-source="id1,id2"` 引用隐藏原文节点以保留 `<code>` 排版与动态 textContent）；单例 fixed 浮层 `#ui-hint-tooltip` 挂在 body 上（z-index 300000，不被设置滚动容器裁切），支持真实鼠标悬浮、键盘聚焦、点击固定（`preventDefault`+`stopPropagation` 防止触发 label 复选框/表单提交/`<summary>` 折叠）、Esc 捕获阶段关闭、点击外部关闭、视口边缘自动翻转与滚动跟随。
+- 精简范围：常规（沙箱策略/思考过程/最大步数/重试次数）、子智能体（概览、默认开关、并发/累计/深度/步数/工具上限、token 预算）、技能（SKILL.md 介绍、开关说明、技能发现目录长路径 `#skills-roots` 收进刷新按钮旁 `!`）、MCP（概览、JSON 导入 196 字说明、serverName/env/URL/headers/凭据/启用长括号标签）、外部引擎（概览与只读限制）、微信连接（简介与安全说明、工作区说明，手机指令列表折叠为默认收起的 `<details class="wxb-cmds-details">`）、已归档对话页说明、专家角色页脚来源说明。保留动态状态提示与审批安全确认原文。
+- 测试兼容：`#agent-subagents-hint`（含「默认关闭」与 `aria-describedby`）、`#agent-subagents-token-note`（含「父剩余」）、`#skills-roots`（含「发现位置：」）改为 `hidden` 源节点，`textContent` 与无障碍引用不变；`#skills-global-off-note.hidden` 切换逻辑不变。新增单测 `test/unit/ui-hints.test.js` 与 Electron E2E `test/electron/ui-hints-smoke.cjs`（npm script `test:ui-hints`，`webContents.sendInputEvent` 真实鼠标坐标 hover/click/Escape 验证）。全量 Jest 107 套件 1247 项通过，7 个相关 E2E 通过。
+
+## 25. 运行中切换权限实时生效（本地候选，未推送）
+
+- 问题：任务执行过程中用户把权限从「工作区内修改（standard）」切到「完全权限（full-auto）」后仍弹确认。原因是 `loop.js` 的 `getEffectivePermissionMode()` 每次把主进程实时档位与运行启动快照 `permissionSnapshotMode` 取 `stricterPermissionMode`（更严格者），导致调高被启动快照压回 standard（调低有效、调高无效）；切档 IPC 虽实时写入主进程内存并调用 `notePermissionModeChange` 写审计记录，却未改变快照。
+- 修复（`src/js/main/agent/loop.js`）：记录运行启动时主进程档位 `initialMainPermissionMode = permissionSnapshot.mode`；工具执行前若主进程实时档位已不同于启动时主进程档位（说明用户本轮内经可信 `set-agent-permission-mode` IPC 切过档），直接采用实时档位（调高、调低均立即生效；跨工作区不匹配仍在 `getEffectiveAuthoritativeState` 内降级 standard）；若主进程状态未变，保持 `permissionSnapshotMode` 以保留载荷 `readonly` 收紧和 PB-B1 防伪造上限。单次无沙箱提权 `sandbox_permissions:"danger-full-access"`、MCP 工具与 `subagent` 等非内置白名单 ask 工具在 full-auto 下仍按既定规则要求确认（安全设计未改）。
+- 测试：新增 `test/unit/midrun-permission-switch.test.js`（3 项：中途 standard→full-auto 后续写文件免审批、中途 full-auto→readonly 后续写文件拒绝、完全权限下提权申请仍弹确认且拒绝后不执行）。全量 Jest 108 套件 1250 项全部通过；本机已重新打包安装并核验安装包内 `loop.js` 含修复代码。
