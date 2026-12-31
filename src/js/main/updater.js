@@ -17,6 +17,8 @@ const currentUpdateState = {
 };
 const releaseNotesCache = new Map();
 const releaseNotesInFlight = new Map();
+let lastNotesFailAt = 0;
+let downloadStarted = false;
 
 // Both feeds use `generic` (latest.yml only, no GitHub API / atom feed round-trips).
 // Proxy mirror is primary so users without a proxy get fast checks by default.
@@ -87,12 +89,19 @@ async function fetchReleaseNotes(version, fetchImpl, timeoutMs = 6000) {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         try {
-            const res = await fetchImpl(url, { signal: controller.signal, redirect: 'follow', headers: { Accept: 'application/vnd.github+json' } });
+            const res = await fetchImpl(url, {
+                signal: controller.signal, redirect: 'follow',
+                headers: { 'User-Agent': 'LightPilot-Updater', Accept: 'application/vnd.github+json' }
+            });
             if (!res || !res.ok) continue;
             const data = await res.json();
             const body = data && typeof data.body === 'string' ? data.body.trim() : '';
-            releaseNotesCache.set(cleanVer, body || '');
-            return body || '';
+            // Only cache non-empty bodies: caching '' made one transient bad
+            // response permanently suppress notes for the whole app lifetime.
+            if (body) {
+                releaseNotesCache.set(cleanVer, body);
+                return body;
+            }
         } catch (_) { /* try next url */ } finally {
             clearTimeout(timer);
         }
@@ -112,11 +121,15 @@ function ensureReleaseNotes(version) {
         return;
     }
     if (releaseNotesInFlight.has(cleanVer) || typeof globalThis.fetch !== 'function') return;
+    if (lastNotesFailAt && Date.now() - lastNotesFailAt < 3000) return;
     const promise = fetchReleaseNotes(cleanVer, (url, init) => globalThis.fetch(url, init))
         .then(notes => {
             if (notes && currentUpdateState.version === cleanVer) {
                 currentUpdateState.releaseNotes = notes;
+                lastNotesFailAt = 0;
                 sendUpdateStatus({ type: 'release-notes', version: cleanVer, releaseNotes: notes });
+            } else if (!notes) {
+                lastNotesFailAt = Date.now();
             }
             return notes;
         })
@@ -162,7 +175,8 @@ function recordStatusInCache(payload) {
             currentUpdateState.message = '';
             break;
         case 'error':
-            if (currentUpdateState.phase !== 'downloaded' && currentUpdateState.phase !== 'progress') currentUpdateState.phase = 'error';
+            if (currentUpdateState.phase !== 'downloaded') currentUpdateState.phase = 'error';
+            downloadStarted = false;
             currentUpdateState.message = payload.message || '检查更新失败';
             break;
         case 'release-notes': {
@@ -192,6 +206,13 @@ function sendUpdateStatus(payload) {
 }
 
 function getUpdateState() {
+    // Kick off (or retry after cooldown) notes fetch when an update exists but
+    // notes are still missing, so reopening the modal also retries.
+    if (!currentUpdateState.releaseNotes
+        && (currentUpdateState.phase === 'available' || currentUpdateState.phase === 'progress')
+        && currentUpdateState.version) {
+        ensureReleaseNotes(currentUpdateState.version);
+    }
     return { ...currentUpdateState, currentVersion: safeAppVersion() };
 }
 
@@ -209,8 +230,10 @@ function initAutoUpdater() {
     try {
         const { autoUpdater: updater } = require('electron-updater');
         autoUpdater = updater;
-        autoUpdater.autoDownload = true;
-        autoUpdater.autoInstallOnAppQuit = true;
+        // User must explicitly confirm download in the update modal; never auto-download.
+        autoUpdater.autoDownload = false;
+        // Install only via the explicit "重启并安装更新" button, never on normal quit.
+        autoUpdater.autoInstallOnAppQuit = false;
         setUpdateFeed(autoUpdater, 'proxy');
 
         autoUpdater.on('checking-for-update', () => {
@@ -411,9 +434,28 @@ function installUpdate() {
     });
 }
 
+// Explicit user-confirmed download only (called from the update modal button).
+function downloadUpdate() {
+    if (!autoUpdater || typeof autoUpdater.downloadUpdate !== 'function') return { ok: false, reason: 'unavailable' };
+    if (currentUpdateState.phase === 'downloaded') return { ok: true, alreadyDownloaded: true };
+    if (downloadStarted || currentUpdateState.phase === 'progress') return { ok: true, alreadyDownloading: true };
+    downloadStarted = true;
+    try {
+        Promise.resolve(autoUpdater.downloadUpdate()).catch(err => {
+            downloadStarted = false;
+            sendUpdateStatus({ type: 'error', message: '下载更新失败：' + (err && err.message ? err.message : String(err)) });
+        });
+        return { ok: true };
+    } catch (error) {
+        downloadStarted = false;
+        return { ok: false, reason: error && error.message ? error.message : String(error) };
+    }
+}
+
 module.exports = {
     initAutoUpdater,
     checkForUpdates,
+    downloadUpdate,
     installUpdate,
     getUpdateState,
     normalizeReleaseNotes,
@@ -424,5 +466,8 @@ module.exports = {
     fetchLatestVersionFromFeed,
     isNewerVersion,
     setUpdateFeed,
-    UPDATE_FEEDS
+    UPDATE_FEEDS,
+    __test: {
+        setAutoUpdater(u) { autoUpdater = u; downloadStarted = false; }
+    }
 };

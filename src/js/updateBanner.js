@@ -101,7 +101,13 @@
         const link = modal.querySelector('.update-github-link');
 
         if (titleEl) titleEl.textContent = (uState.phase === 'downloaded' ? '新版本已就绪 ' : '发现新版本 ') + formatVer(uState.version);
-        if (curEl) curEl.textContent = '当前版本 ' + (uState.currentVersion ? formatVer(uState.currentVersion) : '--') + '  ·  ' + (uState.phase === 'downloaded' ? '已下载完成' : (uState.phase === 'progress' ? '正在后台下载更新包' : '更新包准备中'));
+        if (curEl) {
+            const curVer = uState.currentVersion ? formatVer(uState.currentVersion) : '--';
+            const sub = uState.phase === 'downloaded' ? '更新包已下载完成'
+                : (uState.phase === 'progress' ? '正在下载更新包'
+                    : (uState.phase === 'error' ? (uState.message || '操作失败，请重试') : '尚未下载（点击确认后才开始下载）'));
+            curEl.textContent = '当前版本 ' + curVer + '  ·  ' + sub;
+        }
         if (notesEl && notesEl.dataset.notesRendered !== uState.releaseNotes) {
             notesEl.dataset.notesRendered = uState.releaseNotes || '__loading__';
             renderNotesBody(notesEl);
@@ -109,30 +115,30 @@
         if (link && uState.version) {
             link.setAttribute('href', 'https://github.com/zhtdbobo/LightPilot/releases/tag/v' + String(uState.version).replace(/^v/i, ''));
         }
-        if (progWrap) progWrap.hidden = uState.phase === 'downloaded';
+        if (progWrap) progWrap.hidden = !(uState.phase === 'progress' || uState.phase === 'downloaded');
         if (progBar) progBar.style.width = Math.max(0, Math.min(100, uState.percent || 0)) + '%';
         if (progText) {
             progText.textContent = uState.phase === 'downloaded'
-                ? '✓ 更新包已下载完成，点击右下角按钮重启安装（关闭应用退出时也会自动安装）'
-                : ('下载进度：' + Math.round(uState.percent || 0) + '%（在后台下载，关闭此窗口不会中断）');
+                ? '✓ 更新包已下载完成，点击右下角「重启并安装更新」进行安装'
+                : ('下载进度：' + Math.round(uState.percent || 0) + '%（点「稍后」可在后台继续下载）');
         }
         if (primary) {
             if (uState.phase === 'downloaded') {
                 primary.disabled = false;
                 primary.textContent = '重启并安装更新';
                 primary.dataset.action = 'install';
-            } else if (uState.phase === 'progress' || uState.percent > 0) {
+            } else if (uState.phase === 'progress') {
                 primary.disabled = true;
                 primary.textContent = '下载中 ' + Math.round(uState.percent || 0) + '%';
                 primary.dataset.action = 'wait';
             } else if (uState.phase === 'error') {
                 primary.disabled = false;
-                primary.textContent = '重新检查更新';
-                primary.dataset.action = 'check';
+                primary.textContent = uState.version ? '重试下载更新' : '重新检查更新';
+                primary.dataset.action = uState.version ? 'download' : 'check';
             } else {
                 primary.disabled = false;
-                primary.textContent = '立即下载更新';
-                primary.dataset.action = 'check';
+                primary.textContent = '确认下载更新';
+                primary.dataset.action = 'download';
             }
         }
     }
@@ -182,9 +188,20 @@
                 btn.disabled = true;
                 btn.textContent = '正在重启…';
                 try { window.api.installUpdate(); } catch (_) { btn.disabled = false; }
+            } else if (action === 'download') {
+                if (!window.api || typeof window.api.downloadUpdate !== 'function') return;
+                btn.disabled = true;
+                btn.textContent = '正在启动下载…';
+                Promise.resolve(window.api.downloadUpdate()).then(res => {
+                    if (res && res.ok === false) {
+                        btn.disabled = false;
+                        btn.textContent = '重试下载更新';
+                        btn.dataset.action = 'download';
+                    }
+                }).catch(() => { btn.disabled = false; btn.textContent = '重试下载更新'; btn.dataset.action = 'download'; });
             } else if (action === 'check' && window.api && typeof window.api.checkForUpdates === 'function') {
                 btn.disabled = true;
-                btn.textContent = '正在检查并准备下载…';
+                btn.textContent = '正在检查更新…';
                 window.api.checkForUpdates().then(res => {
                     if (res && res.ok === false) {
                         btn.disabled = false;
@@ -205,6 +222,10 @@
         void origClose;
         (document.body || document.documentElement).appendChild(backdrop);
         syncModal();
+        // Refresh from main cache on open (also retries fetching release notes if missing)
+        if (typeof window !== 'undefined' && window.api && typeof window.api.getUpdateState === 'function') {
+            Promise.resolve(window.api.getUpdateState()).then(s => { if (s) applySnapshot(s); }).catch(() => {});
+        }
         const later = backdrop.querySelector('.update-later-btn');
         if (later) later.focus();
         return backdrop;

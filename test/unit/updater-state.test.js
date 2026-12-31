@@ -64,4 +64,34 @@ describe('updater state cache & broadcasts', () => {
         expect(again).toBe('Official body');
         expect(fakeFetch).toHaveBeenCalledTimes(2);
     });
+
+    test('fetchReleaseNotes sends User-Agent and never caches empty body (retries later)', async () => {
+        const { fetchReleaseNotes } = require('../../src/js/main/updater');
+        let bodies = ['', ''];
+        const fakeFetch = jest.fn(async (url, init) => {
+            expect(init.headers['User-Agent']).toBe('LightPilot-Updater');
+            const b = bodies.shift() || '';
+            return { ok: true, json: async () => ({ body: b }) };
+        });
+        const first = await fetchReleaseNotes('8.8.10', fakeFetch, 1000);
+        expect(first).toBe(''); // proxy '' -> official '' (2 calls), NOT cached
+        expect(fakeFetch).toHaveBeenCalledTimes(2);
+        bodies.push('Later body');
+        const second = await fetchReleaseNotes('8.8.10', fakeFetch, 1000);
+        expect(second).toBe('Later body'); // re-fetched because '' was not cached
+        expect(fakeFetch).toHaveBeenCalledTimes(3);
+    });
+
+    test('downloadUpdate never starts on available status; explicit call starts once (dedupes)', () => {
+        const u = require('../../src/js/main/updater');
+        const fakeAuto = { downloadUpdate: jest.fn(() => new Promise(() => {})) };
+        u.__test.setAutoUpdater(fakeAuto);
+        u.sendUpdateStatus({ type: 'not-available' });
+        u.sendUpdateStatus({ type: 'available', version: '7.7.7' });
+        expect(fakeAuto.downloadUpdate).not.toHaveBeenCalled();
+        expect(u.downloadUpdate()).toEqual({ ok: true });
+        expect(u.downloadUpdate()).toMatchObject({ ok: true, alreadyDownloading: true });
+        expect(fakeAuto.downloadUpdate).toHaveBeenCalledTimes(1);
+        u.__test.setAutoUpdater(null);
+    });
 });

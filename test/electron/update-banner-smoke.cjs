@@ -71,7 +71,20 @@ async function main() {
         assert.equal(modalCheck.exists, true);
         assert.ok(modalCheck.heading.includes('9.9.9'));
         assert.ok(modalCheck.notesText.includes('新增自动化测试功能甲') && modalCheck.notesText.includes('修复已知问题乙'), 'notes rendered: ' + modalCheck.notesText);
-        assert.equal(modalCheck.hasProgress, true);
+        assert.equal(modalCheck.hasProgress, false, 'progress bar hidden before user confirms download');
+        assert.equal(modalCheck.primaryText, '确认下载更新');
+
+        // Confirm-before-download flow: clicking 确认下载更新 calls downloadUpdate once, then progress 45%
+        let fakeDownloadCalls = 0;
+        updater.__test.setAutoUpdater({
+            downloadUpdate: async () => {
+                fakeDownloadCalls++;
+                updater.sendUpdateStatus({ type: 'progress', percent: 3 });
+            }
+        });
+        await exec(`document.querySelector('#update-content-modal .update-primary-btn').click()`);
+        await new Promise(r => setTimeout(r, 300));
+        assert.equal(fakeDownloadCalls, 1, 'download started ONLY after user clicked 确认下载更新');
 
         // Progress event updates modal progress bar & primary disabled
         updater.sendUpdateStatus({ type: 'progress', percent: 45 });
@@ -104,7 +117,8 @@ async function main() {
         })()`);
         assert.deepEqual(closed, { modalGone: true, bannerStillVisible: true });
 
-        console.log(JSON.stringify({ ok: true, updateBannerAndModal: true }));
+        updater.__test.setAutoUpdater(null);
+        console.log(JSON.stringify({ ok: true, updateBannerAndModal: true, confirmBeforeDownload: true }));
         win.destroy();
         try { fs.rmSync(baseDir, { recursive: true, force: true }); } catch (_) {}
         app.exit(0);

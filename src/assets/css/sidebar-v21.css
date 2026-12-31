@@ -292,6 +292,9 @@
     max-height: 44vh;
     min-height: 96px;
     overflow-y: auto;
+    overflow-x: hidden;
+    overflow-wrap: anywhere;
+    word-break: break-word;
     background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
     border-radius: 8px;
@@ -299,6 +302,10 @@
     font-size: 12.5px;
     line-height: 1.65;
 }
+.update-notes-body pre { white-space: pre-wrap; word-break: break-word; max-width: 100%; overflow-x: hidden; }
+.update-notes-body code { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.update-notes-body table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
+.update-notes-body img { max-width: 100%; }
 .update-notes-body p:last-child { margin-bottom: 0; }
 .update-progress-wrap { margin-top: 14px; }
 .update-progress-track { height: 6px; border-radius: 999px; background: var(--agent-neutral-bg, rgba(100, 116, 139, 0.15)); overflow: hidden; }

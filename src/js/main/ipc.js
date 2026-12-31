@@ -269,6 +269,13 @@ function setupIpcHandlers() {
         } catch (e) { return { ok: false, error: e?.message || 'clipboard_failed' }; }
     });
     handleTrusted('check-for-updates', checkForUpdates);
+    handleTrusted('download-update', () => {
+        try {
+            const u = require('./updater');
+            if (u && typeof u.downloadUpdate === 'function') return u.downloadUpdate();
+        } catch (e) { return { ok: false, reason: e?.message || 'download_failed' }; }
+        return { ok: false, reason: 'unavailable' };
+    });
     handleTrusted('get-update-state', () => {
         try {
             const u = require('./updater');

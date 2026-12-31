@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('api', {
     resolveLocalPathInfo: (paths) => ipcRenderer.invoke('resolve-local-path-info', { paths: Array.isArray(paths) ? paths : [] }),
     stageLocalPathAttachments: (payload) => ipcRenderer.invoke('stage-local-path-attachments', payload || {}),
     checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
+    downloadUpdate: () => ipcRenderer.invoke('download-update'),
     getUpdateState: () => ipcRenderer.invoke('get-update-state'),
     writeClipboardText: (text) => ipcRenderer.invoke('write-clipboard-text', text),
     installUpdate: () => ipcRenderer.invoke('install-update'),
