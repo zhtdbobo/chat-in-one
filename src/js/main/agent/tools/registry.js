@@ -10,6 +10,7 @@
 const { createListDirTool, createReadFileTool, createWriteFileTool, createEditFileTool } = require('./filesystem');
 const { createGrepTool } = require('./search');
 const { createFetchTool } = require('./web');
+const { createWebBrowserTool } = require('./webBrowser');
 const { createCommandTool } = require('./shell');
 const { createTodoWriteTool } = require('./plan');
 const { createReadSpillTool } = require('./spill');
@@ -99,6 +100,7 @@ function createToolRegistry(options = {}) {
         createEditFileTool(),
         createGrepTool(),
         createFetchTool(),
+        createWebBrowserTool(),
         createCommandTool(),
         createTodoWriteTool(),
         createReadSpillTool(),

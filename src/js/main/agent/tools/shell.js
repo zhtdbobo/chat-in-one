@@ -432,7 +432,14 @@ async function executeCommand(args, ctx, prepared, execOptions = {}) {
             });
         }
     } catch (error) {
-        if (error?.name === 'AbortError' || signal?.aborted) throw abortError();
+        // Keep abort result shape identical to post-spawn cancellation (never reject with bare AbortError)
+        if (error?.name === 'AbortError' || signal?.aborted) {
+            return {
+                ok: false, exitCode: null, stdout: '', stderr: '', timedOut: false, cancelled: true, truncated: false,
+                durationMs: Date.now() - startedAt,
+                error: { code: 'cancelled', message: '命令已取消' }
+            };
+        }
         return {
             ok: false, exitCode: null, stdout: '', stderr: '', timedOut: false, cancelled: false,
             truncated: false, durationMs: Date.now() - startedAt,

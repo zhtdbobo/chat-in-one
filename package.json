@@ -1,6 +1,6 @@
 {
   "name": "lightpilot",
-  "version": "2.6.19",
+  "version": "2.6.20",
   "description": "LightPilot — 轻量本地优先的桌面 AI Agent 工作台：多模型接入、工作区工具执行、权限审批、子智能体协作、专家角色与 MCP 扩展",
   "main": "main.js",
   "scripts": {
@@ -37,7 +37,8 @@
     "test:session-ref": "electron test/electron/session-ref-smoke.cjs",
     "test:sidebar-search": "electron test/electron/sidebar-search-smoke.cjs",
     "test:update-banner": "electron test/electron/update-banner-smoke.cjs",
-    "test:ui-hints": "electron test/electron/ui-hints-smoke.cjs"
+    "test:ui-hints": "electron test/electron/ui-hints-smoke.cjs",
+    "test:web-browse": "electron test/electron/web-browser-smoke.cjs"
   },
   "keywords": [
     "ai-agent",

@@ -148,7 +148,7 @@ test('multi-step loop pairs every tool_call_id, executes serially and streams th
         expect(body).not.toHaveProperty('stream_options');
         for (const key of ['max_tokens', 'max_completion_tokens', 'max_output_tokens']) expect(body).not.toHaveProperty(key);
         expect(Array.isArray(body.tools)).toBe(true);
-        expect(body.tools.map(tool => tool.function.name).sort()).toEqual(['edit_file', 'fetch_url', 'grep', 'list_dir', 'read_file', 'run_command', 'todo_write', 'write_file']);
+        expect(body.tools.map(tool => tool.function.name).sort()).toEqual(['edit_file', 'fetch_url', 'grep', 'list_dir', 'read_file', 'run_command', 'todo_write', 'web_browse', 'write_file']);
         expect(body.tool_choice).toBe('auto');
         expect(body.model).toBe('agent-model');
     }
