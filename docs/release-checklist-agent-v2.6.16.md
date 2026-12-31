@@ -11,6 +11,6 @@
 4. [x] 发布说明不含第三方工具品牌字样（README 与发布说明均无禁用字样）。
 5. [x] 全量 Jest（106 套件 / 1240 项）与 15 个 Electron E2E 套件全部通过。
 6. [x] `npm run dist` 打包并核对 `latest.yml`（`version: 2.6.16`）与 SHA512、SHA256。
-7. [ ] 推送 `master` 与 tag `v2.6.16`，创建正式 Release（非 Draft）并上传三件产物设为 latest。
-8. [ ] 官方与 `gh-proxy.com` `latest.yml` 均返回 `2.6.16` 且 tag 同步 Gitee 成功（Gitee 同步 Action conclusion=success）。
+7. [x] 推送 `master` 与 tag `v2.6.16`，创建正式 Release（非 Draft）并上传三件产物设为 latest。
+8. [x] 官方与 `gh-proxy.com` `latest.yml` 均返回 `2.6.16` 且 tag 同步 Gitee 成功（Gitee 同步 Action conclusion=success）。
 9. [x] 本机安装最终发布的 `v2.6.16` 并核对版本、`app.asar` 内容后重新启动运行。
