@@ -6,6 +6,31 @@ let checkingWithFallback = false;
 let suppressUpdaterEvents = false;
 let inFlightPublicCheck = null;
 let startupCheckTimer = null;
+let lastDownloadProgressAt = 0;
+let downloadWatchdogTimer = null;
+const DOWNLOAD_STALL_TIMEOUT_MS = 90000;
+
+function startDownloadWatchdog() {
+    lastDownloadProgressAt = Date.now();
+    if (downloadWatchdogTimer) clearInterval(downloadWatchdogTimer);
+    downloadWatchdogTimer = setInterval(() => {
+        if (!downloadStarted || currentUpdateState.phase !== 'progress') {
+            if (downloadWatchdogTimer) clearInterval(downloadWatchdogTimer);
+            downloadWatchdogTimer = null;
+            return;
+        }
+        if (Date.now() - lastDownloadProgressAt > DOWNLOAD_STALL_TIMEOUT_MS) {
+            downloadStarted = false;
+            clearInterval(downloadWatchdogTimer);
+            downloadWatchdogTimer = null;
+            sendUpdateStatus({
+                type: 'error',
+                message: '下载长时间无进度（超过 90 秒无数据），请点击「重试下载更新」重试或切换网络/代理后重试。'
+            });
+        }
+    }, 15000);
+    if (downloadWatchdogTimer && typeof downloadWatchdogTimer.unref === 'function') downloadWatchdogTimer.unref();
+}
 
 const currentUpdateState = {
     phase: 'idle', // idle | checking | available | progress | downloaded | not-available | error
@@ -165,12 +190,14 @@ function recordStatusInCache(payload) {
             break;
         case 'downloaded':
             currentUpdateState.phase = 'downloaded';
+            downloadStarted = false;
             if (payload.version) currentUpdateState.version = String(payload.version).replace(/^v/i, '');
             currentUpdateState.percent = 100;
             ensureReleaseNotes(currentUpdateState.version);
             break;
         case 'not-available':
             currentUpdateState.phase = 'not-available';
+            downloadStarted = false;
             currentUpdateState.percent = 0;
             currentUpdateState.message = '';
             break;
@@ -257,6 +284,7 @@ function initAutoUpdater() {
         });
         autoUpdater.on('download-progress', (progress) => {
             if (suppressUpdaterEvents) return;
+            lastDownloadProgressAt = Date.now();
             sendUpdateStatus({ type: 'progress', percent: progress.percent });
         });
         autoUpdater.on('error', (error) => {
@@ -367,6 +395,9 @@ async function runUpdateCheckWithFallback(updater, optionsOrSources = {}, maybeO
 
     suppressUpdaterEvents = false;
     for (const source of sources) {
+        // Each source attempt must receive its own updater events; a prior source's
+        // timeout must never silence events for the fallback source or later download.
+        suppressUpdaterEvents = false;
         try {
             if (usePreflight) {
                 const label = source === 'proxy'
@@ -386,10 +417,12 @@ async function runUpdateCheckWithFallback(updater, optionsOrSources = {}, maybeO
                 }
                 emitStatus({ type: 'available', version: latestVersion });
                 await runMetadataCheck(updater, source, options.timeoutMs || DEFAULT_METADATA_TIMEOUT_MS, emitStatus);
+                suppressUpdaterEvents = false;
                 return { ok: true, source, version: latestVersion, upToDate: false, message: '检查更新已完成' };
             }
 
             await runMetadataCheck(updater, source, options.timeoutMs || 8000, emitStatus);
+            suppressUpdaterEvents = false;
             return { ok: true, source, message: '检查更新已完成' };
         } catch (error) {
             lastError = error;
@@ -440,6 +473,14 @@ function downloadUpdate() {
     if (currentUpdateState.phase === 'downloaded') return { ok: true, alreadyDownloaded: true };
     if (downloadStarted || currentUpdateState.phase === 'progress') return { ok: true, alreadyDownloading: true };
     downloadStarted = true;
+    // Ensure download progress/downloaded/error events are never suppressed by an
+    // earlier abandoned metadata check timeout.
+    suppressUpdaterEvents = false;
+    checkingWithFallback = false;
+    startDownloadWatchdog();
+    if (currentUpdateState.phase !== 'progress') {
+        sendUpdateStatus({ type: 'progress', percent: Number(currentUpdateState.percent) || 0 });
+    }
     try {
         Promise.resolve(autoUpdater.downloadUpdate()).catch(err => {
             downloadStarted = false;
@@ -468,6 +509,16 @@ module.exports = {
     setUpdateFeed,
     UPDATE_FEEDS,
     __test: {
-        setAutoUpdater(u) { autoUpdater = u; downloadStarted = false; }
+        setAutoUpdater(u) {
+            autoUpdater = u;
+            downloadStarted = false;
+            suppressUpdaterEvents = false;
+            checkingWithFallback = false;
+            currentUpdateState.phase = 'idle';
+            currentUpdateState.percent = 0;
+            currentUpdateState.version = null;
+        },
+        isEventsSuppressed() { return suppressUpdaterEvents; },
+        getDownloadStarted() { return downloadStarted; }
     }
 };

@@ -130,4 +130,38 @@ describe('Updater install safety', () => {
         expect(hung.checkForUpdatesPromise).toBeNull();
         console.warn.mockRestore();
     });
+
+    test('fallback success resets suppressUpdaterEvents so download progress events are never silenced', async () => {
+        const uMod = require('../../src/js/main/updater');
+        jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const updater = {
+            setFeedURL: jest.fn(),
+            checkForUpdates: jest.fn()
+                .mockRejectedValueOnce(new Error('proxy timed out')) // runMetadataCheck catch sets suppressUpdaterEvents=true
+                .mockResolvedValueOnce({ downloadPromise: Promise.resolve() })
+        };
+        const res = await runUpdateCheckWithFallback(updater, { sources: ['proxy', 'github'], timeoutMs: 1000 });
+        expect(res).toMatchObject({ ok: true, source: 'github' });
+        expect(uMod.__test.isEventsSuppressed()).toBe(false);
+        console.warn.mockRestore();
+    });
+
+    test('downloadUpdate un-suppresses events, emits initial progress and resets downloadStarted on failure for retry', async () => {
+        const uMod = require('../../src/js/main/updater');
+        const fake = { downloadUpdate: jest.fn().mockRejectedValueOnce(new Error('network reset')).mockResolvedValueOnce(undefined) };
+        uMod.__test.setAutoUpdater(fake);
+        uMod.sendUpdateStatus({ type: 'available', version: '2.6.21' });
+        const r1 = uMod.downloadUpdate();
+        expect(r1.ok).toBe(true);
+        expect(uMod.getUpdateState().phase).toBe('progress');
+        expect(uMod.__test.getDownloadStarted()).toBe(true);
+        await new Promise(r => setTimeout(r, 30));
+        expect(uMod.__test.getDownloadStarted()).toBe(false); // reset after failure
+        const r2 = uMod.downloadUpdate();
+        expect(r2.ok).toBe(true);
+        expect(r2.alreadyDownloading).toBeUndefined();
+        await new Promise(r => setTimeout(r, 20));
+        expect(fake.downloadUpdate).toHaveBeenCalledTimes(2);
+        uMod.__test.setAutoUpdater(null);
+    });
 });

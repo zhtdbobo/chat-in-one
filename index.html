@@ -1021,6 +1021,14 @@
                                         <i class="ph ph-arrow-clockwise"></i> 检查更新
                                     </button>
                                     <p id="update-status" class="about-update-status"></p>
+                                    <div id="about-update-progress-wrap" style="display:none;max-width:280px;margin:8px auto;">
+                                        <div style="height:6px;background:var(--border-subtle);border-radius:4px;overflow:hidden;">
+                                            <div id="about-update-progress-bar" style="height:100%;width:0%;background:#3b82f6;transition:width .2s;"></div>
+                                        </div>
+                                    </div>
+                                    <button type="button" id="about-download-btn" class="btn btn-primary" style="display: none;">
+                                        <i class="ph ph-arrow-down"></i> 下载更新
+                                    </button>
                                     <button type="button" id="install-update-btn" class="btn btn-primary" style="display: none;">
                                         <i class="ph ph-download-simple"></i> 立即重启并安装
                                     </button>
