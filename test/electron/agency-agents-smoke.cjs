@@ -77,13 +77,17 @@ app.whenReady().then(async () => {
             await delay(100);
         }
 
-        await runCheck('sidebar button renamed to 专家角色 and legacy horizontal chip bar hidden', async () => {
+        await runCheck('expert roles live in Settings tab, sidebar button removed, legacy chip bar hidden', async () => {
             const r = await exec(`({
-                label: document.getElementById('companions-btn').textContent.trim(),
+                noSidebarBtn: !document.getElementById('companions-btn'),
+                settingsTab: !!document.querySelector('.settings-tab[data-tab="tab-agency"]'),
+                tabPaneInSettings: !!(document.getElementById('settings-modal') && document.getElementById('settings-modal').contains(document.getElementById('tab-agency'))),
                 panelDisplay: getComputedStyle(document.getElementById('companions-panel')).display,
                 roleSelectExists: !!document.getElementById('agency-role-select')
             })`);
-            assert.ok(r.label.includes('专家角色'));
+            assert.equal(r.noSidebarBtn, true);
+            assert.equal(r.settingsTab, true);
+            assert.equal(r.tabPaneInSettings, true);
             assert.equal(r.panelDisplay, 'none');
             assert.ok(r.roleSelectExists);
         });
@@ -109,9 +113,9 @@ app.whenReady().then(async () => {
             assert.ok(res.agents.every(a => a.nameLabel && a.descLabel));
         });
 
-        await runCheck('opening page renders plugin-like cards and search keeps focus', async () => {
+        await runCheck('opening expert roles opens Settings tab-agency, renders cards and search keeps focus', async () => {
             await exec(`openCompanionsManager(); true`);
-            await delay(400);
+            await delay(600);
             const initCount = await exec(`document.querySelectorAll('#agency-cards-grid .agency-card').length`);
             assert.equal(initCount, 269);
             const r = await exec(`(async () => {
@@ -123,12 +127,14 @@ app.whenReady().then(async () => {
                 return {
                     cards: document.querySelectorAll('#agency-cards-grid .agency-card').length,
                     focused: document.activeElement && document.activeElement.id === 'agency-search-input',
-                    display: document.getElementById('companions-modal').style.display
+                    settingsDisplay: document.getElementById('settings-modal').style.display,
+                    tabActive: document.getElementById('tab-agency').classList.contains('active')
                 };
             })()`);
             assert.ok(r.cards > 0 && r.cards < 269);
             assert.equal(r.focused, true);
-            assert.equal(r.display, 'flex');
+            assert.equal(r.settingsDisplay, 'flex');
+            assert.equal(r.tabActive, true);
         });
 
         await runCheck('enable toggle and "用于当前对话" apply role prompt to current chat and close page', async () => {
@@ -142,14 +148,14 @@ app.whenReady().then(async () => {
                 const roleId = target.dataset.useId;
                 target.click();
                 for (let i = 0; i < 30; i++) {
-                    if (document.getElementById('companions-modal').style.display === 'none') break;
+                    if (document.getElementById('settings-modal').style.display === 'none') break;
                     await new Promise(r => setTimeout(r, 50));
                 }
                 const chat = state.chats.find(c => c.id === state.currentChatId);
                 const sel = document.getElementById('agency-role-select');
                 return {
                     roleId,
-                    closed: document.getElementById('companions-modal').style.display === 'none',
+                    closed: document.getElementById('settings-modal').style.display === 'none',
                     chatSkillId: chat && chat.skillId,
                     selectValue: sel.value,
                     enabledIds: (await window.api.listAgencyAgents()).agents.filter(a => a.enabled).map(a => a.id)
@@ -197,17 +203,17 @@ app.whenReady().then(async () => {
                     modalVisible,
                     promptLen: promptText.length,
                     previewClosedAfterEsc: document.getElementById('agency-prompt-modal').style.display === 'none',
-                    catalogStillOpenAfterEsc: document.getElementById('companions-modal').style.display !== 'none'
+                    catalogStillOpenAfterEsc: document.getElementById('settings-modal').style.display === 'flex' && document.getElementById('tab-agency').classList.contains('active')
                 };
             })()`);
             assert.equal(r.modalVisible, true);
             assert.ok(r.promptLen > 200);
             assert.equal(r.previewClosedAfterEsc, true);
             assert.equal(r.catalogStillOpenAfterEsc, true);
-            await exec(`closeCompanionsManager(); true`);
+            await exec(`closeSettings(); true`);
         });
 
-        await runCheck('settings and roles use DSH-style centered modal dialogs with backdrop close', async () => {
+        await runCheck('settings centered modal closes on backdrop, roles live inside settings (no separate roles overlay)', async () => {
             const r = await exec(`(async () => {
                 openSettings();
                 await new Promise(r => setTimeout(r, 80));
@@ -221,17 +227,14 @@ app.whenReady().then(async () => {
                 await new Promise(r => setTimeout(r, 50));
                 const settingsClosedByBackdrop = sm.style.display === 'none';
 
-                openCompanionsManager();
-                await new Promise(r => setTimeout(r, 100));
-                const cm = document.getElementById('companions-modal');
-                const rolesCard = cm.querySelector('.agency-dialog-card');
-                const rrect = rolesCard.getBoundingClientRect();
-                const rolesCentered = Math.abs((rrect.left + rrect.width / 2) - window.innerWidth / 2) < 45 && rrect.width <= window.innerWidth - 40;
-                cm.click();
-                await new Promise(r => setTimeout(r, 50));
-                return { settingsFixed, settingsCentered, settingsClosedByBackdrop, rolesCentered, rolesClosedByBackdrop: cm.style.display === 'none' };
+                await openCompanionsManager();
+                await new Promise(r => setTimeout(r, 150));
+                const rolesInsideSettings = !!document.getElementById('tab-agency') && document.getElementById('settings-modal').contains(document.getElementById('tab-agency')) && document.getElementById('tab-agency').classList.contains('active');
+                const noSeparateRolesOverlay = !document.getElementById('companions-modal');
+                return { settingsFixed, settingsCentered, settingsClosedByBackdrop, rolesInsideSettings, noSeparateRolesOverlay };
             })()`);
-            assert.deepEqual(r, { settingsFixed: true, settingsCentered: true, settingsClosedByBackdrop: true, rolesCentered: true, rolesClosedByBackdrop: true });
+            assert.deepEqual(r, { settingsFixed: true, settingsCentered: true, settingsClosedByBackdrop: true, rolesInsideSettings: true, noSeparateRolesOverlay: true });
+            await exec(`closeSettings(); true`);
         });
 
         await runCheck('builtin backend badge is passive when no external engine is configured (click shows no warning)', async () => {

@@ -64,14 +64,13 @@ function setupEvents() {
     if (closeAboutBtn) closeAboutBtn.addEventListener('click', closeAbout);
 
     // Companions modal interactions
-    companionsBtn.addEventListener('click', openCompanionsManager);
+    if (companionsBtn) companionsBtn.addEventListener('click', openCompanionsManager);
     if (closeCompanionsBtn) closeCompanionsBtn.addEventListener('click', closeCompanionsManager);
 
     // DSH-style modal dialogs: click backdrop to close, Esc closes topmost only.
     for (const [id, closeFn] of [
         ['settings-modal', () => { if (typeof closeSettings === 'function') closeSettings(); }],
-        ['about-modal', () => { if (typeof closeAbout === 'function') closeAbout(); }],
-        ['companions-modal', () => closeCompanionsManager()]
+        ['about-modal', () => { if (typeof closeAbout === 'function') closeAbout(); }]
     ]) {
         const el = document.getElementById(id);
         if (el && !el.__backdropCloseBound) {

@@ -102,9 +102,6 @@
             </div>
 
             <div class="sidebar-footer">
-                <button id="companions-btn" class="btn btn-ghost btn-block">
-                    <i class="ph ph-users-three"></i> 专家角色
-                </button>
                 <button id="settings-btn" class="btn btn-ghost btn-block">
                     <i class="ph ph-gear"></i> 设置
                 </button>
@@ -135,7 +132,7 @@
                         <i class="ph ph-folder"></i>
                         <span id="agent-workspace-name">选择工作区</span>
                     </button>
-                    <label class="agency-role-control" id="agency-role-control" for="agency-role-select" title="本对话使用的专家角色（在左侧「专家角色」中按需启用更多）" hidden>
+            <label class="agency-role-control" id="agency-role-control" for="agency-role-select" title="本对话使用的专家角色（在「设置 → 专家角色」中按需启用更多）" hidden>
                         <i class="ph ph-user-focus" aria-hidden="true"></i>
                         <select id="agency-role-select" class="agent-permission-select" aria-label="专家角色">
                             <option value="">默认对话</option>
@@ -483,51 +480,6 @@
             </div>
         </aside>
 
-            <!-- Expert Roles (Agency Agents catalog page) -->
-            <div class="companions-page" id="companions-modal" style="display: none;">
-                <div class="dsh-dialog-card agency-dialog-card">
-                <div class="companions-page-header">
-                    <div class="companions-page-title">
-                        <i class="ph ph-users-three"></i>
-                        <h2>专家角色</h2>
-                    </div>
-                    <div class="companions-page-actions">
-                        <button class="btn btn-icon btn-ghost" id="close-companions-btn" title="关闭">
-                            <i class="ph ph-x"></i>
-                        </button>
-                    </div>
-                </div>
-                <div class="companions-page-body">
-                    <div class="agency-toolbar">
-                        <input type="text" id="agency-search-input" class="agency-search-input" placeholder="搜索角色名称或简介…">
-                        <select id="agency-division-filter" class="agency-toolbar-select" aria-label="角色分类">
-                            <option value="all">全部分类</option>
-                        </select>
-                        <select id="agency-enabled-filter" class="agency-toolbar-select" aria-label="启用状态筛选">
-                            <option value="all">全部状态</option>
-                            <option value="enabled">仅已启用</option>
-                            <option value="disabled">仅未启用</option>
-                        </select>
-                    </div>
-                    <div class="agency-status-bar">
-                        <div class="agency-count-line">
-                            <span>已启用 <strong id="agency-enabled-count">0</strong> / <span id="agency-total-count">0</span></span>
-                            <span class="agency-source-text" id="agency-source-label">当前使用内置基线角色库</span>
-                            <button type="button" class="ui-hint-trigger" aria-label="角色库来源说明" data-hint="角色提示词来源：开源项目 msitarzewski/agency-agents（MIT License）。启用后可在对话顶部「角色」下拉选用，或直接点卡片上的「用于当前对话」。">!</button>
-                        </div>
-                        <div class="agency-status-actions">
-                            <button type="button" id="agency-reset-btn" class="btn btn-ghost btn-sm" hidden>恢复内置版本</button>
-                            <button type="button" id="agency-update-btn" class="btn btn-subtle btn-sm"><i class="ph ph-arrows-clockwise"></i> 更新角色库</button>
-                        </div>
-                    </div>
-                    <div class="companions-scroll-container">
-                        <div id="agency-cards-grid" class="agency-cards-grid"></div>
-                        <div id="agency-empty-tip" class="agency-empty-tip" hidden>没有匹配的角色，试试调整搜索词或分类筛选。</div>
-                    </div>
-                </div>
-                </div>
-            </div>
-
             <!-- Conversation Settings Modal -->
             <!-- 对话名称与系统提示词（原「对话设置」精简后从顶部「…」菜单进入） -->
             <div class="conversation-settings-modal" id="conversation-settings-modal" style="display: none;">
@@ -627,6 +579,10 @@
                     <div class="settings-tab" data-tab="tab-skills">
                         <i class="ph ph-lightning"></i>
                         <span>技能</span>
+                    </div>
+                    <div class="settings-tab" data-tab="tab-agency">
+                        <i class="ph ph-users-three"></i>
+                        <span>专家角色</span>
                     </div>
                     <div class="settings-tab" data-tab="tab-subagents">
                         <i class="ph ph-git-fork"></i>
@@ -786,8 +742,38 @@
                                 <summary class="skills-legacy-head"><span class="skills-legacy-title">已启用的专家角色</span><span class="skills-legacy-count" id="skills-legacy-count"></span></summary>
                                 <p class="skills-legacy-hint">来自「专家角色」页面已启用的角色提示词，与上方的 SKILL.md 技能互不影响。</p>
                                 <div class="skills-legacy-list" id="skills-legacy-list"></div>
-                                <div class="skills-legacy-actions"><button type="button" id="skills-open-companions-btn" class="btn btn-ghost btn-sm">打开「专家角色」页面</button></div>
+                                <div class="skills-legacy-actions"><button type="button" id="skills-open-companions-btn" class="btn btn-ghost btn-sm">打开「专家角色」标签页</button></div>
                             </details>
+                        </div>
+
+                        <div id="tab-agency" class="tab-pane">
+                            <div class="settings-section-title">专家角色</div>
+                            <div class="agency-toolbar">
+                                <input type="text" id="agency-search-input" class="agency-search-input" placeholder="搜索角色名称或简介…">
+                                <select id="agency-division-filter" class="agency-toolbar-select" aria-label="角色分类">
+                                    <option value="all">全部分类</option>
+                                </select>
+                                <select id="agency-enabled-filter" class="agency-toolbar-select" aria-label="启用状态筛选">
+                                    <option value="all">全部状态</option>
+                                    <option value="enabled">仅已启用</option>
+                                    <option value="disabled">仅未启用</option>
+                                </select>
+                            </div>
+                            <div class="agency-status-bar">
+                                <div class="agency-count-line">
+                                    <span>已启用 <strong id="agency-enabled-count">0</strong> / <span id="agency-total-count">0</span></span>
+                                    <span class="agency-source-text" id="agency-source-label">当前使用内置基线角色库</span>
+                                    <button type="button" class="ui-hint-trigger" aria-label="角色库来源说明" data-hint="启用后的角色可在对话顶部「角色」下拉选用，或直接点卡片上的「用于当前对话」应用到当前对话。角色提示词来源：开源项目 msitarzewski/agency-agents（MIT License）。">!</button>
+                                </div>
+                                <div class="agency-status-actions">
+                                    <button type="button" id="agency-reset-btn" class="btn btn-ghost btn-sm" hidden>恢复内置版本</button>
+                                    <button type="button" id="agency-update-btn" class="btn btn-subtle btn-sm"><i class="ph ph-arrows-clockwise"></i> 更新角色库</button>
+                                </div>
+                            </div>
+                            <div class="companions-scroll-container">
+                                <div id="agency-cards-grid" class="agency-cards-grid"></div>
+                                <div id="agency-empty-tip" class="agency-empty-tip" hidden>没有匹配的角色，试试调整搜索词或分类筛选。</div>
+                            </div>
                         </div>
 
                         <!-- Providers Tab -->

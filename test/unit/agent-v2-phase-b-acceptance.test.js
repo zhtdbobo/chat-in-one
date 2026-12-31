@@ -199,7 +199,7 @@ describe('v2 Phase B 独立验收（静态门禁 + 旧数据兼容 + 导出）',
         expect(permissions.evaluatePermissionMode('readonly', ask, mcpDef)).toMatchObject({ decision: 'deny' });
         expect(permissions.evaluatePermissionMode('readonly', { permission: 'auto', requiresApproval: false }, readDef)).toBeNull();
         expect(permissions.evaluatePermissionMode('full-auto', ask, writeDef)).toMatchObject({ decision: 'auto_full' });
-        expect(permissions.evaluatePermissionMode('full-auto', ask, mcpDef)).toBeNull(); // MCP 不自动放行
+        expect(permissions.evaluatePermissionMode('full-auto', ask, mcpDef)).toMatchObject({ decision: 'auto_full' }); // full-auto 自动放行 MCP
         expect(permissions.evaluatePermissionMode('standard', ask, writeDef)).toBeNull();
     });
 });

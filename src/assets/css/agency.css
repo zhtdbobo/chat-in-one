@@ -1220,3 +1220,9 @@
 @media (max-width: 1180px) {
     .right-sidebar { width: 268px; min-width: 250px; }
 }
+
+/* Expert Roles embedded inside Settings -> 专家角色 tab */
+#tab-agency .agency-toolbar { padding: 4px 0 10px; background: transparent; }
+#tab-agency .agency-status-bar { padding: 0 0 10px; background: transparent; }
+#tab-agency .companions-scroll-container { overflow: visible; flex: none; min-height: 0; padding: 8px 0 0; }
+#tab-agency .agency-cards-grid { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }

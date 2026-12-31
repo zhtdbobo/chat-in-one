@@ -3355,8 +3355,8 @@ async function runMainPhase() {
             assertTranscriptPaired(runId, 'a2-no-grant');
         });
 
-        // PA-B2：主进程已授权 full-auto，MCP 工具仍必须走 ask 审批（full-auto 不泛化到 MCP）。
-        await runM2('a4:full-auto-still-asks-mcp', true, '', async () => {
+        // Policy updated: full-auto auto-approves MCP tools (no approval prompt); sandbox escalation & subagent still ask.
+        await runM2('a4:full-auto-auto-approves-mcp', true, '', async () => {
             stage.current = 'a4:full-auto-mcp';
             setMcpServers(fakeMcpServers());
             resetMcpMarkers();
@@ -3385,7 +3385,7 @@ async function runMainPhase() {
             const grantDeadline = Date.now() + 5000;
             while (Date.now() < grantDeadline && permissionState.getPermissionMode(prep.chatId) !== 'full-auto') await delay(50);
             assert.equal(permissionState.getPermissionMode(prep.chatId), 'full-auto', 'UI 确认后主进程应已授予 full-auto');
-            await exec(`(() => { messageInput.value = ${JSON.stringify(SCENARIO_TAG('a4-mcp-full-auto') + ' 全自动下 MCP 仍需审批')}; sendMessage(); return true; })()`);
+            await exec(`(() => { messageInput.value = ${JSON.stringify(SCENARIO_TAG('a4-mcp-full-auto') + ' 全自动下 MCP 免审批')}; sendMessage(); return true; })()`);
             let requestId = null;
             const sendDeadline = Date.now() + 6000;
             while (Date.now() < sendDeadline && !requestId) {
@@ -3393,22 +3393,16 @@ async function runMainPhase() {
                 if (!requestId) await delay(30);
             }
             assert.ok(requestId, 'full-auto MCP 场景未创建活动请求');
-            const { event: approvalEvent } = await waitApprovalRequest(requestId);
-            const approval = payloadOf(approvalEvent);
-            assert.equal(approval.tool, 'mcp__Fake_MCP__echo', 'full-auto 下 MCP 工具仍应走 ask 审批: ' + approval.tool);
-            assert.equal(approval.risk, 'mcp', 'MCP 审批 risk 应为 mcp');
-            const modal = await waitApprovalModalVisible();
-            assert.ok(modal.allowButton && modal.denyButton, 'full-auto 下 MCP 审批弹窗应可操作');
-            await clickApprovalDecision('allow_once');
+            // Do NOT answer any approval prompt; run should complete on its own without asking.
             const raw = await waitTerminal(requestId, 20000);
             const terminal = terminalOf(raw);
             assert.ok(terminal && terminal.channel === 'stream-end' && terminal.data.agentStatus === 'completed', 'full-auto MCP 场景 run 应完成');
             assert.equal(terminal.data.finalText, 'A4-MCP-FULL-AUTO-DONE', 'full-auto MCP 场景最终回答不符');
             const events = agentEventsOf(raw);
-            assert.equal(events.filter(event => eventTypeOf(event) === 'agent-approval-request').length, 1, 'full-auto 下 MCP 工具应恰好发起 1 次审批');
+            assert.equal(events.filter(event => eventTypeOf(event) === 'agent-approval-request').length, 0, 'full-auto 下 MCP 工具不应发起审批');
             const resultEvent = events.find(event => eventTypeOf(event) === 'agent-tool-result' && payloadOf(event).callId === 'a4_fa_1');
-            assert.ok(resultEvent && payloadOf(resultEvent).status === 'ok', '允许后 MCP 工具结果应为 ok');
-            assert.ok(readMcpMarkers().some(item => item.event === 'call' && item.tool === 'echo'), '允许后应真实调用 MCP echo');
+            assert.ok(resultEvent && payloadOf(resultEvent).status === 'ok', '自动放行后 MCP 工具结果应为 ok');
+            assert.ok(readMcpMarkers().some(item => item.event === 'call' && item.tool === 'echo'), '自动放行后应真实调用 MCP echo');
             const runId = terminal.data.agentRunId;
             const records = runRecordsFor(runId);
             assert.equal(records[0].permissionMode, 'full-auto', 'run header 应记录 full-auto（主进程已授权）');
@@ -3422,10 +3416,9 @@ async function runMainPhase() {
             assert.ok(runStartEvent, '应发出 agent-run-start 事件');
             assert.equal(payloadOf(runStartEvent).permissionMode, 'full-auto', 'agent-run-start 应带 permissionMode');
             assert.ok(payloadOf(runStartEvent).permissionModeGrantId, 'agent-run-start 应带 permissionModeGrantId');
-            assert.equal(records.some(record => record.decision === 'auto_full'), false, 'MCP 工具不得出现 auto_full 决策');
             const decision = decisionRecordsOf(runId).find(record => record.callId === 'a4_fa_1');
-            assert.ok(decision && decision.decision === 'allow_once' && decision.by === 'user', 'MCP 审批决策应为用户 allow_once');
-            await waitMcpProcessExit('a4:full-auto-still-asks-mcp');
+            assert.ok(decision && decision.decision === 'auto_full' && decision.by === 'policy', 'full-auto 下 MCP 决策应为策略自动放行 auto_full');
+            await waitMcpProcessExit('a4:full-auto-auto-approves-mcp');
             assertTranscriptPaired(runId, 'a4-mcp-full-auto');
             // 还原主进程授权，避免影响后续场景
             permissionState.clearPermissionState(prep.chatId);

@@ -116,15 +116,16 @@ describe('permission modes (v2 Phase A2)', () => {
 
 // PA-A4/PA-B2: the grade must be applied against the tool definition, not only
 // the "needs approval" flag: readonly is an exact allow-list and full-auto only
-// covers the three builtin mutating tools.
+// covers the three builtin mutating tools plus MCP tools.
 describe('PA-A4/PA-B2: definition-aware permission modes', () => {
     const ask = { requiresApproval: true, permission: 'ask' };
-    test('full-auto auto-approves only the three builtin mutating tools', () => {
+    test('full-auto auto-approves the three builtin mutating tools and MCP tools, not subagents/unknown', () => {
         for (const name of ['write_file', 'edit_file', 'run_command']) {
             expect(evaluatePermissionMode('full-auto', ask, { name, permission: 'ask', source: 'builtin' })).toEqual({ decision: 'auto_full' });
         }
-        // 非内置来源（MCP、未知/未来工具）永远走正常审批，full-auto 不放大到它们。
-        expect(evaluatePermissionMode('full-auto', ask, { name: 'mcp__srv__write', permission: 'ask', source: 'mcp' })).toBeNull();
+        // MCP 工具在完全权限下自动放行；未知/未来工具与子智能体委派仍需询问。
+        expect(evaluatePermissionMode('full-auto', ask, { name: 'mcp__srv__write', permission: 'ask', source: 'mcp' })).toEqual({ decision: 'auto_full' });
+        expect(evaluatePermissionMode('full-auto', ask, { name: 'subagent', permission: 'ask', source: 'subagent' })).toBeNull();
         expect(evaluatePermissionMode('full-auto', ask, { name: 'future_tool', permission: 'ask', source: 'unknown' })).toBeNull();
         expect(evaluatePermissionMode('full-auto', ask, { name: 'future_tool', permission: 'ask' })).toBeNull();
     });

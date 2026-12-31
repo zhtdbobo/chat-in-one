@@ -7,22 +7,47 @@ let agencyPreviewRoleId = null;
 
 function closeCompanionsManager() {
     closeAgencyPromptPreview();
-    const modal = document.getElementById('companions-modal');
-    if (modal) modal.style.display = 'none';
+    if (typeof closeSettings === 'function') { try { closeSettings(); } catch (_) {} }
+}
+
+let agencyTabLoadPromise = null;
+async function loadAndRenderAgencyTab() {
+    const pane = document.getElementById('tab-agency');
+    if (!pane) return;
+    bindAgencyPageEvents(pane);
+    const grid = document.getElementById('agency-cards-grid');
+    if (!getAgencyCatalogCache() && grid) grid.innerHTML = '<div class="agency-loading-tip">正在加载角色库…</div>';
+    if (!agencyTabLoadPromise) {
+        agencyTabLoadPromise = loadAgencyCatalog(true).finally(() => { agencyTabLoadPromise = null; });
+    }
+    await agencyTabLoadPromise;
+    renderAgencyPageMeta();
+    renderAgencyCards();
+}
+
+function bindAgencySettingsTabOnce() {
+    if (typeof document === 'undefined' || document.__agencyTabSwitchBound) return;
+    const tab = document.querySelector('.settings-tab[data-tab="tab-agency"]');
+    if (!tab) return;
+    document.__agencyTabSwitchBound = true;
+    tab.addEventListener('click', () => { void loadAndRenderAgencyTab(); });
+    const search = document.getElementById('agency-search-input');
+    // Inside settings-form: Enter in search box must NOT submit/save settings form.
+    if (search && !search.__enterGuardBound) {
+        search.__enterGuardBound = true;
+        search.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+    }
 }
 
 async function openCompanionsManager() {
-    if (typeof closeSettings === 'function') { try { closeSettings(); } catch (_) {} }
     if (typeof closeAbout === 'function') { try { closeAbout(); } catch (_) {} }
-    const modal = document.getElementById('companions-modal');
-    if (!modal) return;
-    modal.style.display = 'flex';
-    bindAgencyPageEvents(modal);
-    const grid = document.getElementById('agency-cards-grid');
-    if (!getAgencyCatalogCache() && grid) grid.innerHTML = '<div class="agency-loading-tip">正在加载角色库…</div>';
-    await loadAgencyCatalog(true);
-    renderAgencyPageMeta();
-    renderAgencyCards();
+    const settingsModal = document.getElementById('settings-modal');
+    const settingsOpen = settingsModal && settingsModal.style.display !== 'none' && settingsModal.style.display !== '';
+    if (!settingsOpen && typeof openSettings === 'function') openSettings();
+    bindAgencySettingsTabOnce();
+    const tab = document.querySelector('.settings-tab[data-tab="tab-agency"]');
+    if (tab && !tab.classList.contains('active')) tab.click();
+    else await loadAndRenderAgencyTab();
 }
 
 async function useAgencyRoleNow(id) {
@@ -35,7 +60,8 @@ async function useAgencyRoleNow(id) {
     }
     const ok = await applyAgencyRoleToCurrentChat(id);
     if (ok) {
-        closeCompanionsManager();
+        closeAgencyPromptPreview();
+        if (typeof closeSettings === 'function') closeSettings();
         if (typeof showNotification === 'function') {
             showNotification('已为本对话启用专家：' + ((item && item.nameLabel) || id), 'success', 2400);
         }
@@ -335,4 +361,11 @@ function renderAgencyCards() {
             '</div>' +
         '</div>';
     }).join('');
+}
+
+// Bind settings tab switcher on DOM ready
+if (typeof document !== 'undefined' && !document.__agencyInitBound) {
+    document.__agencyInitBound = true;
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindAgencySettingsTabOnce);
+    else setTimeout(bindAgencySettingsTabOnce, 0);
 }

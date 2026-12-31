@@ -146,7 +146,11 @@ function evaluatePermissionMode(mode, permissionInfo, definition) {
         if (!needsApproval) return null;
         if (def) {
             const source = def.source || 'unknown';
-            return source === 'builtin' && FULL_AUTO_BUILTIN_TOOLS.has(name) ? { decision: 'auto_full' } : null;
+            if (source === 'builtin' && FULL_AUTO_BUILTIN_TOOLS.has(name)) return { decision: 'auto_full' };
+            // full-auto also auto-approves MCP tools (covers default WeChat full-auto
+            // and desktop full-auto). Subagent delegation (source 'subagent') and
+            // sandbox escalation (filtered out in loop.js) still require approval.
+            return source === 'mcp' ? { decision: 'auto_full' } : null;
         }
         return { decision: 'auto_full' };
     }
