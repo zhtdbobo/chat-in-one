@@ -11,6 +11,6 @@
 3. [x] 全量 Jest（109 套件 / 1255 项）与 16 个 Electron E2E 套件全部通过。
 4. [x] `npm run dist` 打包生成 `version: 2.6.17` 的 `latest.yml`，SHA512/大小与安装包一致，安装包内 `app.asar/package.json` 为 `lightpilot@2.6.17`。
 5. [x] 发布说明不含第三方工具品牌字样与旧软件名称。
-6. [ ] 推送 `master` 与 tag `v2.6.17`，创建正式 Release（非 Draft、Latest）并上传三件产物。
-7. [ ] 官方与 `gh-proxy.com` `latest.yml` 均返回 `2.6.17` 且 Gitee 同步 Action 成功。
-8. [ ] 核对本机已安装版本仍为 `2.6.16`（未覆盖升级），保持运行供用户查看更新提示。
+6. [x] 推送 `master` 与 tag `v2.6.17`，创建正式 Release（非 Draft、Latest）并上传三件产物。
+7. [x] 官方与 `gh-proxy.com` `latest.yml` 均返回 `2.6.17` 且 Gitee 同步 Action 成功。
+8. [x] 核对本机已安装版本仍为 `2.6.16`（未覆盖升级），保持运行供用户查看更新提示。
